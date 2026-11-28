@@ -227,7 +227,8 @@ def is_reserved_workspace(path: Path) -> bool:
     return any(part.casefold().startswith(".nfc-") for part in path.parts)
 
 
-def _checked_scope(unit: Path, allowed_roots: list[Path], quarantine_root: Path | None) -> Path:
+def _checked_scope(unit: Path, allowed_roots: list[Path], quarantine_root: Path | None,
+                   expected_device: int | None = None) -> Path:
     unit = Path(unit)
     if is_reserved_workspace(unit):
         raise ValueError("Reserved organizer workspace cannot be selected")
@@ -235,7 +236,12 @@ def _checked_scope(unit: Path, allowed_roots: list[Path], quarantine_root: Path 
         require_allowed_path(unit, allowed_roots), quarantine_root,
     ):
         raise ValueError("Choose a literal, allowed media directory")
-    os.close(_open_directory_nofollow(unit))
+    fd = _open_directory_nofollow(unit)
+    try:
+        if expected_device is not None and os.fstat(fd).st_dev != expected_device:
+            raise ValueError("此整理单元位于其他挂载点，请从原范围重新扫描")
+    finally:
+        os.close(fd)
     return unit
 
 
@@ -2303,9 +2309,10 @@ def preview_organizing_unit(
     local_media_kinds: tuple[str, ...] | None = None, whole_author: bool | None = None,
     local_scope: str | None = None,
     check_cancelled: Callable[[], None] | None = None, video_bucket_limit: int = MAX_VIDEOS_PER_GROUP,
+    expected_device: int | None = None,
 ) -> dict:
     """Plan an organizing unit. Only an unspecified whole-author scope is inferred."""
-    unit = _checked_scope(unit, allowed_roots, quarantine_root)
+    unit = _checked_scope(unit, allowed_roots, quarantine_root, expected_device)
     protected = _resolved_protected_roots(media_package_root, quarantine_root)
     if mode == "luolcy" and media_package_root is not None:
         if whole_author:

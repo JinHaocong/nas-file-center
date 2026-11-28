@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
@@ -9,6 +9,7 @@ import { ConsoleConfirmDialog } from '../../components/ui/ConsoleConfirmDialog';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsolePagination } from '../../components/ui/ConsolePagination';
 import { DataPanel } from '../../components/ui/DataPanel';
+import { PageHeader } from '../../components/ui/PageHeader';
 import {
   MediaOrganizerMappingReport, MediaOrganizerPreviewReport, MediaOrganizerResultReport,
 } from './MediaOrganizerBatchReports';
@@ -103,11 +104,12 @@ function isActive(status?: TaskStatus): boolean {
 }
 
 /** Select an organizing scope, review its preview, then submit the entire scope once. */
-export function MediaOrganizerBatchEditor() {
+export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader: ReactNode }) {
   const [params, setParams] = useSearchParams();
   const { state: routeState } = useLocation();
   const savedPreviewId = organizerJobId(params, 'preview');
   const batchId = organizerJobId(params, 'batch');
+  const viewingLinkedPreview = Boolean(batchId && params.get('view') === 'preview');
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [inspectedUnit, setInspectedUnit] = useState<string | null>(null);
   const [action, setAction] = useState<'preview' | 'confirm' | null>(null);
@@ -145,13 +147,15 @@ export function MediaOrganizerBatchEditor() {
     },
   });
   const result = resultQuery.data;
+  const reviewingConflicts = result?.status === 'completed' && result.summary.conflict_count > 0 &&
+    !result.report_cleanup_status && selectedPath === null && !viewingLinkedPreview;
   // The batch determines whether its historical preview can still be read.
   const previewId = batchId && (!result || result.report_cleanup_status)
     ? null : savedPreviewId ?? result?.preview_job_id ?? null;
   const previewQuery = useQuery({
     queryKey: ['mediaOrganizerPreview', previewId, previewPage.page, previewPage.size, filter],
     queryFn: () => mediaOrganizerBatchApi.getPreview(previewId!, previewPage.page, previewPage.size, filter),
-    enabled: previewId !== null,
+    enabled: previewId !== null && !reviewingConflicts,
     placeholderData: (previous, query) => query?.queryKey[1] === previewId ? previous : undefined,
     refetchInterval: query => isActive(query.state.data?.status) ? 1200 : false,
   });
@@ -172,7 +176,7 @@ export function MediaOrganizerBatchEditor() {
   const suggestedValid = suggested.startsWith('/') && !suggested.startsWith('//') && !suggested.includes('\0') &&
     !suggested.split('/').some(part => part === '..' || part === '.');
   const selection = selectedPath ?? result?.selection ?? preview?.selection ?? (suggestedValid ? suggested : '');
-  const scanning = (previewId !== null && previewQuery.isPending) || isActive(preview?.status);
+  const scanning = !reviewingConflicts && ((previewId !== null && previewQuery.isPending) || isActive(preview?.status));
   const organizing = (batchId !== null && resultQuery.isPending) || isActive(result?.status);
   const busy = action !== null || scanning || organizing || assignmentBusy;
   const invalidLink = (params.has('preview') && !savedPreviewId) || (params.has('batch') && !batchId);
@@ -207,6 +211,7 @@ export function MediaOrganizerBatchEditor() {
       next.delete('preview');
       next.delete('batch');
       next.delete('result');
+      next.delete('view');
       if (previewJobId) next.set('preview', previewJobId);
       if (batchJobId) next.set('batch', batchJobId);
       return next;
@@ -214,9 +219,9 @@ export function MediaOrganizerBatchEditor() {
   }
 
   /** Keep the visible result filter shareable and reopen it on browser Back. */
-  function changeResultFilter(filter: 'all' | 'conflict') {
+  function changeResultFilter(filter: 'all' | 'conflict', page = 1) {
     if (!batchId) return;
-    setResultView({ id: batchId, page: 1, size: resultPage.size, filter });
+    setResultView({ id: batchId, page, size: resultPage.size, filter });
     setParams(current => {
       const next = new URLSearchParams(current);
       if (filter === 'conflict') next.set('result', 'conflict');
@@ -271,7 +276,7 @@ export function MediaOrganizerBatchEditor() {
   }
 
   const currentPreview = selectedPath === null && preview?.selection === selection ? preview : undefined;
-  const currentResult = selectedPath === null ? result : undefined;
+  const currentResult = selectedPath === null && !viewingLinkedPreview ? result : undefined;
   const canConfirm = currentPreview?.status === 'completed' &&
     currentPreview.execution_enabled && Boolean(currentPreview.summary?.ready_count) &&
     batchId === null && !existingBatchId;
@@ -280,6 +285,20 @@ export function MediaOrganizerBatchEditor() {
   const previewSummary = currentPreview?.summary;
   const confirmationOpen = Boolean(canConfirm && previewId && confirmPreviewId === previewId);
   const recycleCount = previewSummary?.recycle_count ?? 0;
+
+  /** Switch between the result and its linked preview without submitting another scan. */
+  function showLinkedPreview(show: boolean) {
+    if (show && !previewId) {
+      showJobs(null);
+      return;
+    }
+    setParams(current => {
+      const next = new URLSearchParams(current);
+      if (show) next.set('view', 'preview');
+      else next.delete('view');
+      return next;
+    }, { state: routeState });
+  }
 
   /** Show the scope of the reviewed preview before committing its changes. */
   function reviewBatch(open: boolean) {
@@ -353,22 +372,29 @@ export function MediaOrganizerBatchEditor() {
 
   return (
     <>
-      <section className="nfc-organizer-scope" aria-label="整理目录">
+      {reviewingConflicts ? <PageHeader title="整理结果" actions={<ConsoleButton variant="secondary" size="sm"
+        leadingIcon={<ConsoleIcon name="arrow-left" size={16} />} onClick={() => showLinkedPreview(true)}>
+        {previewId ? '返回预览' : '返回整理'}
+      </ConsoleButton>} /> : workspaceHeader}
+      {!reviewingConflicts && <section className="nfc-organizer-scope" aria-label="整理目录">
         <div className="nfc-organizer-scope-controls">
           <strong><ConsoleIcon name="folder-open" size={16} />整理范围</strong>
           <DirectoryPicker value={selection} onChange={chooseDirectory} disabled={busy}
             allowManualInput={false} placeholder="选择媒体所在的目录" />
           {selection && <ConsoleButton variant="secondary" disabled={busy}
             onClick={() => chooseDirectory(selection)}>{suggestedValid && !currentPreview ? '预览' : '重新扫描'}</ConsoleButton>}
+          {viewingLinkedPreview && result && <ConsoleButton variant="secondary" onClick={() => showLinkedPreview(false)}>
+            查看整理结果
+          </ConsoleButton>}
         </div>
         {!selection && <p className="nfc-form-note">选择文件夹后自动扫描子目录。</p>}
         {invalidLink && <p className="nfc-v2-batch-error" role="alert">整理任务编号无效</p>}
         {suggestedPaths.length > 0 && !suggestedValid &&
           <p className="nfc-v2-batch-error" role="alert">目录入口无效，请重新选择目录。</p>}
         {problem && !confirmationOpen && <p className="nfc-v2-batch-error" role="alert">{problem}</p>}
-      </section>
+      </section>}
 
-      {(action === 'preview' || scanning || previewQuery.isError ||
+      {!reviewingConflicts && (action === 'preview' || scanning || previewQuery.isError ||
         currentPreview?.status === 'failed' || currentPreview?.status === 'cancelled') && (
         <DataPanel title="目录扫描" variant="dense" className={panelClass}>
           {previewQuery.isError ? (
@@ -387,7 +413,7 @@ export function MediaOrganizerBatchEditor() {
         <MediaOrganizerResultReport report={currentResult} conflictsOnly={resultPage.filter === 'conflict'}
           pending={resultQuery.isPlaceholderData}
           onRescan={selection && !busy ? () => chooseDirectory(selection) : undefined}
-          onToggleConflicts={() => changeResultFilter(resultPage.filter === 'conflict' ? 'all' : 'conflict')}>
+          onResultFilter={changeResultFilter}>
           {!resultQuery.isPlaceholderData && currentResult.filtered_total > 0 && <ConsolePagination
             page={resultPage.page} pageSize={resultPage.size}
             total={currentResult.filtered_total} pageSizes={pageSizes}
@@ -395,7 +421,7 @@ export function MediaOrganizerBatchEditor() {
               if (batchId) setResultView({ id: batchId, page, size, filter: resultPage.filter });
             }} />}
         </MediaOrganizerResultReport>
-      ) : batchId && selectedPath === null && (
+      ) : batchId && selectedPath === null && !viewingLinkedPreview && (
         <DataPanel title="整理结果" variant="dense" className={panelClass}>
           {resultQuery.isError ? (
             <>
@@ -408,7 +434,7 @@ export function MediaOrganizerBatchEditor() {
         </DataPanel>
       )}
 
-      {currentPreview?.status === 'completed' && currentPreview.summary && (
+      {!reviewingConflicts && currentPreview?.status === 'completed' && currentPreview.summary && (
         <MediaOrganizerPreviewReport preview={currentPreview} selected={currentUnit} onSelect={inspectUnit} onDetails={openDetails}
           detail={detailReport} onDismissDetails={() => setDetails(null)} pending={previewQuery.isPlaceholderData}
           detailBusy={assignmentBusy} confirmationOpen={confirmationOpen}

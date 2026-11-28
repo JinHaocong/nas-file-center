@@ -14,6 +14,7 @@ from app.exceptions import StateConflictError
 from app.maintenance.task_journal_cleanup import purge_released_task_journals, remember_task_journals
 from app.models import BatchPlan, ScanJob, TaskEvent, WorkJob, WorkerState, utcnow
 from app.tasks.handlers import get_job_capabilities
+from app.tasks.history import history_description, history_match, history_scopes
 from app.tasks.logging import log_task_event
 from app.tasks.recovery import compute_worker_status
 from app.tasks.state_machine import (
@@ -231,39 +232,58 @@ class TaskService:
         page_size: int = 50,
         status: str | None = None,
         job_type: str | None = None,
+        keyword: str | None = None,
         include_organizer_results: bool = False,
     ) -> dict:
         page = max(1, int(page))
         page_size = min(500, max(1, int(page_size)))
         offset = (page - 1) * page_size
+        history = keyword is not None
+        description = history_description() if history else None
+        scopes = history_scopes(self.report_settings) if history and include_organizer_results and self.report_settings else None
 
         with self.SessionLocal() as session:
-            if include_organizer_results:
+            if include_organizer_results or history:
                 session.execute(text("BEGIN"))
-            stmt = select(WorkJob)
-            count_stmt = select(func.count(WorkJob.id))
 
             # A dismissed failed media-package execution remains durable for recovery,
             # but is no longer part of the user-facing task queue.
-            visible = func.coalesce(func.json_extract(WorkJob.checkpoint_json, "$._task_queue_dismissed"), 0) != 1
-            stmt = stmt.where(visible)
-            count_stmt = count_stmt.where(visible)
+            checkpoint = case((func.json_valid(WorkJob.checkpoint_json), WorkJob.checkpoint_json), else_="{}")
+            filters = [func.coalesce(func.json_extract(checkpoint, "$._task_queue_dismissed"), 0) != 1]
             if status:
-                stmt = stmt.where(WorkJob.status == status)
-                count_stmt = count_stmt.where(WorkJob.status == status)
+                filters.append(WorkJob.status == status)
             if job_type:
-                stmt = stmt.where(WorkJob.kind == job_type)
-                count_stmt = count_stmt.where(WorkJob.kind == job_type)
+                filters.append(WorkJob.kind == job_type)
+            if keyword and keyword.strip():
+                filters.append(history_match(keyword.strip(), description, scopes))
 
-            total = session.scalar(count_stmt) or 0
-            rows = list(session.scalars(stmt.order_by(WorkJob.id.desc()).limit(page_size).offset(offset)))
-            organizer_results = _organizer_page_results(session, rows) if include_organizer_results else {}
+            stmt = select(WorkJob).where(*filters)
+            if history:
+                updated = func.coalesce(WorkJob.finished_at, WorkJob.heartbeat_at, WorkJob.started_at, WorkJob.created_at)
+                stmt = stmt.order_by(updated.desc()).add_columns(description)
+            if scopes is not None:
+                paths_json = scopes.with_only_columns(func.json_group_array(scopes.selected_columns[0])).scalar_subquery()
+                stmt = stmt.add_columns(paths_json)
+
+            total = session.scalar(select(func.count(WorkJob.id)).where(*filters)) or 0
+            rows = session.execute(stmt.order_by(WorkJob.id.desc()).limit(page_size).offset(offset)).all()
+            organizer_results = _organizer_page_results(session, [row[0] for row in rows]) if include_organizer_results else {}
+            items = []
+            for job, *history_fields in rows:
+                item = format_task(job)
+                if job.id in organizer_results:
+                    item["organizer_result"] = organizer_results[job.id]
+                if history:
+                    item["id"] = str(job.id)
+                    item["retry_of"] = str(job.retry_of) if job.retry_of is not None else None
+                    if history_fields[0]:
+                        item["history_description"] = history_fields[0]
+                    if scopes is not None and (paths := json.loads(history_fields[1] or "[]")):
+                        item["history_scopes"] = paths
+                items.append(item)
 
             return {
-                "items": [
-                    {**format_task(row), "organizer_result": organizer_results[row.id]}
-                    if row.id in organizer_results else format_task(row) for row in rows
-                ],
+                "items": items,
                 "page": page,
                 "page_size": page_size,
                 "total": total,

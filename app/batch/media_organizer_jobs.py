@@ -653,7 +653,7 @@ def _record_results(context: JobContext, ordinal: int, total: int, results: list
 
 
 def _finish_unit(unit: dict, settings: Settings, path: Path, job_id: int, fence,
-                 *, selection: Path) -> tuple[str, str | None]:
+                 *, selection: Path) -> tuple[str, str | None, dict[str, str]]:
     from app.batch.media_organizer_archive import execute_repeated_archive, freeze_repeated_archive
     from app.batch.media_organizer_planner import _resolved_protected_roots, preview_organizing_unit
     from app.batch.media_package_execution import (
@@ -662,9 +662,9 @@ def _finish_unit(unit: dict, settings: Settings, path: Path, job_id: int, fence,
     )
 
     if unit["status"] == "blocked":
-        return "conflict", unit["reason"] or "预览发现目标或目录冲突"
+        return "conflict", unit["reason"] or "预览发现目标或目录冲突", {}
     if unit["status"] != "ready":
-        return "skipped", unit["reason"]
+        return "skipped", unit["reason"], {}
     try:
         chosen = _selection(unit["unit"], settings)
         if unit.get("operation") == PROMOTE_ARCHIVE_CHILDREN:
@@ -687,7 +687,7 @@ def _finish_unit(unit: dict, settings: Settings, path: Path, job_id: int, fence,
             execute_repeated_archive(chosen, manifest, protected, fingerprint, lease_fence=fence,
                                      allow_fuse_compat=settings.media_package_fuse_compat_enabled,
                                      link_intent=LinkIntent(path.with_suffix(".link.json")))
-            return "success", None
+            return "success", None, {}
         local_media_kinds = tuple(unit.get("local_media_kinds", ()))
         whole_author = unit.get("whole_author", False)
         options = {
@@ -718,7 +718,7 @@ def _finish_unit(unit: dict, settings: Settings, path: Path, job_id: int, fence,
         )
         if options["mode"] == "luolcy" and whole_author:
             # The executor verified the exact frozen files and buckets at the author root.
-            return "success", None
+            return "success", None, {}
         fresh = preview_organizing_unit(
             chosen, include_items=True, local_media_kinds=local_media_kinds, whole_author=whole_author,
             local_scope=unit.get("local_scope"),
@@ -731,11 +731,13 @@ def _finish_unit(unit: dict, settings: Settings, path: Path, job_id: int, fence,
                 for row in fresh["_snapshot_items"]}
         if live != expected:
             raise MediaPackageExecutionConflict("整理后文件与确认的预览记录不一致")
-        return "success", None
-    except (MediaPackageExecutionConflict, ValueError) as exc:
-        return "conflict", str(exc)
+        return "success", None, {}
+    except MediaPackageExecutionConflict as exc:
+        return "conflict", str(exc), _conflict_paths(target=exc.target, source=exc.source)
+    except ValueError as exc:
+        return "conflict", str(exc), {}
     except OSError as exc:
-        return "failed", str(exc)
+        return "failed", str(exc), {}
 
 
 def _archive_children_need_attention(context: JobContext, unit: str) -> bool:
@@ -810,14 +812,22 @@ def _recycled_buckets_for_cleanup(context: JobContext, report: Path, recycle_cou
             and not any(parent in failed_paths for parent in bucket.parents)}
 
 
-def _result_conflict_path(unit: dict) -> str | None:
-    """Keep the first reported conflict path in the durable result when safe to copy."""
+def _conflict_paths(*, target: str | None, source: str | None) -> dict[str, str]:
+    def safe(path):
+        return (isinstance(path, str) and Path(path).is_absolute() and "\0" not in path
+                and sanitize_text(path) == path and len(path.encode()) <= 2048)
+    if not safe(target):
+        return {}
+    return {"target_path": target, **({"source_path": source} if safe(source) else {})}
+
+
+def _result_conflict_paths(unit: dict) -> dict[str, str]:
+    """Keep the first confirmed mapping or path when safe to copy into the result."""
     for conflict in unit.get("conflicts", ()):
-        path = conflict.get("target") or conflict.get("directory")
-        if (isinstance(path, str) and Path(path).is_absolute() and "\0" not in path
-                and sanitize_text(path) == path and len(path.encode()) <= 2048):
-            return path
-    return None
+        paths = _conflict_paths(target=conflict.get("target") or conflict.get("directory"), source=conflict.get("source"))
+        if paths:
+            return paths
+    return {}
 
 
 @register_handler
@@ -892,6 +902,7 @@ class MediaOrganizerBatchHandler(TaskHandler):
                     # Checkpoint the prefix before starting a frozen filesystem operation.
                     commit_pending()
                 recycling = unit.get("operation") == RECYCLE_DOWNLOAD_EXTRAS
+                conflict_paths = {}
                 if recycling and not ready:
                     raise ValueError("回收记录不完整")
                 if recycling and previous_intent == ordinal:
@@ -905,14 +916,14 @@ class MediaOrganizerBatchHandler(TaskHandler):
                     status, reason = "skipped", "归档内有未整理完成的子目录，已保留原位置"
                 else:
                     with omit_recycle_files(omissions):
-                        status, reason = _finish_unit(
+                        status, reason, conflict_paths = _finish_unit(
                             unit, settings, folder / f"{ordinal}.json", job.id, fence, selection=selection,
                         )
                 result = {"unit": unit["unit"], "status": status, "reason": reason}
                 if recycling:
                     result["operation"] = RECYCLE_DOWNLOAD_EXTRAS
-                if status == "conflict" and (target := _result_conflict_path(unit)):
-                    result["target_path"] = target
+                if status == "conflict":
+                    result.update(conflict_paths or _result_conflict_paths(unit))
                 pending.append(result)
                 if (ready or len(pending) >= RESULT_COMMIT_SIZE
                         or time.monotonic() - last_commit >= RESULT_COMMIT_INTERVAL):

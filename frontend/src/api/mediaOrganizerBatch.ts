@@ -139,6 +139,33 @@ export interface MediaBatchResultItem {
   target_path?: string;
 }
 
+export interface MediaConflictEntry {
+  name: string;
+  path: string;
+  type: 'directory' | 'file';
+  kind?: string;
+  bytes?: number;
+}
+
+export interface MediaBatchConflict {
+  unit: string;
+  source: MediaConflictEntry | null;
+  target: MediaConflictEntry | null;
+  target_path: string | null;
+  target_directory: string | null;
+  position: number;
+  total: number;
+  previous_unit: string | null;
+  next_unit: string | null;
+  can_recheck: boolean;
+  read_only: true;
+}
+
+export interface MediaBatchConflictRecheck extends MediaBatchConflict {
+  status: MediaBatchPreviewUnit['status'];
+  reason?: string | null;
+}
+
 const base = '/api/media-organizer';
 
 /** Accept one exact, positive SQLite WorkJob ID without a numeric conversion. */
@@ -196,4 +223,10 @@ export const mediaOrganizerBatchApi = {
     if (status !== 'all') query.set('status_filter', status);
     return api.get<MediaBatchResult>(`${base}/batches/${id}?${query}`);
   },
+  /** Compare one recorded conflict with the current files in its unit. */
+  getConflict: (id: OrganizerJobId, unit: string) =>
+    api.get<MediaBatchConflict>(`${base}/batches/${id}/conflict?${new URLSearchParams({ unit })}`),
+  /** Recheck one unit without submitting any new file operations. */
+  recheckConflict: (id: OrganizerJobId, unit: string) =>
+    api.post<MediaBatchConflictRecheck>(`${base}/batches/${id}/conflict/recheck`, { unit }),
 };

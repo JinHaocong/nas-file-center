@@ -109,6 +109,10 @@ def sync_batch_plan_status(
             plan.status = "executing"
         elif target_status in ("completed", "cancelled", "failed"):
             items = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan.id)))
+            if st.get("workflow_quick_run_job_id"):
+                from app.workflows.quick_run_result import capture_workflow_quick_run_result
+
+                capture_workflow_quick_run_result(session, work_job, items)
             states = {item.state for item in items}
             if states and states <= {"completed"}:
                 plan.status = "completed"

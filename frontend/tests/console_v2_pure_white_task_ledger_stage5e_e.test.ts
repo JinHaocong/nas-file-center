@@ -32,7 +32,6 @@ describe('Pure White Stage 5E-E Tasks complex states', () => {
       'assert.equal(passed, WIDTHS.length * THEMES.length)',
       '32/32 cases, 160 screenshots',
     ]) assert.ok(browser.includes(token), token);
-    assert.match(taskPage, /setPage\(1\)/);
     assert.match(taskPage, /isError\s*\?\s*\(/);
     assert.match(taskPage, /<TaskDetailDrawer/);
     assert.match(taskApi, /searchParams\.set\('page_size'/);

@@ -28,7 +28,6 @@ describe('Console v2 Task Center native UI migration', () => {
     ]) assert.ok(source.includes("value: '" + kind + "'"), kind);
     assert.match(source, /status: statusFilter === 'all' \? undefined : statusFilter/);
     assert.match(source, /jobType: jobTypeFilter === 'all' \? undefined : jobTypeFilter/);
-    assert.match(source, /setPage\(1\)/);
     const select = read('src/components/ui/ConsoleSelect.tsx');
     assert.match(select, /<select/);
     assert.match(select, /aria-label=\{label\}/);
@@ -41,7 +40,7 @@ describe('Console v2 Task Center native UI migration', () => {
   test('no lossy change to live polling, ETA, deep link, and task deletion guards', () => {
     const source = read('src/pages/Tasks/index.tsx');
     for (const token of [
-      "queryKey: ['tasksList', page, pageSize, statusFilter, jobTypeFilter]",
+      "queryKey: ['tasksList', page, pageSize, statusFilter, jobTypeFilter, keyword,",
       'return hasActive ? 3000 : false',
       "searchParams.get('task')", "next.delete('task')",
       'TaskProgress', 'TaskDeleteButton', 'TaskDetailDrawer',

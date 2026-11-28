@@ -378,6 +378,21 @@ class WorkerState(Base):
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
 
 
+class WorkflowQuickRunFailedItem(Base):
+    """Immutable failed-item details tied to one completed workflow execution."""
+
+    __tablename__ = "workflow_quick_run_failed_items"
+    __table_args__ = (Index("ix_workflow_quick_run_failure_page", "job_id", "sequence", "item_id"),)
+
+    job_id: Mapped[int] = mapped_column(ForeignKey("work_jobs.id", ondelete="CASCADE"), primary_key=True)
+    item_id: Mapped[int] = mapped_column(primary_key=True)
+    sequence: Mapped[int] = mapped_column(Integer)
+    operation: Mapped[str] = mapped_column(String(64))
+    source_path: Mapped[str] = mapped_column(Text)
+    target_path: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+
+
 class TaskEvent(Base):
     __tablename__ = "task_events"
     __table_args__ = (

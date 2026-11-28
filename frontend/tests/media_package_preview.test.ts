@@ -12,7 +12,7 @@ test('historical MediaPackage links open the unified organizer while legacy API 
   const api = read('src/api/media_package.ts');
 
   assert.match(batch, /operation === 'media_package-organize'/);
-  assert.match(batch, /<MediaOrganizerBatchEditor\s*\/>/);
+  assert.match(batch, /<MediaOrganizerBatchEditor\b/);
   assert.match(view, /DirectoryPicker/);
   assert.match(view, /media_packageApi\.startPreview/);
   assert.match(view, /media_packageApi\.getPreview/);

@@ -1047,10 +1047,11 @@ def list_tasks(
     page_size: int = Query(default=50, ge=1, le=500),
     status: str | None = None,
     job_type: str | None = None,
+    q: str | None = Query(default=None, max_length=200),
     current_user: User = Depends(get_current_user),
 ):
     return request.app.state.service.list_tasks(
-        page=page, page_size=page_size, status=status, job_type=job_type,
+        page=page, page_size=page_size, status=status, job_type=job_type, keyword=q,
         include_organizer_results=current_user.role == "admin",
     )
 
@@ -2391,6 +2392,24 @@ def confirm_workflow_quick_run(
     return enqueue_workflow_quick_run(
         service.SessionLocal, service.settings, actor_id=current_user.id, workflow_id=workflow_id, payload=payload,
     )
+
+
+@router.get("/workflows/quick-runs/{job_id}/result")
+def workflow_quick_run_result(
+    request: Request,
+    job_id: int,
+    response: Response,
+    page: int = Query(default=1, ge=1),
+    current_user: User = Depends(get_current_user),
+):
+    from app.workflows.quick_run_result import read_workflow_quick_run_result
+
+    service = request.app.state.service
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return read_workflow_quick_run_result(service.SessionLocal, service.settings, current_user.id, job_id, page)
+    except (KeyError, OverflowError) as exc:
+        raise HTTPException(404, "工作流执行回执不可用") from exc
 
 
 @router.post("/batch-utilities/preview")

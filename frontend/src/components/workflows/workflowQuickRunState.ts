@@ -1,5 +1,9 @@
-import type { WorkflowPreviewResponse, WorkflowQuickRunRequest } from '../../types/workflow';
+import { getStructuredApiError } from '../../api/errors';
+
 import { isSqliteId, sqliteIdText } from '../../utils/sqliteId';
+
+import type { TaskStatus, WorkerHealthStatus } from '../../types/task';
+import type { WorkflowPreviewResponse, WorkflowQuickRunRequest } from '../../types/workflow';
 
 export interface QuickRunSelection {
   workflowId: string;
@@ -72,6 +76,36 @@ export function quickRunSubmissionUnknown(status?: number): boolean {
 export function quickRunExecutionId(checkpoint?: Record<string, unknown> | null): string | null {
   const id = checkpoint?.execution_job_id;
   return typeof id === 'string' && isSqliteId(id) ? id : null;
+}
+
+export type QuickRunConnection = 'live' | 'reconnecting' | 'restored' | 'worker-offline' | 'unavailable';
+export interface QuickRunBrowserConnection { online: boolean; resumedAt: number; focusedAt?: number }
+interface ProgressRead { dataUpdatedAt: number; restoredAt: number; error: unknown; fetchStatus: string }
+interface WorkerRead { data?: { status: WorkerHealthStatus }; dataUpdatedAt: number; error: unknown }
+
+/** Keep definitive HTTP read errors distinct from temporary communication failures. */
+export function quickRunConnectionInterrupted(error: unknown) {
+  return error != null && quickRunSubmissionUnknown(getStructuredApiError(error).status);
+}
+
+/** Mark a cached progress sample stale on focus after it missed two poll intervals. */
+export function quickRunFocusMissed(acceptedAt: number, focusedAt: number) {
+  return acceptedAt > 0 && focusedAt - acceptedAt > 3000;
+}
+
+/** Decide the receipt's communication status using accepted task and heartbeat reads. */
+export function quickRunConnection(
+  task: { status: TaskStatus } | undefined, read: ProgressRead, browser: QuickRunBrowserConnection,
+  worker?: WorkerRead, now = Date.now(),
+): QuickRunConnection {
+  if (read.error != null && !quickRunConnectionInterrupted(read.error)) return 'unavailable';
+  if (!browser.online || read.fetchStatus === 'paused' || quickRunConnectionInterrupted(read.error) ||
+      (browser.resumedAt > 0 && read.dataUpdatedAt < browser.resumedAt) ||
+      quickRunFocusMissed(read.dataUpdatedAt, browser.focusedAt ?? 0)) return 'reconnecting';
+  if (task?.status === 'queued' && worker?.data?.status === 'offline' && worker.error == null &&
+      now - worker.dataUpdatedAt <= 10_000) return 'worker-offline';
+  const restoredAt = Math.max(read.restoredAt, browser.resumedAt);
+  return restoredAt > 0 && now - restoredAt <= 6000 ? 'restored' : 'live';
 }
 
 /** Construct a UUID using secure randomness, including on HTTP origins without randomUUID. */

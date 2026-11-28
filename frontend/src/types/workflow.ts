@@ -121,6 +121,32 @@ export interface WorkflowQuickRunRequest {
   revision: number; directory: string; expected_compile_digest: string; request_id: string;
 }
 export interface WorkflowQuickRunResponse { job_id: string; }
+
+export interface WorkflowQuickRunFailure {
+  id: string;
+  sequence: number;
+  operation: string;
+  source: string;
+  target: string | null;
+  reason: string | null;
+}
+
+export interface WorkflowQuickRunResult {
+  plan_id: string;
+  execution_job_id: string;
+  outcome: 'completed' | 'partial' | 'failed' | 'cancelled';
+  moved_count: number;
+  renamed_count: number;
+  other_completed_count: number;
+  skipped_count: number;
+  failed_count: number;
+  unprocessed_count: number;
+  failure_reason: string | null;
+  result_directory: string | null;
+  failed_items: WorkflowQuickRunFailure[];
+  page: number;
+  page_size: number;
+}
 export interface WorkflowGeneratePlanRequest {
   expected_compile_digest: string; expected_preview_digest?: string; revision?: number;
   runtime_inputs?: { root_ids?: number[]; scan_job_id?: number; [key: string]: any; };

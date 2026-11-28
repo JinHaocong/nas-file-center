@@ -943,6 +943,69 @@ def test_preview_conflict_and_stale_unit_leave_unrelated_unit_executable(tmp_pat
     assert (second / "001.JPG").read_bytes() == b"photo"
 
 
+def test_conflict_comparison_and_read_only_recheck_are_bound_to_the_original_unit(tmp_path):
+    client, settings, _ = _fixture(tmp_path)
+    selection = settings.data_mount / "Else/2610"
+    first, second = (selection / "261015" / name / "V" for name in ("作者甲", "作者乙"))
+    unaffected = selection / "NO.003"
+    for folder in (first, second):
+        (folder / "Video").mkdir(parents=True)
+        (folder / "001.mp4").write_bytes(b"old")
+        (folder / "Video/001.mov").write_bytes(b"original")
+        (folder / "002.MOV").mkdir()
+        (folder / "002.MOV/001.mp4").write_bytes(b"separate")
+    unaffected.mkdir()
+    (unaffected / "cover.JPG").write_bytes(b"another")
+    preview = _preview(client, settings, selection)
+    target = first / "002.MOV"
+    batch_id = _batch(client, preview)
+    assert _run_next(settings, batch_id)
+    endpoint = f"/api/media-organizer/batches/{batch_id}/conflict"
+    conflict = client.get(endpoint, params={"unit": str(first)})
+    assert conflict.status_code == 200, conflict.text
+    detail = conflict.json()
+    assert detail["total"] == 2
+    assert str(second) in (detail["next_unit"], detail["previous_unit"])
+    assert detail["source"]["path"] == str(first / "Video/001.mov")
+    assert detail["target"]["path"] == str(target) and detail["target"]["type"] == "directory"
+    assert detail["target_directory"] == str(target) and detail["can_recheck"]
+
+    assert client.get(endpoint, params={"unit": str(unaffected)}).status_code == 404
+    assert client.post(f"{endpoint}/recheck", json={"unit": str(unaffected)}).status_code == 404
+    blocked = client.post(f"{endpoint}/recheck", json={"unit": str(first)})
+    assert blocked.status_code == 200, blocked.text
+    assert blocked.json()["status"] == "blocked"
+    target.rename(tmp_path / "retained-separate-directory")
+    refreshed = client.post(f"{endpoint}/recheck", json={"unit": str(first)})
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["status"] == "ready"
+    assert (first / "Video/001.mov").read_bytes() == b"original" and not target.exists()
+    original = client.get(f"/api/media-organizer/batches/{batch_id}").json()
+    assert original["summary"]["conflict_count"] == 2
+
+
+def test_conflict_comparison_does_not_read_a_replaced_symlink(tmp_path):
+    client, settings, _ = _fixture(tmp_path)
+    unit = settings.data_mount / "NO.001"
+    unit.mkdir()
+    source = unit / "cover.JPG"
+    source.write_bytes(b"original")
+    preview = _preview(client, settings, unit)
+    target = unit / "001.JPG"
+    target.write_bytes(b"occupied")
+    batch_id = _batch(client, preview)
+    assert _run_next(settings, batch_id)
+    target.unlink()
+    outside = tmp_path / "not-in-data.JPG"
+    outside.write_bytes(b"must not be disclosed")
+    target.symlink_to(outside)
+    response = client.get(f"/api/media-organizer/batches/{batch_id}/conflict", params={"unit": str(unit)})
+    assert response.status_code == 200, response.text
+    assert response.json()["target"] is None
+    assert response.json()["target_path"] is None and response.json()["source"] is None
+    assert str(outside) not in response.text
+
+
 def test_batch_groups_consecutive_skip_transactions_and_keeps_result_order(tmp_path):
     client, settings, _ = _fixture(tmp_path)
     selection = settings.data_mount / "Else album"

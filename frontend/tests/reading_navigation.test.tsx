@@ -2,14 +2,16 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router-dom';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
 import { tasksApi } from '../src/api/tasks';
 import { authApi } from '../src/api/auth';
 import { TaskLogTable } from '../src/components/tasks/TaskLogTable';
+import { TaskDetailDrawer } from '../src/components/tasks/TaskDetailDrawer';
 import { CodePath } from '../src/components/ui/CodePath';
 import { ConsolePagination } from '../src/components/ui/ConsolePagination';
+import { ConsoleSheet } from '../src/components/ui/ConsoleSheet';
 import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { TasksPage } from '../src/pages/Tasks';
@@ -103,16 +105,26 @@ test('pagination validates jumps on Enter within forms and synchronizes size and
 });
 
 /** Mount the real reading components with a fresh query cache and desktop layout. */
-async function mountTaskReader(t: TestContext, content: React.ReactNode) {
+function mountTaskReader(t: TestContext, content: React.ReactNode, initialUrl = '/tasks') {
   const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const pane = Object.assign(new EventTarget(), { scrollTop: 0 });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { title: '' }) });
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 1440 }) });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), {
+    innerWidth: 1440,
+    scrollY: 0,
+    scrollTo({ top }: ScrollToOptions) { this.scrollY = top ?? 0; },
+    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 0),
+    cancelAnimationFrame: clearTimeout,
+  }) });
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = (children: React.ReactNode) => <MemoryRouter initialEntries={['/tasks']}>
+  const wrapper = (children: React.ReactNode) => <MemoryRouter initialEntries={[initialUrl]}>
     <QueryClientProvider client={query}><ConsoleToastProvider>{children}</ConsoleToastProvider></QueryClientProvider>
   </MemoryRouter>;
-  const view = TestRenderer.create(wrapper(content));
+  let view!: ReactTestRenderer;
+  act(() => { view = TestRenderer.create(wrapper(content), {
+    createNodeMock: node => node.props.className?.includes('nfc-record-workspace') ? { closest: () => pane } : null,
+  }); });
   t.after(() => {
     act(() => view.unmount());
     query.clear();
@@ -121,13 +133,16 @@ async function mountTaskReader(t: TestContext, content: React.ReactNode) {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else Reflect.deleteProperty(globalThis, 'window');
   });
-  await settleTaskPage();
-  return { view, update: (children: React.ReactNode) => act(() => view.update(wrapper(children))) };
+  return { view, pane, update: (children: React.ReactNode) => act(() => view.update(wrapper(children))) };
 }
 
-/** Let React Query deliver batched notifications before observing the rendered controls. */
-async function settleTaskPage() {
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)); });
+/** Wait for the observed render across React Query notification batches. */
+async function waitForReader(condition: () => boolean, description: string) {
+  const deadline = performance.now() + 2000;
+  while (!condition()) {
+    assert.ok(performance.now() < deadline, `Timed out waiting for ${description}`);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  }
 }
 
 /** Release delayed responses during the test or during teardown after an assertion fails. */
@@ -151,6 +166,7 @@ const taskLog: TaskEvent = {
 };
 
 test('task paging preserves the paginator without leaving the preceding page actionable', async t => {
+  const firstPage = pauseTaskResponse(t);
   const secondPage = pauseTaskResponse(t);
   const filteredPage = pauseTaskResponse(t);
   const nextId = '90071992547409932';
@@ -158,48 +174,129 @@ test('task paging preserves the paginator without leaving the preceding page act
   t.mock.method(tasksApi, 'listTasks', async ({ page = 1, pageSize = 50, status }) => {
     if (page === 2) await secondPage.wait;
     if (status === 'failed') await filteredPage.wait;
+    if (page === 1 && !status) await firstPage.wait;
     const items = status === 'failed' ? [] : [page === 1 ? taskItem : { ...taskItem, id: nextId }];
     return { items, page, page_size: pageSize, total: status === 'failed' ? 0 : 210 };
   });
-  const { view } = await mountTaskReader(t, <TasksPage />);
-  const paginator = view.root.findByProps({ 'aria-label': '列表分页' });
+  const { view } = mountTaskReader(t, <TasksPage />);
   const deleteButtons = (id: string) => view.root.findAllByProps({ 'aria-label': '删除任务 #' + id });
+  assert.equal(view.root.findAllByProps({ 'aria-label': '列表分页' }).length, 0);
+  firstPage.release();
+  await waitForReader(() => deleteButtons(String(taskItem.id)).length > 0, 'first task page');
+  const paginator = view.root.findByProps({ 'aria-label': '列表分页' });
   assert.ok(deleteButtons(String(taskItem.id)).length > 0);
 
   act(() => paginator.findByProps({ 'aria-label': '下一页' }).props.onClick());
-  await settleTaskPage();
+  await waitForReader(() => JSON.stringify(view.toJSON()).includes('正在加载任务列表'), 'page loading');
   assert.equal(view.root.findByProps({ 'aria-label': '列表分页' }), paginator);
   assert.equal(paginator.findByProps({ 'aria-label': '跳转页码' }).props.value, '2');
   assert.equal(deleteButtons(String(taskItem.id)).length, 0);
   assert.match(JSON.stringify(view.toJSON()), /正在加载任务列表/);
 
   secondPage.release();
-  await settleTaskPage();
+  await waitForReader(() => deleteButtons(nextId).length > 0, 'second task page');
   assert.equal(view.root.findByProps({ 'aria-label': '列表分页' }), paginator);
   assert.ok(deleteButtons(nextId).length > 0);
 
   act(() => view.root.findByProps({ 'aria-label': '状态' }).props.onChange({ currentTarget: { value: 'failed' } }));
-  await settleTaskPage();
+  await waitForReader(() => JSON.stringify(view.toJSON()).includes('正在加载任务列表'), 'filtered page loading');
   assert.equal(view.root.findAllByProps({ 'aria-label': '列表分页' }).length, 0);
   assert.equal(deleteButtons(nextId).length, 0);
 });
 
-test('the task toolbar searches visible names and exact IDs on the current page', async t => {
-  const indexed = { ...taskItem, id: '90071992547409932', job_type: 'index-root' };
+test('the task toolbar debounces filtered history requests and keeps the header while loading', async t => {
+  const response = pauseTaskResponse(t);
+  const matched = { ...taskItem, id: '90071992547409932', job_type: 'media-organizer-batch',
+    history_scopes: ['/data/照片/海岸公路'] };
+  const requests: URL[] = [];
   t.mock.method(tasksApi, 'getWorkerStatus', async () => ({ status: 'online' }));
-  t.mock.method(tasksApi, 'listTasks', async () => ({ items: [taskItem, indexed], total: 120, page: 1, page_size: 50 }));
-  const { view } = await mountTaskReader(t, <TasksPage />);
-  const search = view.root.findByProps({ 'aria-label': '搜索当前页任务' });
-  assert.equal(search.props.placeholder, '搜索任务');
-  assert.equal(view.root.findByProps({ className: 'nfc-page-header' }).findAllByType('button').length, 1,
-    'only Refresh is in the title bar');
-  act(() => search.props.onChange({ currentTarget: { value: '文件索引' } }));
+  t.mock.method(globalThis, 'fetch', async (request: string) => {
+    const url = new URL(request, 'https://task-test.invalid');
+    requests.push(url);
+    const searching = url.searchParams.get('q') === '海岸';
+    if (searching) await response.wait;
+    return Response.json({ items: [searching ? matched : taskItem], total: searching ? 51 : 120,
+      page: searching ? 1 : 2, page_size: 50 });
+  });
+  const { view } = mountTaskReader(t, <TasksPage />, '/tasks?page=2&status=completed&job_type=media-organizer-batch');
+  await waitForReader(() => view.root.findAllByProps({ 'data-task-row': taskItem.id }).length > 0, 'unsearched task page');
+  const search = view.root.findByProps({ 'aria-label': '搜索全部任务历史' });
+  const header = view.root.findByType('thead');
+  const type = (value: string) => act(() => search.props.onChange({ currentTarget: { value } }));
+  type('海');
+  type('海岸');
+  assert.equal(requests.length, 1);
+  await waitForReader(() => requests.length >= 2, 'debounced history request');
+  assert.deepEqual(requests.at(-1)?.searchParams.get('q'), '海岸');
+  assert.equal(requests.at(-1)?.searchParams.get('page'), '1');
+  assert.equal(requests.at(-1)?.searchParams.get('status'), 'completed');
+  assert.equal(requests.at(-1)?.searchParams.get('job_type'), 'media-organizer-batch');
+  assert.equal(requests.length, 2);
+  assert.equal(view.root.findByType('thead'), header);
   assert.equal(view.root.findAllByProps({ 'data-task-row': String(taskItem.id) }).length, 0);
-  assert.equal(view.root.findAllByProps({ 'data-task-row': indexed.id }).length, 1);
-  act(() => search.props.onChange({ currentTarget: { value: '#' + taskItem.id } }));
-  assert.equal(view.root.findAllByProps({ 'data-task-row': String(taskItem.id) }).length, 1);
-  assert.equal(view.root.findAllByProps({ 'data-task-row': indexed.id }).length, 0);
-  assert.ok(view.root.findByProps({ 'aria-label': '列表分页' }));
+
+  response.release();
+  await waitForReader(() => view.root.findAllByProps({ 'data-task-row': matched.id }).length > 0, 'history search result');
+  const row = view.root.findByProps({ 'data-task-row': matched.id });
+  assert.ok(row.findAllByType('mark').some(mark => mark.children.join('') === '海岸'));
+  assert.match(view.root.findByProps({ className: 'nfc-task-search-count' }).findByType('strong').children.join(''), /51/);
+  assert.match(view.root.findByProps({ className: 'nfc-console-page-summary' }).children.join(''), /51/);
+});
+
+test('a task keeps its exact identity and list position when returning from another route or closing the detail', async t => {
+  const exactId = String(taskItem.id);
+  const matched = { ...taskItem, history_scopes: ['/data/海岸'] };
+  let navigate!: NavigateFunction;
+  const TaskLocation = () => { navigate = useNavigate(); return null; };
+  t.mock.method(tasksApi, 'getWorkerStatus', async () => ({ status: 'online' }));
+  t.mock.method(tasksApi, 'listTasks', async () => ({ items: [matched], total: 51, page: 2, page_size: 50 }));
+  t.mock.method(tasksApi, 'getTaskDetail', async (id: string) => {
+    assert.equal(id, exactId);
+    return { ...matched, id: 90_071_992_547_409_936, checkpoint: {}, payload: {} };
+  });
+  const { view, pane } = mountTaskReader(t, <><TaskLocation /><Routes>
+    <Route path="/tasks" element={<TasksPage />} />
+    <Route path="/plans/:id" element={<h1>执行计划</h1>} />
+  </Routes></>,
+    '/tasks?q=海岸&page=2&status=completed&job_type=media-analysis');
+  const drawer = () => view.root.findByType(TaskDetailDrawer);
+  const row = () => view.root.findByProps({ 'data-task-row': exactId });
+  const checkFilters = () => {
+    assert.equal(view.root.findByProps({ 'aria-label': '搜索全部任务历史' }).props.value, '海岸');
+    assert.equal(view.root.findByProps({ 'aria-label': '状态' }).props.value, 'completed');
+    assert.equal(view.root.findByProps({ 'aria-label': '任务类型' }).props.value, 'media-analysis');
+    assert.equal(view.root.findByProps({ 'aria-label': '跳转页码' }).props.value, '2');
+  };
+
+  await waitForReader(() => view.root.findAllByProps({ 'data-task-row': exactId }).length > 0, 'filtered second page');
+  pane.scrollTop = 240;
+  window.scrollTo({ top: 70 });
+  const link = row().findAllByType('button').find(node => node.props.className?.includes('nfc-v2-task-id'))!;
+  act(() => link.props.onClick({ currentTarget: { focus() {} } }));
+  const sheet = () => drawer().findByType(ConsoleSheet);
+  await waitForReader(() => sheet().props.titleAside?.type === React.Fragment, 'task detail metadata');
+  assert.equal(drawer().props.taskId, exactId);
+  assert.equal(sheet().props.titleAside.props.children[0].props.children.join(''), '#' + exactId);
+
+  act(() => navigate('/plans/85'));
+  assert.equal(view.root.findAllByType(TasksPage).length, 0);
+  pane.scrollTop = 0;
+  window.scrollTo({ top: 0 });
+  act(() => navigate(-1));
+  await waitForReader(() => pane.scrollTop === 240 && window.scrollY === 70, 'restored list position after leaving the page');
+  checkFilters();
+  assert.equal(drawer().props.taskId, exactId);
+
+  pane.scrollTop = 0;
+  act(() => drawer().props.onClose());
+  await waitForReader(() => pane.scrollTop === 240, 'restored list position after closing the detail');
+  checkFilters();
+  assert.equal(drawer().props.open, false);
+  assert.match(row().props.className, /nfc-record-selected/);
+
+  act(() => navigate(1));
+  checkFilters();
+  assert.equal(drawer().props.taskId, exactId);
 });
 
 test('task-row pause keeps feedback local, retries a failed request and waits for the Worker', async t => {
@@ -222,7 +319,8 @@ test('task-row pause keeps feedback local, retries a failed request and waits fo
     current = Object.assign({ ...current }, { pause_requested: true });
     return current;
   });
-  const { view } = await mountTaskReader(t, <TasksPage />);
+  const { view } = mountTaskReader(t, <TasksPage />);
+  await waitForReader(() => view.root.findAllByProps({ 'data-task-row': actionId }).length > 0, 'actionable task row');
   const firstRow = () => view.root.findByProps({ 'data-task-row': actionId });
   const command = () => firstRow().findAllByType('button').find(node => node.props['data-task-inline-action'] === 'pause')!;
   const trigger = command();
@@ -232,13 +330,13 @@ test('task-row pause keeps feedback local, retries a failed request and waits fo
   assert.equal(command().props['aria-busy'], true);
 
   failed.release();
-  await settleTaskPage();
+  await waitForReader(() => JSON.stringify(view.toJSON()).includes('暂停请求超时'), 'inline action failure');
   assert.equal(view.root.findByProps({ 'data-task-feedback': actionId }).findByProps({ role: 'alert' }).children.join(''),
     '暂停请求超时');
   assert.equal(view.root.findAllByProps({ 'data-task-feedback': other.id }).length, 0);
   act(() => view.root.findAllByType('button').find(node => node.props['data-task-inline-retry'] === actionId)!.props.onClick());
   accepted.release();
-  await settleTaskPage();
+  await waitForReader(() => JSON.stringify(view.toJSON()).includes('等待 Worker 暂停'), 'accepted pause request');
   assert.deepEqual(calls, [actionId, actionId]);
   assert.match(JSON.stringify(view.toJSON()), /等待 Worker 暂停/);
   assert.doesNotMatch(JSON.stringify(view.toJSON()), /暂停请求超时/);
@@ -251,7 +349,8 @@ test('completed organizer rows link to the exact conflicts report from its count
   t.mock.method(tasksApi, 'getWorkerStatus', async () => ({ status: 'online' }));
   t.mock.method(tasksApi, 'listTasks', async () => ({ items: [task], total: 1, page: 1, page_size: 50 }));
   t.mock.method(authApi, 'getMe', async () => ({ id: 1, username: 'demo-admin', role: 'admin' }));
-  const { view } = await mountTaskReader(t, <AuthProvider><TasksPage /></AuthProvider>);
+  const { view } = mountTaskReader(t, <AuthProvider><TasksPage /></AuthProvider>);
+  await waitForReader(() => view.root.findAllByProps({ 'data-task-feedback': String(task.id) }).length > 0, 'organizer result');
   const receipt = view.root.findByProps({ 'data-task-feedback': String(task.id) });
   assert.ok(receipt.findByProps({ role: 'status' }));
   assert.match(JSON.stringify(view.toJSON()), /38/);
@@ -269,39 +368,41 @@ test('event log paging keeps navigation and drops placeholder data across filter
     const items = page === 1 ? [taskLog] : [{ ...taskLog, id: 2, message: '第二页日志' }];
     return { items, page, page_size: pageSize, total: 150 };
   });
-  const { view, update } = await mountTaskReader(t, <TaskLogTable taskId={taskId} />);
-  const paginator = view.root.findByProps({ 'aria-label': '列表分页' });
+  const { view, update } = mountTaskReader(t, <TaskLogTable taskId={taskId} />);
   const content = () => JSON.stringify(view.toJSON());
+  await waitForReader(() => content().includes('第一页日志'), 'first page of task logs');
+  const paginator = view.root.findByProps({ 'aria-label': '列表分页' });
 
   act(() => paginator.findByProps({ 'aria-label': '下一页' }).props.onClick());
-  await settleTaskPage();
+  await waitForReader(() => content().includes('正在加载事件日志'), 'second log page loading');
   assert.equal(view.root.findByProps({ 'aria-label': '列表分页' }), paginator);
   assert.equal(paginator.findByProps({ 'aria-label': '跳转页码' }).props.value, '2');
   assert.match(content(), /正在加载事件日志/);
   assert.doesNotMatch(content(), /第一页日志/);
 
   secondPage.release();
-  await settleTaskPage();
+  await waitForReader(() => content().includes('第二页日志'), 'second log page');
   assert.equal(view.root.findByProps({ 'aria-label': '列表分页' }), paginator);
   assert.match(content(), /第二页日志/);
 
   update(<TaskLogTable taskId={nextId} />);
-  await settleTaskPage();
+  await waitForReader(() => content().includes('正在加载事件日志'), 'other task logs loading');
   assert.equal(view.root.findAllByProps({ 'aria-label': '列表分页' }).length, 0);
   assert.doesNotMatch(content(), /第二页日志/);
   update(<TaskLogTable taskId={taskId} />);
-  await settleTaskPage();
+  await waitForReader(() => content().includes('第二页日志'), 'cached previous task logs');
   assert.match(content(), /第二页日志/);
 
   act(() => view.root.findByProps({ 'aria-label': '级别' }).props.onChange({ currentTarget: { value: 'error' } }));
-  await settleTaskPage();
+  await waitForReader(() => content().includes('正在加载事件日志'), 'filtered log page loading');
   assert.equal(view.root.findAllByProps({ 'aria-label': '列表分页' }).length, 0);
   assert.doesNotMatch(content(), /第二页日志/);
 });
 
 test('event context disclosure only references a mounted target', async t => {
   t.mock.method(tasksApi, 'getTaskLogs', async () => ({ items: [taskLog], page: 1, page_size: 50, total: 1 }));
-  const { view } = await mountTaskReader(t, <TaskLogTable taskId={taskItem.id} />);
+  const { view } = mountTaskReader(t, <TaskLogTable taskId={taskItem.id} />);
+  await waitForReader(() => view.root.findAllByProps({ className: 'nfc-v2-log-expand' }).length > 0, 'event context');
   const trigger = view.root.findByProps({ className: 'nfc-v2-log-expand' });
   assert.equal(trigger.props['aria-controls'], undefined);
   act(() => trigger.props.onClick());

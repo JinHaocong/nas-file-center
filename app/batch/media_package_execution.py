@@ -34,6 +34,11 @@ from app.fs_ops import rename_directory_noreplace_compat, rename_noreplace_at
 class MediaPackageExecutionConflict(ValueError):
     """A package cannot be safely executed without an operator reviewing it."""
 
+    def __init__(self, message: str, *, source: str | None = None, target: str | None = None):
+        super().__init__(message)
+        self.source = source
+        self.target = target
+
 
 MANIFEST_VERSION = 2
 _FLAT_OPERATIONS = APPEND_MEDIA_OPERATIONS | {"flatten_pure_media"}
@@ -121,7 +126,10 @@ def prepare_organizer_manifest(
             or any(fresh.get(key) != preview_record.get(key)
                    for key in ("unit", "input_fingerprint", "operation", "groups", "renamed_count",
                                "luolcy_root_fingerprint"))):
-        raise MediaPackageExecutionConflict(f"Organizing unit changed since preview: {unit}")
+        collision = next((block for block in fresh.get("conflicts", ()) if block.get("target")), {})
+        raise MediaPackageExecutionConflict(f"Organizing unit changed since preview: {unit}",
+                                            source=collision.get("source"),
+                                            target=collision.get("occupied_path") or collision.get("target"))
     scope = {
         "organizer_mode": mode, "quarantine_root": str(quarantine_root) if quarantine_root else None,
         **({"local_media_kinds": list(local_media_kinds)} if local_media_kinds else {}),
@@ -1220,7 +1228,8 @@ def _publish_flat_file(row: dict, stage: Path, package: Path,
                 and _resume_link(link_intent, stage / name, package / name, row["identity"], lease_fence)):
             return "resumed"
         raise MediaPackageExecutionConflict(
-            f"Root destination occupied; refuse overwrite: {package / name}"
+            f"Root destination occupied; refuse overwrite: {package / name}",
+            source=row["source"], target=str(package / name),
         )
     stage_fd = _open_folder(stage)
     package_fd = _open_folder(package)

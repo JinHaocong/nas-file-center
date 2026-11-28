@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -7,18 +8,27 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from app.models import BatchPlan, IndexRoot, IndexedPath, User, WorkJob, utcnow
+from app import fs_ops
+from app.execution import executor
+from app.models import BatchPlan, BatchPlanItem, IndexRoot, IndexedPath, User, WorkJob, utcnow
 from app.service import FileCenterService
 from app.tasks.recovery import acquire_worker_ownership, recover_interrupted_jobs
 from app.worker import process_work_job
 from tests.test_workflow_api import workflow_test_env  # noqa: F401 - shared local test fixture
 
 
-def _workflow(env: dict) -> int:
+def _workflow(env: dict, *, move_to: Path | None = None) -> int:
+    step = {"id": "rename", "type": "rename", "pattern": "movie", "replacement": "archived"}
     with env["service"].SessionLocal() as session:
         session.get(IndexRoot, env["root_id"]).last_indexed_at = utcnow()
         for indexed in session.scalars(select(IndexedPath).where(IndexedPath.root_key == str(env["media"]))):
             indexed.mtime_ns = Path(indexed.absolute_path).stat().st_mtime_ns
+        if move_to is not None:
+            move_to.mkdir()
+            target = IndexRoot(root=str(move_to), last_indexed_at=utcnow())
+            session.add(target)
+            session.flush()
+            step = {"id": "move", "type": "move", "destination_root_id": target.id}
         session.commit()
     response = env["admin_client"].post("/api/workflows", json={
         "name": "临时媒体归档",
@@ -26,7 +36,7 @@ def _workflow(env: dict) -> int:
             "mode": "file",
             "steps": [
                 {"id": "scan", "type": "scan", "root_ids": [env["root_id"]]},
-                {"id": "rename", "type": "rename", "pattern": "movie", "replacement": "archived"},
+                step,
             ],
         },
     })
@@ -205,5 +215,76 @@ def test_quick_run_exposes_validation_failure_without_enqueuing(workflow_test_en
     assert "movie1.mkv" in detail["error"]
     assert detail["checkpoint"]["phase"] == "validate"
     assert "execution_job_id" not in detail["checkpoint"]
+    assert env["admin_client"].get(f"/api/workflows/quick-runs/{job_id}/result").json() is None
     assert source.read_text() == "external edit after freezing"
     assert not (env["media"] / "archived1.mkv").exists()
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_quick_run_receipt_uses_terminal_items_and_actual_destination(workflow_test_env, monkeypatch, occupied):
+    env = workflow_test_env
+    service = env["service"]
+    service.settings.allow_mutation = True
+    destination = env["media"].parent / "已归档"
+    workflow_id = _workflow(env, move_to=destination)
+    _payload, job_id = _ready_preview(env, workflow_id)
+    worker = _take_lease(service)
+    client = env["admin_client"]
+    result_url = f"/api/workflows/quick-runs/{job_id}/result"
+
+    waiting = client.get(result_url)
+    assert waiting.status_code == 200, waiting.text
+    assert waiting.json() is None
+    assert env["member_client"].get(result_url).status_code == 404
+    assert env["unauth_client"].get(result_url).status_code == 401
+
+    assert _process(service, job_id, worker)
+    checkpoint = client.get(f"/api/tasks/{job_id}").json()["checkpoint"]
+    child_id = checkpoint["execution_job_id"]
+    assert client.get(result_url).json() is None
+
+    # Exercise a filesystem error at the execution boundary, after validation passed.
+    execute = executor.execute_item
+    rename = fs_ops.rename_noreplace
+
+    def execute_with_occupied_target(item, *args, **kwargs):
+        if occupied and item.source.name == "movie2.mkv":
+            item.target.mkdir()
+        return execute(item, *args, **kwargs)
+
+    def rename_without_permission(source, target):
+        if not occupied and source.name == "movie2.mkv":
+            raise PermissionError(errno.EACCES, "test permission denied", str(source))
+        return rename(source, target)
+
+    monkeypatch.setattr("app.tasks.handlers_base.execute_item", execute_with_occupied_target)
+    monkeypatch.setattr(fs_ops, "rename_noreplace", rename_without_permission)
+    _process(service, child_id, worker)
+    response = client.get(result_url)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["execution_job_id"] == child_id
+    assert result["plan_id"] == checkpoint["plan_id"]
+    assert result["outcome"] == "partial"
+    assert result["moved_count"] == 1
+    assert result["renamed_count"] == 0
+    assert result["skipped_count"] == (1 if occupied else 0)
+    assert result["failed_count"] == (0 if occupied else 1)
+    assert result["unprocessed_count"] == 0
+    assert result["result_directory"] == str(destination.resolve())
+    assert [row["source"] for row in result["failed_items"]] == ([] if occupied else [str(env["media"] / "movie2.mkv")])
+    assert client.get(result_url, params={"page": 2}).json()["failed_items"] == []
+    assert (destination / "movie1.mkv").read_text() == "movie data 1"
+    assert (env["media"] / "movie2.mkv").read_text() == "movie data 2"
+    if not occupied:
+        retry = client.post(f"/api/tasks/{child_id}/retry")
+        assert retry.status_code == 200, retry.text
+        with service.SessionLocal() as session:
+            item = session.get(BatchPlanItem, result["failed_items"][0]["id"])
+            item.reason = "Reason after the first execution"
+            item.source_path = str(destination / "movie2.mkv")
+            session.commit()
+        assert client.get(result_url).json()["failed_items"] == result["failed_items"]
+
+    destination.rename(destination.with_name("新归档"))
+    assert client.get(result_url).json()["result_directory"] is None

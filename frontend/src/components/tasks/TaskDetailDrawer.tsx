@@ -103,7 +103,7 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
   }, [taskId]);
   // Keep the last details visible during the exit without continuing to poll.
   const visibleTaskId = taskId ?? lastTaskId.current;
-  const { data: task, isLoading, isError, error, isFetching, refetch } = useQuery({
+  const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
     queryKey: ['taskDetail', visibleTaskId === null ? null : String(visibleTaskId)],
     queryFn: () => (visibleTaskId ? tasksApi.getTaskDetail(visibleTaskId) : Promise.reject('No ID')),
     enabled: Boolean(taskId && open),
@@ -113,6 +113,8 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
       return isActive ? 3000 : false;
     },
   });
+  // The route carries the exact ID even when an older response represents it as a JSON number.
+  const task = data && visibleTaskId !== null ? { ...data, id: visibleTaskId } : data;
   useLayoutEffect(() => {
     if (!open) return;
     content.current?.closest<HTMLElement>('.nfc-v2-sheet-body')?.scrollTo({ top: 0, behavior: 'instant' });

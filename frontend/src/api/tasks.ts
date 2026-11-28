@@ -18,6 +18,7 @@ export interface ListTasksParams {
   pageSize?: number;
   status?: string;
   jobType?: string;
+  keyword?: string;
 }
 
 export interface ListTaskLogsParams {
@@ -33,6 +34,7 @@ export const tasksApi = {
     return api.get<OrganizerReportInventoryResponse>(`/api/tasks/organizer-reports?${query}`);
   },
 
+  /** An explicit keyword, including an empty one, requests the history ledger view. */
   listTasks: (params: ListTasksParams = {}): Promise<PaginatedTasksResponse> => {
     const searchParams = new URLSearchParams();
     if (params.page !== undefined) {
@@ -46,6 +48,9 @@ export const tasksApi = {
     }
     if (params.jobType && params.jobType !== 'all') {
       searchParams.set('job_type', params.jobType);
+    }
+    if (params.keyword !== undefined) {
+      searchParams.set('q', params.keyword);
     }
     const qs = searchParams.toString();
     return api.get<PaginatedTasksResponse>(`/api/tasks${qs ? `?${qs}` : ''}`);

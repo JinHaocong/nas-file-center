@@ -6,7 +6,7 @@ import { ConsoleSheet } from '../ui/ConsoleSheet';
 import { ProgressMotionTrack } from '../ui/ProgressMotionTrack';
 
 import {
-  useWorkflowRunActivity, workflowRunActive, workflowRunDirectoryName, workflowRunStage,
+  useWorkflowRunActivity, workflowRunActive, workflowRunDirectoryName, workflowRunExecutionEnded, workflowRunStage,
 } from './WorkflowRunActivity';
 import { WorkflowRunReceiptBody, WorkflowRunReceiptFooter, workflowRunPercent } from './WorkflowRunReceipt';
 
@@ -20,7 +20,7 @@ export function WorkflowRunActivityButton({ compact = false }: { compact?: boole
   const popupId = useId();
   const count = runs.filter(workflowRunActive).length;
   const top = runs.find(workflowRunActive) ?? runs[0];
-  const opened = runs.find(run => run.receipt.jobId === openJobId)?.receipt;
+  const opened = runs.find(run => run.receipt.jobId === openJobId);
 
   useEffect(() => {
     if (!expanded) return;
@@ -44,15 +44,18 @@ export function WorkflowRunActivityButton({ compact = false }: { compact?: boole
   if (!top) return null;
   const value = workflowRunPercent(top);
   const directory = workflowRunDirectoryName(top.receipt.directory);
-  const label = top.error ? '读取异常' : value === null || !workflowRunActive(top) ? workflowRunStage(top) : value + '%';
+  const label = top.connection === 'worker-offline' ? 'Worker 离线'
+    : top.connection === 'unavailable' ? '进度不可用'
+    : top.connection === 'reconnecting' ? (value === null ? '正在重新连接' : `上次 ${value}%`)
+    : value === null || !workflowRunActive(top) ? workflowRunStage(top) : value + '%';
   const close = () => setOpenJobId(null);
 
   return <div className={'nfc-run-activity' + (compact ? ' is-compact' : '')} ref={area}>
-    <button type="button" className="nfc-run-activity-trigger" ref={trigger}
+    <button type="button" className="nfc-run-activity-trigger" ref={trigger} data-connection={top.connection}
       aria-label={'后台任务 · ' + directory + ' · ' + label}
       aria-controls={expanded ? popupId : undefined} aria-expanded={expanded}
       onClick={() => setExpanded(value => !value)} title={directory + ' · ' + label}>
-      <ConsoleIcon name="workflow" size={16} />
+      <ConsoleIcon name={top.connection === 'worker-offline' ? 'clock' : top.connection === 'reconnecting' ? 'wifi-off' : 'workflow'} size={16} />
       <span className="nfc-run-activity-name">{directory}</span>
       <strong>{label}</strong>
       <ConsoleIcon name="chevron-down" className="nfc-run-activity-chevron" size={13} />
@@ -62,7 +65,8 @@ export function WorkflowRunActivityButton({ compact = false }: { compact?: boole
       <ul>
         {runs.map(run => {
           const percent = workflowRunPercent(run);
-          const stage = run.error ? '进度读取异常' : workflowRunStage(run);
+          const stage = run.connection === 'reconnecting' ? '正在重新连接'
+            : run.connection === 'unavailable' ? '进度不可用' : workflowRunStage(run);
           const active = workflowRunActive(run);
           return <li key={run.receipt.jobId} className="nfc-run-activity-row" data-active={active || undefined}>
             <span className="nfc-run-receipt-icon"><ConsoleIcon name={active ? 'workflow' : 'history'} size={18} /></span>
@@ -77,16 +81,19 @@ export function WorkflowRunActivityButton({ compact = false }: { compact?: boole
                 trigger.current?.focus({ preventScroll: true });
                 setExpanded(false);
                 setOpenJobId(run.receipt.jobId);
-              }} leadingIcon={<ConsoleIcon name="arrow-right" size={14} />}>查看进度</ConsoleButton>
+              }} leadingIcon={<ConsoleIcon name="arrow-right" size={14} />}>
+                {workflowRunExecutionEnded(run) ? '查看回执' : '查看进度'}
+              </ConsoleButton>
             </div>
           </li>;
         })}
       </ul>
     </section>}
-    {opened && <ConsoleSheet open onClose={close} title="运行工作流" description="本次目录与执行进度"
+    {opened && <ConsoleSheet open onClose={close} title="运行工作流"
+      description={workflowRunExecutionEnded(opened) ? '本次目录与执行结果' : '本次目录与执行进度'}
       className="nfc-workflow-quick-run nfc-workflow-run-receipt" returnFocusFallback={() => trigger.current}
-      footer={<WorkflowRunReceiptFooter receipt={opened} onClose={close} />}>
-      <WorkflowRunReceiptBody receipt={opened} />
+      footer={<WorkflowRunReceiptFooter receipt={opened.receipt} onClose={close} />}>
+      <WorkflowRunReceiptBody receipt={opened.receipt} />
     </ConsoleSheet>}
   </div>;
 }

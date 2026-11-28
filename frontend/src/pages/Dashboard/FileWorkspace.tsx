@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 
@@ -24,6 +24,7 @@ import { useDisplayPreferences } from '../../contexts/DisplayPreferencesContext'
 
 import { useResponsive } from '../../hooks/useResponsive';
 import { useTitle } from '../../hooks/useTitle';
+import { useWorkspaceMotionEnabled } from '../../hooks/useWorkspaceMotion';
 import { copyExactText, copyUsingSelection, readClipboardWriter } from '../../utils/clipboard';
 import { formatBytes } from '../../utils/format';
 import { useFileWorkspacePosition } from './useFileWorkspacePosition';
@@ -165,13 +166,15 @@ export function FileWorkspace() {
   const overview = new URLSearchParams(params);
   overview.set('view', 'overview');
   const { isMobile, isDesktop } = useResponsive();
+  const motionEnabled = useWorkspaceMotionEnabled();
   const { showThumbnails } = useDisplayPreferences();
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [locationsOpen, setLocationsOpen] = useState(false);
   const [history, setHistory] = useState<'favorites' | 'recent'>('favorites');
   const [inspectSheet, setInspectSheet] = useState<string | null>(null);
-  const [inspectorClosed, setInspectorClosed] = useState(false);
+  const [inspectorState, setInspectorState] = useState<'open' | 'closing' | 'closed'>('open');
+  const inspectorId = useId();
   const [quickLook, setQuickLook] = useState<{ path: string; scope: string } | null>(null);
   const [workflowDirectory, setWorkflowDirectory] = useState<string>();
   const quickLookReturn = useRef<string | null>(null);
@@ -215,7 +218,8 @@ export function FileWorkspace() {
   const destination = directory ?? displayedRoots[0];
   const pendingBranch = currentQuery.isPending && destination ? buildDirectoryBreadcrumb(destination, displayedRoots) : null;
   const shownDirectory = current ?? (pendingBranch ? destination : undefined);
-  const showDesktopInspector = isDesktop && !inspectorClosed;
+  const showDesktopInspector = isDesktop && inspectorState === 'open';
+  const keepDesktopInspection = showDesktopInspector || (isDesktop && motionEnabled && inspectorState === 'closing');
   const currentBranch = current ? buildDirectoryBreadcrumb(current, roots) : pendingBranch;
   const currentRoot = currentBranch?.baseRoot;
   const reportedParent = currentQuery.data?.parent;
@@ -230,8 +234,9 @@ export function FileWorkspace() {
     ? quickLook.path : null;
   const inspectedPath = selection?.path ?? current;
   const showInspectionSheet = !isDesktop && inspectSheet !== null && inspectSheet === inspectedPath;
-  const overviewRequested = Boolean(inspectedPath && !roots.includes(inspectedPath) && (!selection || selection.type === 'directory') &&
-    currentQuery.isSuccess && !currentQuery.isPlaceholderData && (isDesktop ? !inspectorClosed : showInspectionSheet));
+  const canReadOverview = Boolean(inspectedPath && !roots.includes(inspectedPath) && (!selection || selection.type === 'directory') &&
+    currentQuery.isSuccess && !currentQuery.isPlaceholderData);
+  const overviewRequested = canReadOverview && (isDesktop ? showDesktopInspector : showInspectionSheet);
   const directoryOverview = useQuery({
     queryKey: ['filesystem', 'directory-overview', ownerId, inspectedPath, selection?.mtime_ns],
     queryFn: () => inspectedPath ? filesystemApi.directoryOverview(inspectedPath) : null,
@@ -254,6 +259,17 @@ export function FileWorkspace() {
   }, [quickLook, quickLookPath]);
 
   useEffect(() => {
+    if (inspectorState !== 'closing') return;
+    if (!motionEnabled || !isDesktop) {
+      setInspectorState('closed');
+      return;
+    }
+    // A coalesced layout update can skip transitionend, so release the hidden content anyway.
+    const fallback = setTimeout(() => setInspectorState('closed'), 350);
+    return () => clearTimeout(fallback);
+  }, [inspectorState, isDesktop, motionEnabled]);
+
+  useEffect(() => {
     if (!current || !focusNewLocation.current) return;
     focusNewLocation.current = false;
     headingRef.current?.focus({ preventScroll: true });
@@ -273,7 +289,7 @@ export function FileWorkspace() {
     if (path === current && !filter && page === 1 && !selectedPath) return;
     savePosition();
     focusNewLocation.current = path !== current;
-    setInspectorClosed(false);
+    setInspectorState('open');
     setParams(previous => {
       const next = new URLSearchParams(previous);
       next.set('directory', path);
@@ -286,7 +302,7 @@ export function FileWorkspace() {
 
   /** Selection replaces only the current history entry; opening a directory pushes a new entry. */
   function selectEntry(entry: DirectoryItem) {
-    setInspectorClosed(false);
+    setInspectorState('open');
     if (selectedPath === entry.path) return;
     savePosition();
     setParams(previous => {
@@ -345,6 +361,12 @@ export function FileWorkspace() {
       if (grid) next.set('layout', 'grid'); else next.delete('layout');
       return next;
     }, { replace: true });
+  }
+
+  /** Return focus to the selected row before its detail controls become inert. */
+  function closeInspector() {
+    (selectedEntry.current ?? headingRef.current)?.focus({ preventScroll: true });
+    setInspectorState(motionEnabled ? 'closing' : 'closed');
   }
 
   /** Reuse the same directory actions whether history is split into sections or shown in tabs. */
@@ -430,13 +452,10 @@ export function FileWorkspace() {
     leadingIcon={<ConsoleIcon name="image" size={16} />} onClick={() => openQuickLook(selection)}>快速查看</ConsoleButton> : null;
 
   const inspection = current && <WorkspaceInspection current={current} entry={selection}
-    overview={overviewRequested ? directoryOverview.data?.overview : undefined}
+    overview={canReadOverview && (isDesktop ? keepDesktopInspection : showInspectionSheet) ? directoryOverview.data?.overview : undefined}
     storageRoot={!selection && roots.includes(current)} actions={isDesktop ? inspectionActions : undefined}
     pointerArea={isDesktop ? workspaceArea : undefined}
-    onClose={isDesktop ? () => {
-      setInspectorClosed(true);
-      (selectedEntry.current ?? headingRef.current)?.focus({ preventScroll: true });
-    } : undefined} />;
+    onClose={isDesktop ? closeInspector : undefined} />;
 
   const locationBar = <div className="nfc-file-workspace-location-bar">
     {isMobile && <ConsoleButton size="sm" variant="ghost" onClick={() => setLocationsOpen(true)}
@@ -471,13 +490,16 @@ export function FileWorkspace() {
     </div>
   );
   const thumbnailControl = <ThumbnailSwitch compact />;
-  const detailLabel = isDesktop && !inspectorClosed ? '收起详情' : '显示详情';
+  const detailLabel = showDesktopInspector ? '收起详情' : '显示详情';
   const detailControl = (current || awaitingListing) && <button type="button" className="nfc-file-workspace-icon" aria-label={isDesktop ? detailLabel : '详情'}
       disabled={!current}
-      title={detailLabel} aria-expanded={isDesktop ? !inspectorClosed : showInspectionSheet}
+      title={detailLabel} aria-controls={isDesktop ? inspectorId : undefined}
+      aria-expanded={isDesktop ? showDesktopInspector : showInspectionSheet}
       onClick={event => {
-        if (isDesktop) setInspectorClosed(closed => !closed);
-        else {
+        if (isDesktop) {
+          event?.currentTarget.focus({ preventScroll: true });
+          setInspectorState(showDesktopInspector ? (motionEnabled ? 'closing' : 'closed') : 'open');
+        } else {
           event?.currentTarget.focus({ preventScroll: true });
           setInspectSheet(inspectedPath ?? null);
         }
@@ -524,7 +546,12 @@ export function FileWorkspace() {
     </header>
     <div className="nfc-file-workspace-window" data-loading={awaitingListing || undefined}>
       {toolbar}
-      <div className={'nfc-file-workspace-panes' + (showDesktopInspector ? ' has-inspector' : '')}>
+      <div className={'nfc-file-workspace-panes' + (showDesktopInspector ? ' has-inspector' : '')}
+        onTransitionEnd={event => {
+          if (inspectorState === 'closing' && event.target === event.currentTarget && event.propertyName === 'grid-template-columns') {
+            setInspectorState('closed');
+          }
+        }}>
         {!isMobile && <aside className="nfc-file-workspace-rail">{locations}</aside>}
         <section className="nfc-file-workspace-center" aria-label="当前目录">
           <div className="nfc-file-workspace-list-scroll" ref={scrollList} onScroll={savePosition}
@@ -549,11 +576,12 @@ export function FileWorkspace() {
               <kbd>↑</kbd> <kbd>↓</kbd> 切换选择 · 空格预览
             </span>}{pagination}</footer> : pagination}
         </section>
-        {showDesktopInspector && <aside className="nfc-file-workspace-inspector" aria-label="目录详情">
-          {inspection ?? <div className="nfc-file-workspace-detail">
+        {isDesktop && <aside id={inspectorId} className="nfc-file-workspace-inspector" aria-label="目录详情"
+          aria-hidden={!showDesktopInspector || undefined} {...(showDesktopInspector ? {} : { inert: '' })}>
+          {keepDesktopInspection && (inspection ?? <div className="nfc-file-workspace-detail">
             <header className="nfc-file-workspace-inspector-bar">
               <span>目录详情</span>
-              <button type="button" className="nfc-file-workspace-icon" aria-label="关闭目录详情" onClick={() => setInspectorClosed(true)}>
+              <button type="button" className="nfc-file-workspace-icon" aria-label="关闭目录详情" onClick={closeInspector}>
                 <ConsoleIcon name="x" size={17} />
               </button>
             </header>
@@ -565,7 +593,7 @@ export function FileWorkspace() {
               </div>}
               {shownDirectory && <dl><div><dt>所在路径</dt><dd><CodePath value={shownDirectory} copy={false} /></dd></div></dl>}
             </div>
-          </div>}
+          </div>)}
         </aside>}
       </div>
     </div>

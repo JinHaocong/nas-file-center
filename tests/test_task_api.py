@@ -10,7 +10,7 @@ from app.auth.sessions import create_session
 from app.config import Settings
 from app.db import create_engine_and_session, init_db
 from app.main import create_app
-from app.models import AuditEvent, TaskEvent, User, WorkJob, utcnow
+from app.models import AuditEvent, ScanJob, TaskEvent, User, WorkJob, utcnow
 from app.tasks.recovery import acquire_worker_ownership
 from app.tasks.state_machine import JobState
 
@@ -114,6 +114,116 @@ def test_task_list_and_detail(test_setup):
     assert detail["id"] == j1_id
     assert detail["job_type"] == "index-root"
     assert "checkpoint" in detail
+
+
+@pytest.mark.parametrize("keyword", ["海岸", "整理媒体", "MEDIA-ORGANIZER-BATCH"])
+def test_history_search_combines_filters_before_pagination(test_setup, keyword):
+    client = test_setup["client"]
+    root = test_setup["settings"].allowed_roots[0]
+    older_id = 9_007_199_254_740_993
+    with test_setup["SessionLocal"]() as session:
+        session.add_all([
+            WorkJob(id=older_id, kind="media-organizer-batch", status="completed",
+                    state_json=json.dumps({"selection": str(root / "海岸公路")})),
+            WorkJob(id=older_id + 1, kind="media-organizer-batch", status="completed",
+                    state_json=json.dumps({"selection": str(root / "海岸栈道")})),
+            WorkJob(id=older_id + 2, kind="media-organizer-batch", status="running",
+                    state_json=json.dumps({"selection": str(root / "海岸码头")})),
+            WorkJob(id=older_id + 3, kind="media-organizer-preview", status="completed",
+                    state_json=json.dumps({"selection": str(root / "海岸码头")})),
+            WorkJob(id=older_id + 4, kind="media-organizer-batch", status="completed",
+                    state_json=json.dumps({"selection": str(root / "海岸码头")}),
+                    checkpoint_json='{"_task_queue_dismissed":true}'),
+        ])
+        session.commit()
+
+    params = {"q": keyword, "status": "completed", "job_type": "media-organizer-batch", "page_size": 1}
+    first = client.get("/api/tasks", params=params).json()
+    second = client.get("/api/tasks", params={**params, "page": 2}).json()
+    assert first["total"] == second["total"] == 2
+    assert [row["id"] for row in first["items"]] == [str(older_id + 1)]
+    assert [row["id"] for row in second["items"]] == [str(older_id)]
+    assert second["items"][0]["history_scopes"] == [str(root / "海岸公路")]
+
+
+def test_history_search_matches_only_permitted_literal_values(test_setup):
+    client = test_setup["client"]
+    root = test_setup["settings"].allowed_roots[0]
+    literal_scope = str(root / "100%_海岸")
+    exact_id = 9_007_199_254_740_993
+    with test_setup["SessionLocal"]() as session:
+        session.add_all([
+            WorkJob(id=exact_id, kind="index-root", state_json=json.dumps({"root": literal_scope, "token": "secret-marker"})),
+            WorkJob(id=exact_id + 1, kind="index-root", state_json=json.dumps({"root": str(root / "100XY海岸")})),
+            WorkJob(id=exact_id + 2, kind="archive-recovery", state_json=json.dumps({"root": literal_scope})),
+            WorkJob(id=exact_id + 3, kind="index-root", state_json=json.dumps({"root": {"secret": literal_scope}})),
+            WorkJob(id=exact_id + 4, kind="index-root", state_json=json.dumps({"root": f"{root}-private/100%_海岸"})),
+            WorkJob(id=exact_id + 5, kind="index-root", state_json=json.dumps({"root": str(root / "../private/100%_海岸")})),
+            WorkJob(id=exact_id + 6, kind="index-root", state_json='malformed older state'),
+        ])
+        member = User(username="history-member", password_hash="unused", role="member", is_active=True)
+        session.add(member)
+        session.flush()
+        _, member_token = create_session(session, user_id=member.id, max_age_seconds=86400)
+        session.commit()
+
+    for keyword in ("%_海岸", "#" + str(exact_id)):
+        admin_view = client.get("/api/tasks", params={"q": keyword}).json()
+        assert admin_view["total"] == 1
+        assert admin_view["items"][0]["id"] == str(exact_id)
+        assert admin_view["items"][0]["history_scopes"] == [literal_scope]
+    assert client.get("/api/tasks", params={"q": "secret-marker"}).json()["total"] == 0
+    legacy = client.get("/api/tasks").json()
+    assert next(row for row in legacy["items"] if row["id"] == exact_id).get("history_scopes") is None
+
+    client.cookies.set(test_setup["settings"].session_cookie_name, member_token)
+    assert client.get("/api/tasks", params={"q": "%_海岸"}).json()["total"] == 0
+    member_view = client.get("/api/tasks", params={"q": "#" + str(exact_id)}).json()
+    assert member_view["total"] == 1
+    assert member_view["items"][0]["id"] == str(exact_id)
+    assert "history_scopes" not in member_view["items"][0]
+
+
+def test_history_search_matches_linked_scan_description_and_orders_by_update(test_setup):
+    client = test_setup["client"]
+    root = test_setup["settings"].allowed_roots[0]
+    roots = [str(root / name) for name in ("照片", "海岸")]
+    with test_setup["SessionLocal"]() as session:
+        scan = ScanJob(name="照片复查", mode="normal", roots_json=json.dumps(roots))
+        session.add(scan)
+        session.flush()
+        state = json.dumps({"scan_job_id": scan.id, "roots": roots})
+        session.add_all([
+            WorkJob(id=11, kind="fclones-scan", state_json=state, heartbeat_at=utcnow()),
+            WorkJob(id=12, kind="fclones-scan", state_json=state, created_at=utcnow().replace(year=2000)),
+            WorkJob(id=13, kind="index-root", state_json=state),
+        ])
+        session.commit()
+
+    view = client.get("/api/tasks", params={"q": "照片复查"}).json()
+    assert view["total"] == 2
+    assert [row["id"] for row in view["items"]] == ["11", "12"]
+    assert all(row["history_description"] == "照片复查" for row in view["items"])
+    assert view["items"][0]["history_scopes"] == roots
+    assert client.get("/api/tasks", params={"q": "海岸"}).json()["total"] == 2
+
+
+def test_history_search_hash_number_matches_only_the_exact_task_id(test_setup):
+    client = test_setup["client"]
+    root = test_setup["settings"].allowed_roots[0]
+    with test_setup["SessionLocal"]() as session:
+        session.add_all([
+            WorkJob(id=123, kind="index-root"),
+            WorkJob(id=1234, kind="index-root"),
+            WorkJob(id=36, kind="index-root", state_json=json.dumps({"root": str(root / "#123")})),
+        ])
+        session.commit()
+
+    exact = client.get("/api/tasks", params={"q": "#123"}).json()
+    assert [row["id"] for row in exact["items"]] == ["123"]
+    assert exact["total"] == 1
+    partial = client.get("/api/tasks", params={"q": "123"}).json()
+    assert {row["id"] for row in partial["items"]} == {"36", "123", "1234"}
 
 
 def test_organizer_batch_and_preview_task_ids_remain_exact_and_cannot_be_retried(test_setup):

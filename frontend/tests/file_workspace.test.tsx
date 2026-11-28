@@ -229,3 +229,75 @@ test('the folder inspector uses the selected directory overview and skips unboun
   assert.ok(inspector.findAllByType('dd').some(node => node.children.join('') === '268 张图 · 2 段视频'));
   assert.ok(inspector.findAllByType('dd').some(node => node.children.join('') === '3.00 KB'));
 });
+
+test('closing the desktop inspector leaves the list anchored and immediately hides its controls from keyboard navigation', async t => {
+  const first = { name: 'DSC_0432.jpg', path: root + '/DSC_0432.jpg', type: 'file' as const };
+  const second = { name: 'DSC_0434.jpg', path: root + '/DSC_0434.jpg', type: 'file' as const };
+  t.mock.method(filesystemApi, 'listDirectory', async () => ({
+    path: root, parent: null, items: [first, second], page: 1, page_size: 50, total: 2, has_more: false, allowed_roots: [root],
+  }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  const media = Object.assign(new EventTarget(), { matches: false });
+  const viewport = Object.assign(new EventTarget(), { innerWidth: 1440, matchMedia: () => media });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: viewport });
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const scroller = { scrollTop: 220 };
+  const focusHistory: string[] = [];
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view.unmount());
+    query.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard?' + new URLSearchParams({ selected: first.path })]}>
+      <QueryClientProvider client={query}><DashboardPage /></QueryClientProvider>
+    </MemoryRouter>, {
+      createNodeMock: element => {
+        if (element.props['aria-label'] === '文件列表') return scroller;
+        if (element.props['data-workspace-entry']) return { focus: () => focusHistory.push(element.props.title) };
+        return null;
+      },
+    });
+    await settle();
+  });
+  await act(settle);
+
+  const inspection = () => view.root.findAllByType('aside').find(element => element.props['aria-label'] === '目录详情');
+  const toolbar = view.root.findByProps({ 'aria-label': '文件空间工具' });
+  const list = view.root.findByProps({ 'aria-label': '文件列表' });
+  const row = (path: string) => view.root.findByProps({ title: path, type: 'button' });
+  const initialInspector = inspection();
+  assert.ok(initialInspector);
+  const close = () => inspection()?.findAllByProps({ 'aria-label': '关闭目录详情' })[0];
+  const toggle = (label: string) => toolbar.findByProps({ 'aria-label': label });
+  act(() => close()?.props.onClick());
+  assert.equal(inspection()?.props['aria-hidden'], true);
+  assert.equal(inspection()?.props.inert, '');
+  assert.equal(close()?.type, 'button');
+  assert.equal(toggle('显示详情').props['aria-expanded'], false);
+  assert.equal(row(first.path).props['aria-pressed'], true);
+  assert.deepEqual(focusHistory, [first.path]);
+
+  act(() => toggle('显示详情').props.onClick());
+  assert.equal(inspection(), initialInspector);
+  assert.equal(inspection()?.props.inert, undefined);
+  const header = close();
+  act(() => row(second.path).props.onClick());
+  assert.equal(close(), header);
+  assert.equal(inspection()?.findByType('h2').children.join(''), second.name);
+  assert.equal(view.root.findByProps({ 'aria-label': '文件空间工具' }), toolbar);
+  assert.equal(view.root.findByProps({ 'aria-label': '文件列表' }), list);
+  assert.equal(scroller.scrollTop, 220);
+
+  act(() => {
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+  });
+  act(() => close()?.props.onClick());
+  assert.equal(close(), undefined);
+  assert.equal(row(second.path).props['aria-pressed'], true);
+  assert.deepEqual(focusHistory, [first.path, second.path]);
+});

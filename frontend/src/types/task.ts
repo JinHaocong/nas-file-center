@@ -37,6 +37,8 @@ export interface TaskItem {
   status: TaskStatus;
   pause_requested?: boolean;
   organizer_result?: TaskOrganizerResult;
+  history_description?: string;
+  history_scopes?: string[];
   capabilities: TaskCapabilities;
   progress: TaskProgress;
   created_at: string | null;

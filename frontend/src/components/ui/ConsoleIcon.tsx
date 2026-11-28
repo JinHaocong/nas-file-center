@@ -1,12 +1,12 @@
 import React from 'react';
 import {
   Activity, Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bell, CalendarDays, Check,
-  CircleCheck, Cloud, Copy, ChevronDown, ChevronRight, Clock3, Database, Ellipsis,
+  CircleCheck, Cloud, Copy, ChevronDown, ChevronLeft, ChevronRight, Clock3, Database, Ellipsis,
   FileCheck2, FileSearch, FileText, Folder, FolderOpen, Folders,
   GitCompareArrows, HardDrive, History, Image, ImageOff, Info, Layers3, LayoutDashboard, ListChecks,
   LockKeyhole, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, Play, Plus, RefreshCw,
   Search, Settings, ShieldCheck, SlidersHorizontal, Star, Sun, Trash2,
-  Terminal, UserRound, Workflow, X, Zap,
+  Terminal, UserRound, Wifi, WifiOff, Workflow, X, Zap,
 } from 'lucide-react';
 import type { LucideIcon, LucideProps } from 'lucide-react';
 
@@ -24,6 +24,7 @@ const icons = {
   'check-circle': CircleCheck,
   copy: Copy,
   'chevron-down': ChevronDown,
+  'chevron-left': ChevronLeft,
   'chevron-right': ChevronRight,
   clock: Clock3,
   cloud: Cloud,
@@ -64,6 +65,8 @@ const icons = {
   trash: Trash2,
   terminal: Terminal,
   user: UserRound,
+  wifi: Wifi,
+  'wifi-off': WifiOff,
   workflow: Workflow,
   x: X,
   zap: Zap,

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 
 import { TaskProgress } from '../../components/tasks/TaskProgress';
@@ -10,7 +10,7 @@ import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsolePagination } from '../../components/ui/ConsolePagination';
 import { ConsoleSheet } from '../../components/ui/ConsoleSheet';
 import { DataPanel } from '../../components/ui/DataPanel';
-import { MediaThumbnail, ThumbnailSwitch } from '../../components/ui/MediaThumbnail';
+import { MediaThumbnail, mediaThumbnailKind, ThumbnailSwitch } from '../../components/ui/MediaThumbnail';
 import { commonDirectoryPrefix, PathPrefixDisclosure, usePathPrefix } from '../../components/ui/PathPrefixDisclosure';
 import { ResponsiveDataView } from '../../components/ui/ResponsiveDataView';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -19,8 +19,9 @@ import { OrganizerStructure } from './OrganizerStructure';
 
 import { getStructuredApiError } from '../../api/errors';
 import {
-  mediaOrganizerBatchApi, type MediaBatchOutcome, type MediaBatchPreview,
-  type MediaBatchPreviewUnit, type MediaBatchResult, type MediaBatchResultItem, type OrganizerJobId,
+  mediaOrganizerBatchApi, type MediaBatchConflict, type MediaBatchConflictRecheck, type MediaBatchOutcome,
+  type MediaBatchPreview, type MediaBatchPreviewUnit, type MediaBatchResult, type MediaBatchResultItem,
+  type MediaConflictEntry, type OrganizerJobId,
 } from '../../api/mediaOrganizerBatch';
 
 import { useDisplayPreferences } from '../../contexts/DisplayPreferencesContext';
@@ -448,52 +449,127 @@ export function MediaOrganizerMappingReport({ previewId, mappingId, unit, onClos
   );
 }
 
-/** Display the recorded reason and exact path without deriving a target from an error string. */
-function ResultConflictDetails({ row }: { row: MediaBatchResultItem }) {
-  const displayPath = row.target_path && row.target_path.startsWith(row.unit + '/')
-    ? '…/' + row.target_path.slice(row.unit.length + 1) : undefined;
+/** Show a file verified by the conflict report and copy its full path on demand. */
+function ConflictEntry({ role, entry, unit }: {
+  role: 'source' | 'target'; entry: MediaConflictEntry | null; unit: string;
+}) {
+  const displayPath = entry?.path.startsWith(unit + '/') ? '…/' + entry.path.slice(unit.length + 1) : undefined;
+  const kind = entry?.type === 'directory' ? 'directory' : entry && (mediaThumbnailKind(entry.path) ?? 'file');
+  const source = role === 'source';
+  return <section className="nfc-organizer-conflict-file">
+    <header><h4>{source ? '拟移动的文件' : '目标已有的文件'}</h4>
+      {entry && <StatusBadge status={source ? 'ready' : 'partial'} label={source ? '本次计划' : '占用目标'} />}
+    </header>
+    {entry && kind ? <>
+      <div className="nfc-organizer-conflict-file-preview"><MediaThumbnail size="cover" path={entry.path} kind={kind} /></div>
+      <strong>{entry.name}</strong>
+      <CodePath value={entry.path} displayValue={displayPath} />
+      <small>{entry.type === 'directory' ? '目录' : entry.bytes === undefined ? '文件' : formatBytes(entry.bytes)}</small>
+    </> : <p>暂无可核对的文件</p>}
+  </section>;
+}
+
+/** Map the latest local scan to row feedback without rewriting the original outcome. */
+function recheckPresentation(result?: MediaBatchConflictRecheck) {
+  if (result?.status === 'ready') return { tone: 'ready', label: '复查通过', note: '可重新预览整理' };
+  if (result?.status === 'already_organized') return { tone: 'completed', label: '已整理', note: '当前单元无需整理' };
+  if (result) return { tone: previewTones[result.status], label: previewLabels[result.status], note: result.reason ?? '请核对当前单元' };
+}
+
+/** Show only the recorded plan and files the server could verify in the reviewed directory. */
+function ResultConflictDetails({ row, detail, loading, checked, error }: {
+  row: MediaBatchResultItem;
+  detail?: MediaBatchConflict;
+  loading: boolean;
+  checked?: MediaBatchConflictRecheck;
+  error?: string;
+}) {
+  const target = detail?.target_path ?? row.target_path;
+  const displayPath = target?.startsWith(row.unit + '/') ? '…/' + target.slice(row.unit.length + 1) : undefined;
+  const state = recheckPresentation(checked);
+  const verifiedPair = Boolean(detail?.source && detail?.target);
+  const reviewed = state?.tone === 'ready' || state?.tone === 'completed';
   return <div className="nfc-organizer-result-detail-content">
     <div className="nfc-organizer-result-detail-heading">
       <h3 title={row.unit}>{unitName(row.unit)}</h3>
-      <StatusBadge status="partial" label="冲突" />
+      <StatusBadge status={state?.tone ?? 'partial'} label={state?.label ?? '待处理'} />
     </div>
-    <div className="nfc-organizer-result-conflict-note"><ConsoleIcon name="info" size={17} />
-      <div><strong>{row.reason || '此整理单元发生冲突'}</strong><p>核对目录后，可重新扫描。</p></div>
+    <div className="nfc-organizer-result-conflict-note" data-reviewed={reviewed || undefined}>
+      <ConsoleIcon name={reviewed ? 'check-circle' : 'info'} size={17} />
+      <div><strong>{state?.note || row.reason || '此整理单元发生冲突'}</strong>
+        {state ? <p>复查范围为当前整理单元。</p>
+          : verifiedPair && <p>下方为本次计划中的源文件和目标占用项。</p>}</div>
     </div>
+    {loading && <p className="nfc-form-note" role="status">正在读取冲突文件…</p>}
+    {error && <p className="nfc-v2-batch-error" role="alert">{error}</p>}
+    {detail && (detail.source || detail.target) && <div className="nfc-organizer-conflict-pair">
+      <ConflictEntry role="source" entry={detail.source} unit={row.unit} />
+      <ConflictEntry role="target" entry={detail.target} unit={row.unit} />
+    </div>}
     <div className="nfc-organizer-result-detail-path">
-      <h4>{row.target_path ? '目标路径' : '整理单元路径'}</h4>
-      <CodePath key={row.target_path ?? row.unit} value={row.target_path ?? row.unit} displayValue={displayPath} />
+      <h4><ConsoleIcon name="folder" size={15} />{target ? '本次拟移入' : '整理单元路径'}</h4>
+      <CodePath key={target ?? row.unit} value={target ?? row.unit} displayValue={displayPath} />
     </div>
   </div>;
 }
 
 /** Display the current result page without moving the entire screen when a conflict is found. */
-export function MediaOrganizerResultReport({ report, children, conflictsOnly, onToggleConflicts, onRescan, pending }: {
+export function MediaOrganizerResultReport({ report, children, conflictsOnly, onResultFilter, onRescan, pending }: {
   report: MediaBatchResult;
   children: React.ReactNode;
   conflictsOnly: boolean;
-  onToggleConflicts: () => void;
+  onResultFilter: (filter: 'all' | 'conflict', page?: number) => void;
   onRescan?: () => void;
   pending: boolean;
 }) {
   const { isMobile } = useResponsive();
-  const [selection, setSelection] = useState<{ job: string; unit: string } | null>(null);
+  const [selection, setSelection] = useState<{ job: string; unit: string } | null>(() => {
+    const first = !isMobile && conflictsOnly && report.items.find(row => row.status === 'conflict');
+    return first ? { job: report.job_id, unit: first.unit } : null;
+  });
   const [pulse, setPulse] = useState(false);
   const [jump, setJump] = useState<{ job: string; unit?: string } | null>(null);
+  const [reviews, setReviews] = useState<{ job: string; units: Record<string, MediaBatchConflictRecheck> }>();
+  const queryClient = useQueryClient();
   const scrollArea = useRef<HTMLDivElement>(null);
   const locator = useRef<HTMLButtonElement>(null);
   const closeAnchor = useRef<HTMLButtonElement | null>(null);
   const pulseTimer = useRef<number | null>(null);
-  const visibleConflict = report.items.find(row => row.status === 'conflict');
-  const selected = !pending && selection?.job === report.job_id
-    ? report.items.find(row => row.unit === selection.unit && row.status === 'conflict') : undefined;
+  const conflictRows = report.items.filter(row => row.status === 'conflict');
+  const visibleConflict = conflictRows[0];
+  const activeUnit = (!pending && jump?.job === report.job_id ? jump.unit : undefined) ??
+    (selection?.job === report.job_id ? selection.unit : undefined);
+  const selected = conflictRows.find(row => row.unit === activeUnit);
   const cleanupMessage = {
     pending: '报告明细已排队回收，整理结果会保留。',
     released: '报告文件已回收，整理结果已保留。',
     missing: '报告文件已不存在，整理结果已保留。',
   };
   const canLocate = report.summary.conflict_count > 0 && !['released', 'missing'].includes(report.report_cleanup_status ?? '');
-  const completedWithConflicts = report.status === 'completed' && canLocate;
+  const completedWithConflicts = report.status === 'completed' && canLocate && !report.report_cleanup_status;
+  const reviewUnits = reviews?.job === report.job_id ? reviews.units : undefined;
+  const checked = selected && reviewUnits?.[selected.unit];
+  const conflictKey = (job: string, unit?: string) => ['mediaOrganizerConflict', job, unit] as const;
+  const detailQuery = useQuery({
+    queryKey: conflictKey(report.job_id, selected?.unit),
+    queryFn: () => mediaOrganizerBatchApi.getConflict(report.job_id, selected!.unit),
+    enabled: !!selected && !pending && completedWithConflicts,
+    retry: false,
+  });
+  const recheck = useMutation({
+    mutationFn: ({ job, unit }: { job: string; unit: string }) => mediaOrganizerBatchApi.recheckConflict(job, unit),
+    onSuccess: (result, { job, unit }) => {
+      queryClient.setQueryData(conflictKey(job, unit), result);
+      setReviews(previous => ({ job, units: { ...(previous?.job === job ? previous.units : {}), [unit]: result } }));
+    },
+  });
+  const detail = detailQuery.data;
+  const activeReview = recheck.variables?.job === report.job_id && recheck.variables?.unit === selected?.unit;
+  const detailError = activeReview && recheck.isError ? getStructuredApiError(recheck.error).message
+    : detailQuery.isError ? getStructuredApiError(detailQuery.error).message : undefined;
+  const position = selected ? conflictRows.indexOf(selected) : -1;
+  const previousUnit = detail ? detail.previous_unit : conflictRows[position - 1]?.unit;
+  const nextUnit = detail ? detail.next_unit : position >= 0 ? conflictRows[position + 1]?.unit : undefined;
 
   useEffect(() => () => {
     if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current);
@@ -528,18 +604,20 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
     pulseTimer.current = window.setTimeout(() => setPulse(false), 780);
   }, [conflictsOnly, jump, pending, report.job_id, visibleConflict]);
 
-  /** Do not change filters when the current page already includes a conflict. */
+  /** Retain the earliest available conflict while opening the conflict-only view. */
   function locateConflict() {
-    if (pending) return;
-    if (conflictsOnly) {
-      setJump(null);
-      setSelection(null);
-      setPulse(false);
-      onToggleConflicts();
-      return;
-    }
-    setJump({ job: report.job_id, unit: visibleConflict?.unit });
-    if (!visibleConflict) onToggleConflicts();
+    if (pending || (conflictsOnly && selected)) return;
+    setJump({ job: report.job_id, unit: conflictsOnly ? visibleConflict?.unit : undefined });
+    if (!conflictsOnly) onResultFilter('conflict');
+  }
+
+  /** Return to the unfiltered report and keep focus on the filter control. */
+  function showAllResults() {
+    if (!conflictsOnly) return;
+    setJump(null);
+    setSelection(null);
+    setPulse(false);
+    onResultFilter('all');
   }
 
   /** Remember the row as the return target for the mobile disclosure. */
@@ -557,6 +635,15 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
     if (!isMobile) (closeAnchor.current?.isConnected ? closeAnchor.current : locator.current)?.focus({ preventScroll: true });
   }
 
+  /** Keep the selection anchored when its neighbor lives on another result page. */
+  function navigateConflict(unit: string, delta: number) {
+    if (pending) return;
+    setJump({ job: report.job_id, unit });
+    if (detail && !conflictRows.some(row => row.unit === unit)) {
+      onResultFilter('conflict', Math.floor((detail.position + delta - 1) / report.page_size) + 1);
+    }
+  }
+
   /** Use the same recognizable directory title and status on the table and mobile list. */
   function resultName(row: MediaBatchResultItem) {
     return row.status === 'conflict' ? <button type="button" className="nfc-organizer-result-trigger" title={row.unit}
@@ -568,73 +655,88 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
     </div>;
   }
 
-  const locateAction = canLocate && <ConsoleButton ref={locator} size="sm" variant={completedWithConflicts ? 'primary' : 'secondary'}
-    aria-pressed={conflictsOnly} leadingIcon={<ConsoleIcon name={conflictsOnly ? 'list-checks' : 'arrow-right'} size={15} />}
-    loading={pending} onClick={locateConflict}>{conflictsOnly ? '查看全部结果' : '定位冲突'}</ConsoleButton>;
-  const detailActions = selected && <div className="nfc-organizer-sheet-actions">
-    <ConsoleButton onClick={closeDetail}>{isMobile ? '关闭' : '返回列表'}</ConsoleButton>
-    {onRescan && <ConsoleButton variant="primary" onClick={() => { closeDetail(); onRescan(); }}
-      leadingIcon={<ConsoleIcon name="refresh" size={16} />}>重新扫描</ConsoleButton>}
+  /** Display the live recheck badge while keeping the batch outcome available in its totals. */
+  function resultBadge(row: MediaBatchResultItem, state = recheckPresentation(reviewUnits?.[row.unit])) {
+    const label = row.status === 'conflict' && conflictsOnly ? '待处理' : outcomes[row.status].label;
+    return <StatusBadge status={state?.tone ?? outcomes[row.status].tone} label={state?.label ?? label} />;
+  }
+
+  const filters = canLocate && <div className="nfc-organizer-result-filters" role="group" aria-label="整理结果筛选">
+    <button type="button" aria-pressed={!conflictsOnly} disabled={pending} onClick={showAllResults}>全部结果</button>
+    <button type="button" ref={locator} aria-pressed={conflictsOnly} disabled={pending}
+      onClick={locateConflict}>仅看冲突</button>
+  </div>;
+  const detailNavigation = selected && <div className="nfc-organizer-conflict-navigation">
+    <ConsoleButton variant="ghost" size="sm" aria-label="上一处冲突" disabled={pending || !previousUnit}
+      leadingIcon={<ConsoleIcon name="chevron-left" size={16} />} onClick={() => previousUnit && navigateConflict(previousUnit, -1)} />
+    {detail && <span>{`${detail.position} / ${detail.total}`}</span>}
+    <ConsoleButton variant="ghost" size="sm" aria-label="下一处冲突" disabled={pending || !nextUnit}
+      leadingIcon={<ConsoleIcon name="chevron-right" size={16} />} onClick={() => nextUnit && navigateConflict(nextUnit, 1)} />
+  </div>;
+  const directoryLink = detail?.target_directory && '/dashboard?' + new URLSearchParams({ directory: detail.target_directory });
+  const detailActions = selected && <div className="nfc-organizer-sheet-actions nfc-organizer-conflict-actions">
+    {directoryLink ? <Link className="nfc-console-button nfc-console-button-secondary" to={directoryLink}>
+      <ConsoleIcon name="folder-open" size={16} />打开目标目录
+    </Link> : <ConsoleButton onClick={closeDetail}>{isMobile ? '关闭' : '返回列表'}</ConsoleButton>}
+    {detail?.can_recheck ? <ConsoleButton variant="primary" disabled={pending || recheck.isPending && !activeReview}
+      loading={activeReview && recheck.isPending} onClick={() => recheck.mutate({ job: report.job_id, unit: selected.unit })}
+      leadingIcon={<ConsoleIcon name="refresh" size={16} />}>复查这处</ConsoleButton>
+      : onRescan && !detailQuery.isFetching && <ConsoleButton variant="primary" onClick={() => { closeDetail(); onRescan(); }}
+        leadingIcon={<ConsoleIcon name="refresh" size={16} />}>重新扫描</ConsoleButton>}
+    {nextUnit && <ConsoleButton disabled={pending} onClick={() => navigateConflict(nextUnit, 1)}
+      leadingIcon={<ConsoleIcon name="arrow-right" size={16} />}>下一处</ConsoleButton>}
   </div>;
 
-  return (
-    <DataPanel title="整理结果" variant="dense" className={`${panelClass} nfc-organizer-result-report`}
-      action={!completedWithConflicts && locateAction}>
-      {completedWithConflicts ? <div className="nfc-organizer-result-summary" role="status">
-        <ConsoleIcon name="check-circle" size={22} />
-        <div><strong>成功 {report.summary.success_count.toLocaleString()} · {report.summary.conflict_count.toLocaleString()} 处冲突</strong>
-          <p>可定位到有冲突的目录，核对目标路径。</p></div>
-        {locateAction}
-      </div> : <TaskProgress status={report.status} progress={{ ...report.progress, percent: null }} />}
+  const totals = <div className="nfc-v2-batch-media-stats" role="status">
+    {resultStatuses.map(status => (report.summary[`${status}_count`] > 0 || !completedWithConflicts) && (
+      <span key={status} data-outcome={status}>{outcomes[status].label} <strong>{report.summary[`${status}_count`].toLocaleString()}</strong></span>
+    ))}
+  </div>;
+  const content = <>
       {report.error && <p className="nfc-v2-batch-error" role="alert">{report.error}</p>}
       {report.report_cleanup_status && <p className="nfc-form-note" role="status">
         {cleanupMessage[report.report_cleanup_status]}
       </p>}
       {report.results_archived && <p className="nfc-form-note">整理明细已归档，可继续分页查看。</p>}
-      <div className="nfc-v2-batch-media-stats" role="status">
-        {resultStatuses.map(status => (
-          <span key={status}>{outcomes[status].label} <strong>{report.summary[`${status}_count`].toLocaleString()}</strong></span>
-        ))}
-      </div>
-      {pending ? <p className="nfc-file-workspace-loading" role="status">正在读取结果…</p> : report.items.length > 0 ? (
+      {pending || report.items.length > 0 ? (
         <div className={`nfc-organizer-result-workbench${selected && !isMobile ? ' has-conflict-detail' : ''}`}
           data-pulse={pulse || undefined}>
           <div className="nfc-organizer-result-list">
-            <header><h3>执行结果</h3><span>{report.filtered_total.toLocaleString()} 个整理单元</span></header>
+            <header><h3>{conflictsOnly ? '冲突列表' : '执行结果'}</h3><span>{report.filtered_total.toLocaleString()}{conflictsOnly ? ' 处冲突' : ' 个整理单元'}</span></header>
             <div ref={scrollArea} className="nfc-organizer-result-scroll">
-              <ResponsiveDataView
-          desktop={<div className="nfc-v2-batch-media-scroll nfc-organizer-result-table-wrap">
-            <table className="nfc-v2-batch-media-table">
-              <caption className="nfc-v2-batch-media-sr-only">各整理单元结果</caption>
-              <thead><tr><th scope="col">整理单元</th><th scope="col">状态</th><th scope="col">说明</th></tr></thead>
-              <tbody>{report.items.map(row => (
-                <tr key={row.unit} data-selected={selected?.unit === row.unit || undefined}>
-                  <td>{resultName(row)}</td>
-                  <td><StatusBadge status={outcomes[row.status].tone} label={outcomes[row.status].label} /></td>
-                  <td>{row.reason || '—'}</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          </div>}
-          mobile={<ul className="nfc-v2-batch-organizer-records" role="list" aria-label="各整理单元结果">
-            {report.items.map(row => (
-              <li key={row.unit} data-selected={selected?.unit === row.unit || undefined}>
-                <div><StatusBadge status={outcomes[row.status].tone} label={outcomes[row.status].label} /></div>
-                {resultName(row)}
-                {row.reason && <p>{row.reason}</p>}
-              </li>
-            ))}
-          </ul>}
-              />
+              {pending ? <p className="nfc-file-workspace-loading" role="status">正在读取结果…</p> : <ResponsiveDataView
+                desktop={<div className="nfc-v2-batch-media-scroll nfc-organizer-result-table-wrap">
+                  <table className="nfc-v2-batch-media-table">
+                    <caption className="nfc-v2-batch-media-sr-only">各整理单元结果</caption>
+                    <thead><tr><th scope="col">整理单元</th><th scope="col">状态</th><th scope="col">原因</th></tr></thead>
+                    <tbody>{report.items.map(row => {
+                      const state = recheckPresentation(reviewUnits?.[row.unit]);
+                      return <tr key={row.unit} data-selected={selected?.unit === row.unit || undefined}>
+                        <td>{resultName(row)}</td><td>{resultBadge(row, state)}</td><td>{state?.note || row.reason || '—'}</td>
+                      </tr>;
+                    })}</tbody>
+                  </table>
+                </div>}
+                mobile={<ul className="nfc-v2-batch-organizer-records" role="list" aria-label="各整理单元结果">
+                  {report.items.map(row => {
+                    const state = recheckPresentation(reviewUnits?.[row.unit]);
+                    return <li key={row.unit} data-selected={selected?.unit === row.unit || undefined}>
+                      <div>{resultBadge(row, state)}</div>{resultName(row)}
+                      {(state?.note || row.reason) && <p>{state?.note || row.reason}</p>}
+                    </li>;
+                  })}
+                </ul>}
+              />}
             </div>
             {children}
           </div>
           {!isMobile && selected && <aside className="nfc-organizer-result-detail" aria-label="冲突详情">
-            <header><strong>冲突详情</strong>
+            <header><strong>冲突详情</strong><div className="nfc-organizer-conflict-navigation">
+              {detailNavigation}
               <ConsoleButton size="sm" variant="ghost" aria-label="关闭冲突详情" onClick={closeDetail}
                 leadingIcon={<ConsoleIcon name="x" size={16} />} />
-            </header>
-            <ResultConflictDetails row={selected} />
+            </div></header>
+            <ResultConflictDetails row={selected} detail={detail} loading={detailQuery.isFetching} checked={checked} error={detailError} />
             {detailActions}
           </aside>}
         </div>
@@ -642,8 +744,22 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
       {isMobile && <ConsoleSheet open={Boolean(selected)} onClose={closeDetail} title="冲突详情"
         className="nfc-organizer-result-sheet" footer={detailActions}
         returnFocusFallback={() => closeAnchor.current?.isConnected ? closeAnchor.current : locator.current}>
-        {selected && <ResultConflictDetails row={selected} />}
+        {selected && <>{detailNavigation}<ResultConflictDetails row={selected} detail={detail}
+          loading={detailQuery.isFetching} checked={checked} error={detailError} /></>}
       </ConsoleSheet>}
-    </DataPanel>
-  );
+  </>;
+  return completedWithConflicts ? <section className="nfc-organizer-result-report is-reviewing" aria-label="整理结果">
+    <div className="nfc-organizer-result-summary">
+      <div className="nfc-organizer-result-scope"><ConsoleIcon name="folder" size={16} />
+        <strong title={report.selection}>{report.selection}</strong>
+        <StatusBadge status="completed" label="原任务已结束" />
+      </div>
+      <div className="nfc-organizer-result-summary-controls">{totals}{filters}</div>
+    </div>
+    {content}
+  </section> : <DataPanel title="整理结果" variant="dense" className={`${panelClass} nfc-organizer-result-report`} action={filters}>
+    <TaskProgress status={report.status} progress={{ ...report.progress, percent: null }} />
+    {totals}
+    {content}
+  </DataPanel>;
 }

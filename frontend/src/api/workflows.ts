@@ -12,6 +12,7 @@ import {
   WorkflowPreviewResponse,
   WorkflowQuickRunRequest,
   WorkflowQuickRunResponse,
+  WorkflowQuickRunResult,
   WorkflowGeneratePlanRequest,
   WorkflowGeneratePlanResponse,
   PlanRebuildPreviewRequest,
@@ -87,6 +88,11 @@ export const workflowApi = {
   /** Queue an explicitly reviewed file workflow with a stable request token. */
   quickRun: (id: string, data: WorkflowQuickRunRequest): Promise<WorkflowQuickRunResponse> =>
     api.post<WorkflowQuickRunResponse>(`/api/workflows/${encodeURIComponent(id)}/quick-run`, data),
+
+  /** Read committed results and one page of failed operations for the confirmed run. */
+  getQuickRunResult: (jobId: string, page: number) => api.get<WorkflowQuickRunResult | null>(
+    `/api/workflows/quick-runs/${encodeURIComponent(jobId)}/result?${new URLSearchParams({ page: String(page) })}`,
+  ),
 
   generatePlan: async (
     id: number,

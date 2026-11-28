@@ -311,27 +311,65 @@ test('opening the batch result URL preserves the exact string job ID and loads t
   const { view, dispose } = await openBatch(`/batch?operation=media_package-organize&batch=${batchId}&directory=%2Fother`);
   t.after(dispose);
   assert.ok(requests.some(url => url.startsWith(`/api/media-organizer/batches/${batchId}?`)));
+  assert.equal(requests.some(url => url.includes('/previews/')), false);
+  const back = view.root.findAllByType('button').find(node =>
+    node.findAllByType('span').some(span => span.children.join('') === '返回预览'))!;
+  await act(async () => { back.props.onClick(); await settle(); });
+  await waitForRenderedText(view, '整理预览');
   assert.equal(view.root.findByType(DirectoryPicker).props.value, selection);
-  assert.match(JSON.stringify(view.toJSON()), /整理结果/);
-  assert.match(JSON.stringify(view.toJSON()), /目标路径已存在/);
+  const openResult = view.root.findAllByType('button').find(node =>
+    node.findAllByType('span').some(span => span.children.join('') === '查看整理结果'))!;
+  await act(async () => { openResult.props.onClick(); await settle(); });
+  await waitForRenderedText(view, '仅看冲突');
 });
 
-test('locating a visible conflict selects its row and displays the full recorded target', async t => {
+test('switching to conflicts selects the first row and displays the full recorded target', async t => {
   const requests: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (!url.includes('/batches/')) return Response.json(preview);
     requests.push(url);
-    return Response.json(report);
+    return Response.json(url.includes('status_filter=conflict')
+      ? { ...report, items: [report.items[1]], filtered_total: 1 } : report);
   });
   const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
   t.after(dispose);
-  const button = view.root.findAllByType('button').find(node =>
-    node.findAllByType('span').some(span => span.children.join('') === '定位冲突'))!;
+  const button = view.root.findAllByType('button').find(node => node.children.join('') === '仅看冲突')!;
   await act(async () => { button.props.onClick({ currentTarget: { focus() {} } }); await settle(); });
-  assert.equal(requests.length, 1);
+  assert.ok(requests.includes(`/api/media-organizer/batches/${batchId}?page=1&page_size=25&status_filter=conflict`));
+  await waitForRenderedText(view, '本次拟移入');
   const detail = view.root.findByProps({ 'aria-label': '冲突详情' });
   assert.ok(detail.findAllByType('code').some(code => code.props.title === blockedUnit.unit + '/001.jpg'));
   assert.equal(view.root.findByProps({ 'data-result-unit': blockedUnit.unit }).props['aria-expanded'], true);
+});
+
+test('a conflict compares the actual files and rechecks only its recorded unit in place', async t => {
+  const writes: { url: string; body: string }[] = [];
+  const detail = {
+    unit: blockedUnit.unit, target_directory: blockedUnit.unit, target_path: blockedUnit.unit + '/001.jpg',
+    source: { name: 'original.jpg', path: blockedUnit.unit + '/original.jpg', type: 'file', kind: 'image', bytes: 600 },
+    target: { name: '001.jpg', path: blockedUnit.unit + '/001.jpg', type: 'file', kind: 'image', bytes: 900 },
+    position: 1, total: 1, previous_unit: null, next_unit: null, can_recheck: true, read_only: true,
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (options.method === 'POST') {
+      writes.push({ url, body: String(options.body) });
+      return Response.json({ ...detail, status: 'ready', reason: null, target: null });
+    }
+    if (url.includes('/conflict?')) return Response.json(detail);
+    return Response.json(url.includes('/batches/') ? report : preview);
+  });
+  const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
+  t.after(dispose);
+  const row = view.root.findByProps({ 'data-result-unit': blockedUnit.unit });
+  await act(async () => { row.props.onClick({ currentTarget: { focus() {} } }); await settle(); });
+  await waitForRenderedText(view, '拟移动的文件');
+  assert.ok(view.root.findAllByType('a').some(link => link.props.href?.includes(encodeURIComponent(blockedUnit.unit))));
+  const recheck = view.root.findAllByType('button').find(node =>
+    node.findAllByType('span').some(span => span.children.join('') === '复查这处'))!;
+  await act(async () => { recheck.props.onClick(); await settle(); });
+  await waitForRenderedText(view, '复查通过');
+  assert.equal(row.props['aria-expanded'], true);
+  assert.deepEqual(writes, [{ url: `/api/media-organizer/batches/${batchId}/conflict/recheck`, body: JSON.stringify({ unit: blockedUnit.unit }) }]);
 });
 
 test('locating an off-page conflict requests its first filtered page and can restore all results', async t => {
@@ -347,14 +385,13 @@ test('locating an off-page conflict requests its first filtered page and can res
   });
   const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
   t.after(dispose);
-  const button = () => view.root.findAllByType('button').find(node => node.props['aria-pressed'] !== undefined &&
-    node.findAllByType('span').some(span => ['定位冲突', '查看全部结果'].includes(span.children.join(''))))!;
-  await act(async () => { button().props.onClick({ currentTarget: { focus() {} } }); await settle(); });
+  const button = (name: string) => view.root.findAllByType('button').find(node => node.children.join('') === name)!;
+  await act(async () => { button('仅看冲突').props.onClick(); await settle(); });
   assert.ok(requests.some(url => url === `/api/media-organizer/batches/${batchId}?page=1&page_size=25&status_filter=conflict`));
   const results = view.root.findByType('table').findAllByType('tbody')[0];
   assert.equal(results.findAllByType('tr').length, 1);
   assert.ok(results.findAllByType('button').some(button => button.props.title === blockedUnit.unit));
-  await act(async () => { button().props.onClick({ currentTarget: { focus() {} } }); await settle(); });
+  await act(async () => { button('全部结果').props.onClick(); await settle(); });
   assert.equal(view.root.findByType('table').findByType('tbody').findAllByType('tr').length, 2);
 });
 
@@ -363,14 +400,46 @@ test('the task row conflicts deep link reads the first filtered page before show
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     assert.equal(options.method, 'GET');
     if (!url.includes('/batches/')) return Response.json(preview);
-    requests.push(url);
+    if (!url.includes('/conflict?')) requests.push(url);
     return Response.json({ ...report, filtered_total: 1, items: [report.items[1]] });
   });
   const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}&result=conflict`);
   t.after(dispose);
-  await waitForRenderedText(view, '查看全部结果');
+  await waitForRenderedText(view, '全部结果');
   assert.deepEqual(requests, [`/api/media-organizer/batches/${batchId}?page=1&page_size=25&status_filter=conflict`]);
   assert.ok(view.root.findAllByType('button').some(button => button.props.title === blockedUnit.unit));
+});
+
+test('next conflict opens the correct filtered page and selects its first row', async t => {
+  const units = Array.from({ length: 26 }, (_, index) => selection + '/conflict-' + (index + 1));
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const query = new URL(url, 'http://synthetic.local').searchParams;
+    requests.push(url);
+    if (url.includes('/conflict?')) {
+      const unit = query.get('unit')!;
+      const index = units.indexOf(unit);
+      return Response.json({
+        unit, position: index + 1, total: units.length, source: null, target: null, target_directory: null,
+        target_path: unit + '/001.jpg', previous_unit: units[index - 1] ?? null, next_unit: units[index + 1] ?? null,
+        can_recheck: true, read_only: true,
+      });
+    }
+    const page = Number(query.get('page'));
+    const start = (page - 1) * 25;
+    return Response.json({ ...report, page, filtered_total: units.length, summary: { ...report.summary, conflict_count: units.length },
+      items: units.slice(start, start + 25).map(unit => ({ unit, status: 'conflict' })) });
+  });
+  const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}&result=conflict`);
+  t.after(dispose);
+  const last = view.root.findByProps({ 'data-result-unit': units[24] });
+  await act(async () => { last.props.onClick({ currentTarget: { focus() {} } }); await settle(); });
+  await waitForRenderedText(view, '25 / 26');
+  const next = view.root.findByProps({ 'aria-label': '下一处冲突', type: 'button' });
+  await act(async () => { next.props.onClick(); await settle(); });
+  await waitForRenderedText(view, '26 / 26');
+  assert.ok(requests.includes(`/api/media-organizer/batches/${batchId}?page=2&page_size=25&status_filter=conflict`));
+  assert.equal(view.root.findByProps({ 'data-result-unit': units[25] }).props['aria-expanded'], true);
 });
 
 for (const [cleanup, message] of [
@@ -475,8 +544,11 @@ for (const width of [768, 1440]) {
         focus() { focusedMapping = true; },
       } : null);
     disposeView = dispose;
+    await waitForRenderedText(view, '返回预览');
+    const backToPreview = view.root.findAllByType('button').find(button =>
+      button.findAllByType('span').some(span => span.children.join('') === '返回预览'))!;
+    await act(async () => { backToPreview.props.onClick(); });
     await waitForRenderedText(view, '整理预览');
-    await waitForRenderedText(view, '整理结果');
     const gallery = view.root.findByProps({ role: 'list', 'aria-label': '逐目录整理预览' });
     assert.equal(gallery.findAllByProps({ className: 'nfc-unit-card' }).length, 3);
     act(() => gallery.findByProps({ type: 'button', title: skippedUnit.unit }).props.onClick());
@@ -493,18 +565,22 @@ for (const width of [768, 1440]) {
     await waitForRenderedText(view, source);
     assert.equal(focusedMapping, true, 'opening the mapping must bring keyboard focus into the report');
 
-    assert.deepEqual(view.root.findAllByType('caption').map(caption => caption.children.join('')), ['各整理单元结果']);
+    assert.equal(view.root.findAllByType('caption').length, 0);
     const list = view.root.findByProps({ role: 'list', 'aria-label': '媒体文件位置调整明细' });
     assert.ok(list.findAllByType('li').length > 0);
     assert.ok(view.root.findAllByType('code').some(code => code.props.title === source));
     assert.ok(view.root.findAllByType('code').some(code => code.props.title === target));
-    await waitForRenderedText(view, '目标路径已存在');
-    await waitForRenderedText(view, '执行时跳过该目录');
     const closeMapping = view.root.findAllByType('button').find(button =>
       button.findAllByType('span').some(span => span.children.join('') === '关闭'));
     assert.ok(closeMapping);
     act(() => closeMapping.props.onClick());
     assert.equal(returnedFocus, true);
+    const openResult = view.root.findAllByType('button').find(button =>
+      button.findAllByType('span').some(span => span.children.join('') === '查看整理结果'))!;
+    await act(async () => { openResult.props.onClick(); });
+    await waitForRenderedText(view, '执行时跳过该目录');
+    await waitForRenderedText(view, '目标路径已存在');
+    assert.deepEqual(view.root.findAllByType('caption').map(caption => caption.children.join('')), ['各整理单元结果']);
     assert.equal(view.root.findAllByProps({ 'aria-label': '列表分页' }).length, 1);
   });
 }

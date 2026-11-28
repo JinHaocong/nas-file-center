@@ -900,10 +900,11 @@ def plan_media_layout(
         targets = [str(source / name) for name in new_names]
         actual_moves = sum(row["path"] != target for row, target in zip(ordered, targets))
         source_paths = {row["path"] for row in ordered}
-        occupied = {name.casefold() for name in os.listdir(source)} if append_wrapper and organizer_mode else set()
+        occupied = {name.casefold(): name for name in os.listdir(source)} if append_wrapper and organizer_mode else {}
         conflicts = [
-            {"reason": "target_path_exists", "target": target}
-            for target, name in zip(targets, new_names)
+            {"reason": "target_path_exists", "target": target, "source": row["path"],
+             "occupied_path": str(source / occupied.get(name.casefold(), name))}
+            for row, target, name in zip(ordered, targets, new_names)
             if target not in source_paths and (name.casefold() in occupied or os.path.lexists(target))
         ] if organizer_mode else []
         # Retain the complete final map for freezing and result verification.

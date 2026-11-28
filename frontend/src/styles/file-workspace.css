@@ -826,7 +826,12 @@
   }
   .nfc-file-workspace-controls .nfc-thumbnail-switch.is-compact::after { content: '缩略图关'; white-space: nowrap; }
   .nfc-file-workspace-controls .nfc-thumbnail-switch.is-compact[aria-checked='true']::after { content: '缩略图开'; }
-  .nfc-file-workspace-panes { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+  .nfc-file-workspace-panes {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-items: stretch;
+    grid-template-columns: var(--nfc-file-rail-width) minmax(0, 1fr) 0px;
+  }
   .nfc-file-workspace-rail {
     padding: 16px 10px;
     background: var(--nfc-file-panel);
@@ -893,7 +898,16 @@
   .nfc-file-workspace-panes.has-inspector {
     grid-template-columns: var(--nfc-file-rail-width) minmax(0, 1fr) var(--nfc-file-detail-width);
   }
-  .nfc-file-workspace-inspector { background: var(--nfc-file-panel); }
+  .nfc-file-workspace-inspector {
+    overflow: clip;
+    border-inline-start: 0;
+    background: var(--nfc-file-panel);
+  }
+  /* Clip the full-width detail during the track transition so its content never reflows. */
+  .nfc-file-workspace-inspector > .nfc-file-workspace-detail {
+    inline-size: var(--nfc-file-detail-width);
+    border-inline-start: 1px solid var(--studio-line);
+  }
   .nfc-file-workspace-rail, .nfc-file-workspace-inspector { min-height: 0; }
   .nfc-file-workspace-rail,
   .nfc-file-workspace-inspector .nfc-file-workspace-detail-body {
@@ -922,6 +936,16 @@
   .nfc-file-workspace-inspector .nfc-v2-code-path-copy:not([data-copied], :hover, :focus-visible) {
     border-color: transparent;
     background: transparent;
+  }
+}
+@media (min-width: 1200px) and (prefers-reduced-motion: no-preference) {
+  .nfc-file-workspace-panes { transition: grid-template-columns 240ms var(--nfc-motion-ease); }
+  .nfc-file-workspace-inspector > .nfc-file-workspace-detail {
+    transition: opacity 150ms var(--nfc-motion-ease), translate 180ms var(--nfc-motion-ease);
+  }
+  .nfc-file-workspace-inspector[aria-hidden='true'] > .nfc-file-workspace-detail { opacity: .76; }
+  @starting-style {
+    .nfc-file-workspace-inspector > .nfc-file-workspace-detail { opacity: .76; translate: 5px 0; }
   }
 }
 @media (min-width: 1200px) and (pointer: coarse) {
@@ -1066,6 +1090,8 @@
   .nfc-v2-sheet.nfc-overlay-drawer.nfc-organizer-workspace-sheet { height: min(88dvh, calc(100dvh - env(safe-area-inset-top) - 16px)); }
 }
 @media (prefers-reduced-motion: reduce) {
+  .nfc-file-workspace-panes,
+  .nfc-file-workspace-inspector > .nfc-file-workspace-detail { transition-property: none; }
   :is(.nfc-file-workspace, .nfc-file-workspace-toolbar) :is(button, a), .nfc-organizer-workspace-filters button { transition: none; }
   .nfc-organizer-filter-highlight { transition: none; }
   .nfc-organizer-workspace-body .nfc-unit-card { transition: none; }

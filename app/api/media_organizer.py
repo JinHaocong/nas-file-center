@@ -1,10 +1,11 @@
 """Admin API for the recursive media organizer."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth.dependencies import require_admin_user
+from app.batch import media_organizer_conflicts as conflicts
 from app.batch import media_organizer_jobs as jobs
 from app.maintenance.archive_files import HistoryArchiveUnavailable
 
@@ -22,6 +23,11 @@ class PreviewRequest(BaseModel):
 
 class BatchConfirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class ConflictRecheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    unit: str = Field(min_length=1, max_length=4096)
 
 
 class AssignmentRequest(BaseModel):
@@ -134,3 +140,30 @@ def read_batch(request: Request, job_id: int,
         raise HTTPException(404, "找不到此整理任务") from exc
     except HistoryArchiveUnavailable as exc:
         raise HTTPException(503, "整理归档暂不可读，请检查配置目录 history-archives 中的归档文件") from exc
+
+
+@router.get("/batches/{job_id}/conflict")
+def read_conflict(request: Request, job_id: int = Path(ge=1, le=2**63 - 1),
+                  unit: str = Query(min_length=1, max_length=4096)):
+    try:
+        service = request.app.state.service
+        return conflicts.get_conflict(service.SessionLocal, service.settings, job_id, unit)
+    except (FileNotFoundError, KeyError) as exc:
+        raise HTTPException(404, "找不到此整理单元的冲突记录") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(409, "无法读取冲突目录，请在文件空间核对") from exc
+
+
+@router.post("/batches/{job_id}/conflict/recheck")
+def recheck_conflict(request: Request, payload: ConflictRecheck, job_id: int = Path(ge=1, le=2**63 - 1)):
+    try:
+        service = request.app.state.service
+        return conflicts.recheck_conflict(service.SessionLocal, service.settings, job_id, payload.unit)
+    except (FileNotFoundError, KeyError) as exc:
+        raise HTTPException(404, "找不到此整理单元的冲突记录") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(409, "复查期间无法读取目录，请稍后重试") from exc

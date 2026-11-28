@@ -1,4 +1,4 @@
-import { type Ref } from 'react';
+import { useCallback, useRef, type MutableRefObject } from 'react';
 import { Link } from 'react-router-dom';
 
 import { computeProgressPercentage } from '../tasks/task_utils';
@@ -10,9 +10,10 @@ import { ProgressMotionTrack } from '../ui/ProgressMotionTrack';
 import { getStructuredApiError } from '../../api/errors';
 
 import {
-  useWorkflowRunActivity, workflowRunDirectoryName, workflowRunStage, workflowRunTask,
+  useWorkflowRunSnapshot, workflowRunDirectoryName, workflowRunExecutionEnded, workflowRunStage, workflowRunTask,
   type WorkflowRunReceipt, type WorkflowRunSnapshot,
 } from './WorkflowRunActivity';
+import { WorkflowRunResultPanel } from './WorkflowRunResultPanel';
 
 import type { WorkflowPreviewResponse } from '../../types/workflow';
 
@@ -28,7 +29,9 @@ const countsFor = (preview: WorkflowPreviewResponse) =>
 /** Display the real execution meter, using the same paint and semantics across surfaces. */
 export function workflowRunPercent(run?: WorkflowRunSnapshot) {
   const progress = run?.execution?.progress;
-  return progress ? computeProgressPercentage(progress.current, progress.total, progress.percent) : null;
+  if (!progress || workflowRunExecutionEnded(run) || (run.execution?.status === 'queued' && !run.execution.started_at) ||
+      !Number.isFinite(progress.current) || !Number.isFinite(progress.total)) return null;
+  return computeProgressPercentage(progress.current, progress.total, Number.isFinite(progress.percent) ? progress.percent : null);
 }
 
 /** The initial preview keeps whole-run totals even though it shows a limited path sample. */
@@ -59,19 +62,75 @@ export function WorkflowRunPreview({ preview }: { preview: WorkflowPreviewRespon
   </section>;
 }
 
-function useWorkflowRunSnapshot(jobId: string) {
-  return useWorkflowRunActivity()?.runs.find(run => run.receipt.jobId === jobId);
+const connectionCopy = {
+  reconnecting: { icon: 'wifi-off', title: '正在重新连接', description: '连接中断，保留上次收到的进度。', tone: 'warning' },
+  restored: { icon: 'wifi', title: '已重新连接', description: '已取得服务器的最新进度。', tone: 'success' },
+  'worker-offline': { icon: 'clock', title: 'Worker 离线', description: '任务已排队，等待 Worker 上线。', tone: 'warning' },
+} as const;
+const acceptanceTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+/** Preserve the meter and its acceptance time during a communication outage. */
+function WorkflowRunProgress({ run }: { run?: WorkflowRunSnapshot }) {
+  const status = run?.connection ?? 'live';
+  const banner = status === 'unavailable' || status === 'live' ? null : connectionCopy[status];
+  const task = workflowRunTask(run);
+  const percent = workflowRunPercent(run);
+  const waitingForWorker = status === 'worker-offline' && percent === null;
+  const lastAccepted = run?.lastAcceptedAt ? acceptanceTime.format(run.lastAcceptedAt) : null;
+  const heading = status === 'reconnecting' ? (lastAccepted ? '上次记录的进度' : '正在同步进度') : workflowRunStage(run);
+  const showTimestamp = lastAccepted && (status === 'reconnecting' || status === 'unavailable');
+  return <>
+    {banner && <div className="nfc-run-receipt-banner" role="status" data-tone={banner.tone}>
+      <ConsoleIcon name={banner.icon} size={16} />
+      <div><strong>{banner.title}</strong><p>{banner.description}</p></div>
+    </div>}
+    <section aria-label="执行进度" className="nfc-run-receipt-progress" data-connection={status}
+      data-failed={task?.status === 'failed' || undefined}>
+      <div><h3>{heading}</h3>{percent !== null && <strong className="nfc-run-percent">{percent}%</strong>}</div>
+      {percent !== null && <ProgressMotionTrack value={percent}>
+        <progress max={100} value={percent} aria-label="任务完成进度">{percent}%</progress>
+      </ProgressMotionTrack>}
+      <small>{percent !== null && run?.execution ?
+        `已处理 ${run.execution.progress.current.toLocaleString()} / ${run.execution.progress.total.toLocaleString()} 项`
+        : waitingForWorker ? (task?.started_at ? '已重新入队，等待继续执行' : '已加入队列，尚未开始执行')
+        : task?.progress.message || '任务已提交，正在读取进度…'}
+        {showTimestamp && ` · 上次更新 ${lastAccepted}`}{status === 'restored' && ' · 刚刚更新'}</small>
+      {task?.status === 'completed' && !run?.executionId && <small>暂未取得执行任务编号。</small>}
+      {task?.error && <p role="alert" className="nfc-run-receipt-error">{task.error}</p>}
+      {status === 'unavailable' && run && <div className="nfc-run-receipt-error" role="alert">
+        <p>{getStructuredApiError(run.error).message}</p>
+        <ConsoleButton size="sm" onClick={run.refresh}>重新读取进度</ConsoleButton>
+      </div>}
+    </section>
+  </>;
+}
+
+/** Only the committed handoff confirms completion of the three preparation steps. */
+function WorkflowRunSteps({ run }: { run?: WorkflowRunSnapshot }) {
+  const phase = run?.preparation?.checkpoint?.phase;
+  const phaseIndex = typeof phase === 'string' ? phaseOrder.indexOf(phase) : -1;
+  const activeStage = run?.executionId ? stages.length - 1 : Math.min(stages.length - 1, phaseIndex);
+  const last = stages.length - 1;
+  return <ol className="nfc-run-receipt-steps" aria-label="工作流执行步骤">{stages.map((stage, index) => {
+    const completed = index < activeStage || (index === last && run?.execution?.status === 'completed');
+    const current = activeStage === index && !completed;
+    const failedCount = run?.result?.failed_count ?? 0;
+    const needsAttention = current && failedCount > 0;
+    const stepLabel = completed ? '完成' : !current ? '等待' : needsAttention ? `有 ${failedCount} 项待处理`
+      : run?.connection === 'reconnecting' ? '状态待更新' : workflowRunStage(run);
+    return <li key={stage} data-completed={completed || undefined} data-current={current || undefined}
+      aria-current={current ? 'step' : undefined}>
+      <span className="nfc-run-step-mark"><ConsoleIcon name={completed ? 'check' : needsAttention ? 'info' : 'clock'} size={13} /></span>
+      <strong>{stage}</strong><small>{stepLabel}</small>
+    </li>;
+  })}</ol>;
 }
 
 /** Preserve the selected directory while the preview folds into the running receipt. */
 export function WorkflowRunReceiptBody({ receipt }: { receipt: WorkflowRunReceipt }) {
   const run = useWorkflowRunSnapshot(receipt.jobId);
-  const task = workflowRunTask(run);
-  const phase = run?.preparation?.checkpoint?.phase;
-  const phaseIndex = typeof phase === 'string' ? phaseOrder.indexOf(phase) : -1;
-  const activeStage = Math.min(stages.length - 1, phaseIndex);
-  const percent = workflowRunPercent(run);
-  return <div className="nfc-run-receipt-body">
+  const executionEnded = workflowRunExecutionEnded(run);
+  return <div className="nfc-run-receipt-body" data-terminal={executionEnded || undefined}>
     <div className="nfc-run-receipt-directory">
       <span className="nfc-run-receipt-icon"><ConsoleIcon name="folder" size={18} /></span>
       <div><strong>{workflowRunDirectoryName(receipt.directory)}</strong><CodePath value={receipt.directory} copy={false} /></div>
@@ -82,35 +141,12 @@ export function WorkflowRunReceiptBody({ receipt }: { receipt: WorkflowRunReceip
     </div>
     {receipt.preview && <details className="nfc-run-receipt-preview">
       <summary><ConsoleIcon name="list-checks" size={16} /><strong>执行预览</strong>
-        <span>{countsFor(receipt.preview).map(([name, count]) => (operationNames[name] ?? '其他操作') + ' ' + count).join(' · ')}</span>
+        <span>{receipt.preview.planned_operations_count.toLocaleString()} 项操作</span>
         <ConsoleIcon name="chevron-down" size={14} /></summary>
       <WorkflowRunPreview preview={receipt.preview} />
     </details>}
-    <section aria-label="执行进度" className="nfc-run-receipt-progress" data-failed={task?.status === 'failed' || undefined}>
-      <div><h3>{workflowRunStage(run)}</h3>{percent !== null && <strong className="nfc-run-percent">{percent}%</strong>}</div>
-      {percent !== null && <ProgressMotionTrack value={percent}>
-        <progress max={100} value={percent} aria-label="任务完成进度">{percent}%</progress>
-      </ProgressMotionTrack>}
-      {run?.execution?.progress.total ? <small>已处理 {run.execution.progress.current.toLocaleString()} / {run.execution.progress.total.toLocaleString()} 项</small>
-        : <small>{task?.progress.message || '任务已提交，正在读取进度…'}</small>}
-      {task?.status === 'completed' && !run?.executionId && <small>暂未取得执行任务编号。</small>}
-      {task?.error && <p role="alert" className="nfc-run-receipt-error">{task.error}</p>}
-      {run?.error != null && <div className="nfc-run-receipt-error" role="alert">
-        <p>{getStructuredApiError(run.error).message}</p>
-        <ConsoleButton size="sm" onClick={run.refresh}>重新读取进度</ConsoleButton>
-      </div>}
-    </section>
-    <ol className="nfc-run-receipt-steps" aria-label="工作流执行步骤">{stages.map((stage, index) => {
-      const completed = index < activeStage || task?.status === 'completed';
-      const current = activeStage === index && !completed;
-      return <li key={stage} data-current={current || undefined} aria-current={current ? 'step' : undefined}>
-        <span className="nfc-run-step-mark">
-          {completed ? <ConsoleIcon name="check" size={13} /> : current && task?.status === 'failed'
-            ? <ConsoleIcon name="info" size={13} /> : <i aria-hidden="true" />}
-        </span>
-        <strong>{stage}</strong><small>{completed ? '完成' : current ? workflowRunStage(run) : '等待'}</small>
-      </li>;
-    })}</ol>
+    {executionEnded && run ? <WorkflowRunResultPanel run={run} /> : <WorkflowRunProgress run={run} />}
+    <WorkflowRunSteps run={run} />
   </div>;
 }
 
@@ -118,18 +154,37 @@ export function WorkflowRunReceiptBody({ receipt }: { receipt: WorkflowRunReceip
 export function WorkflowRunReceiptFooter({ receipt, onClose, closeRef }: {
   receipt: WorkflowRunReceipt;
   onClose: () => void;
-  closeRef?: Ref<HTMLButtonElement>;
+  closeRef?: MutableRefObject<HTMLElement | null>;
 }) {
   const run = useWorkflowRunSnapshot(receipt.jobId);
   const id = run?.executionId ?? receipt.jobId;
+  const terminal = workflowRunExecutionEnded(run);
+  const queued = workflowRunTask(run)?.status === 'queued';
+  const directory = run?.resultReadFailed ? null : run?.result?.result_directory;
+  const primary = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef(false);
+  /** Transfer focus if the primary action changes while the user is focused on it. */
+  const bindPrimary = useCallback((element: HTMLElement | null) => {
+    if (!element) restoreFocus.current = primary.current === document.activeElement;
+    else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      element.focus({ preventScroll: true });
+    }
+    primary.current = element;
+    if (closeRef) closeRef.current = element;
+  }, [closeRef]);
   return <div className="nfc-run-receipt-footer">
-    <span className="nfc-run-receipt-ack"><ConsoleIcon name="check-circle" size={17} />
-      {run?.executionId ? '已入队' : '已提交'}</span>
+    <span className="nfc-run-receipt-ack"><ConsoleIcon name={queued ? 'clock' : 'check-circle'} size={17} />
+      {terminal ? '执行回执' : queued ? '已入队' : '已提交'}</span>
     <div><Link to={'/tasks?task=' + encodeURIComponent(id)} aria-label={'查看任务 #' + id}
       onClick={onClose} className="nfc-console-button nfc-console-button-secondary">
       <ConsoleIcon name="arrow-right" size={14} />查看任务</Link>
-      <ConsoleButton ref={closeRef} variant="primary" onClick={onClose} leadingIcon={<ConsoleIcon name="chevron-down" size={15} />}>
-        收起进度
-      </ConsoleButton></div>
+      {directory ? <Link ref={bindPrimary} className="nfc-console-button nfc-console-button-primary"
+        to={'/dashboard?' + new URLSearchParams({ directory })} onClick={onClose}>
+        <ConsoleIcon name="folder-open" size={15} />打开结果目录
+      </Link> : <ConsoleButton ref={bindPrimary} variant="primary" onClick={onClose}
+        leadingIcon={<ConsoleIcon name={terminal ? 'x' : 'chevron-down'} size={15} />}>
+        {terminal ? '关闭回执' : '收起进度'}
+      </ConsoleButton>}</div>
   </div>;
 }

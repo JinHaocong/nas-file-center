@@ -175,10 +175,7 @@ export const BatchPage: React.FC = () => {
       )}
     </div>
   );
-  return (
-    <div className="nfc-operations-page nfc-batch-page nfc-page-layout-workbench nfc-v2-batch"
-      data-media-organizer={operation === 'media-organize' || undefined}>
-      <PageHeader title={tool?.title ?? '批量处理'} actions={<ActionBar compact>
+  const workspaceHeader = <PageHeader title={tool?.title ?? '批量处理'} actions={<ActionBar compact>
         {returnToFiles && <Link className="nfc-console-button nfc-console-button-secondary nfc-console-button-sm"
           to={returnToFiles} state={{ restoreFileWorkspace: true }}>
           <ConsoleIcon name="arrow-left" size={16} />返回文件空间
@@ -188,8 +185,12 @@ export const BatchPage: React.FC = () => {
           <ConsoleIcon name="activity" size={16} />查看任务
         </Link>}
         {toolChooser}
-      </ActionBar>} />
+      </ActionBar>} />;
 
+  return (
+    <div className="nfc-operations-page nfc-batch-page nfc-page-layout-workbench nfc-v2-batch"
+      data-media-organizer={operation === 'media-organize' || undefined}>
+      {operation !== 'media-organize' && workspaceHeader}
       {!isMedia && <div className="nfc-batch-authoring">
         <DataPanel title="操作范围" description="核对路径后生成执行计划。"
           className="nfc-complex-form-panel nfc-file-tool-form nfc-tool-workbench">
@@ -249,7 +250,7 @@ export const BatchPage: React.FC = () => {
         </DataPanel>
       </div>}
       {operation === 'media-sort' && <MediaSortEditor />}
-      {operation === 'media-organize' && <MediaOrganizerBatchEditor />}
+      {operation === 'media-organize' && <MediaOrganizerBatchEditor workspaceHeader={workspaceHeader} />}
     </div>
   );
 };
