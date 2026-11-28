@@ -6,9 +6,10 @@ import { ConsoleIcon } from './ConsoleIcon';
 type Dismiss = (restoreFocus?: boolean) => void;
 
 /** Keep secondary actions next to their primary action and support native Tab order. */
-export function ConsoleOverflowActions({ children, placement = 'top' }: {
+export function ConsoleOverflowActions({ children, placement = 'top', label }: {
   children: (close: Dismiss) => ReactNode;
   placement?: 'top' | 'bottom';
+  label?: string;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -43,7 +44,7 @@ export function ConsoleOverflowActions({ children, placement = 'top' }: {
       }}>
       <ConsoleButton ref={trigger} size="sm" variant="secondary" className="nfc-overflow-trigger"
         aria-label="更多操作" title="更多操作" aria-expanded={open} aria-controls={open ? contentId : undefined}
-        leadingIcon={<ConsoleIcon name="ellipsis" size={17} />} onClick={() => setOpen(current => !current)} />
+        leadingIcon={<ConsoleIcon name="ellipsis" size={17} />} onClick={() => setOpen(current => !current)}>{label}</ConsoleButton>
       {open && <div id={contentId} role="group" aria-label="更多操作" className="nfc-overflow-panel">{children(close)}</div>}
     </div>
   );

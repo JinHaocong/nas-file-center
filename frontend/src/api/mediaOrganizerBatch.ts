@@ -1,4 +1,4 @@
-import { api } from './client';
+import { api, readApiErrorResponse } from './client';
 import type { TaskProgress, TaskStatus } from '../types/task';
 import { isSqliteId } from '../utils/sqliteId';
 
@@ -147,6 +147,8 @@ export interface MediaConflictEntry {
   bytes?: number;
 }
 
+export type ConflictImageSide = 'source' | 'target';
+
 export interface MediaBatchConflict {
   unit: string;
   source: MediaConflictEntry | null;
@@ -167,6 +169,21 @@ export interface MediaBatchConflictRecheck extends MediaBatchConflict {
 }
 
 const base = '/api/media-organizer';
+
+/** Fetch the server-resolved image for one exact report side. */
+export async function loadConflictImage(jobId: OrganizerJobId, unit: string, side: ConflictImageSide, signal: AbortSignal) {
+  const query = new URLSearchParams({ unit, side });
+  const response = await fetch(`${base}/batches/${jobId}/conflict/image?${query}`, { credentials: 'same-origin', signal });
+  if (!response.ok) throw await readApiErrorResponse(response);
+  if (response.headers.get('content-type')?.split(';', 1)[0] !== 'image/jpeg') throw new Error('无法读取图片');
+  const width = Number(response.headers.get('x-image-width'));
+  const height = Number(response.headers.get('x-image-height'));
+  return {
+    blob: await response.blob(),
+    dimensions: width > 0 && height > 0 ? `${width} × ${height}` : '',
+    format: response.headers.get('x-image-format') ?? '',
+  };
+}
 
 /** Accept one exact, positive SQLite WorkJob ID without a numeric conversion. */
 export function organizerJobId(params: URLSearchParams, key: string): OrganizerJobId | null {

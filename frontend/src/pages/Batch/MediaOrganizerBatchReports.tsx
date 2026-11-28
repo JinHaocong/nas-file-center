@@ -15,13 +15,14 @@ import { commonDirectoryPrefix, PathPrefixDisclosure, usePathPrefix } from '../.
 import { ResponsiveDataView } from '../../components/ui/ResponsiveDataView';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { OrganizerCurrentStructure } from './OrganizerCurrentStructure';
+import { OrganizerConflictCompare } from './OrganizerConflictCompare';
 import { OrganizerStructure } from './OrganizerStructure';
 
 import { getStructuredApiError } from '../../api/errors';
 import {
   mediaOrganizerBatchApi, type MediaBatchConflict, type MediaBatchConflictRecheck, type MediaBatchOutcome,
   type MediaBatchPreview, type MediaBatchPreviewUnit, type MediaBatchResult, type MediaBatchResultItem,
-  type MediaConflictEntry, type OrganizerJobId,
+  type ConflictImageSide, type MediaConflictEntry, type OrganizerJobId,
 } from '../../api/mediaOrganizerBatch';
 
 import { useDisplayPreferences } from '../../contexts/DisplayPreferencesContext';
@@ -450,18 +451,24 @@ export function MediaOrganizerMappingReport({ previewId, mappingId, unit, onClos
 }
 
 /** Show a file verified by the conflict report and copy its full path on demand. */
-function ConflictEntry({ role, entry, unit }: {
-  role: 'source' | 'target'; entry: MediaConflictEntry | null; unit: string;
+function ConflictEntry({ role, entry, unit, onCompare }: {
+  role: ConflictImageSide; entry: MediaConflictEntry | null; unit: string;
+  onCompare?: (side: ConflictImageSide, opener: HTMLButtonElement) => void;
 }) {
   const displayPath = entry?.path.startsWith(unit + '/') ? '…/' + entry.path.slice(unit.length + 1) : undefined;
   const kind = entry?.type === 'directory' ? 'directory' : entry && (mediaThumbnailKind(entry.path) ?? 'file');
   const source = role === 'source';
+  const thumbnail = entry && kind && <MediaThumbnail size="cover" path={entry.path} kind={kind} />;
   return <section className="nfc-organizer-conflict-file">
     <header><h4>{source ? '拟移动的文件' : '目标已有的文件'}</h4>
       {entry && <StatusBadge status={source ? 'ready' : 'partial'} label={source ? '本次计划' : '占用目标'} />}
     </header>
     {entry && kind ? <>
-      <div className="nfc-organizer-conflict-file-preview"><MediaThumbnail size="cover" path={entry.path} kind={kind} /></div>
+      {onCompare ? <button type="button" className="nfc-organizer-conflict-file-preview nfc-conflict-compare-launcher"
+        aria-label={`放大对照 ${entry.name}`} aria-haspopup="dialog"
+        onClick={event => onCompare(role, event.currentTarget)}>
+        {thumbnail}<ConsoleIcon name="search" size={15} />
+      </button> : <div className="nfc-organizer-conflict-file-preview">{thumbnail}</div>}
       <strong>{entry.name}</strong>
       <CodePath value={entry.path} displayValue={displayPath} />
       <small>{entry.type === 'directory' ? '目录' : entry.bytes === undefined ? '文件' : formatBytes(entry.bytes)}</small>
@@ -477,18 +484,34 @@ function recheckPresentation(result?: MediaBatchConflictRecheck) {
 }
 
 /** Show only the recorded plan and files the server could verify in the reviewed directory. */
-function ResultConflictDetails({ row, detail, loading, checked, error }: {
+function ResultConflictDetails({ job, row, detail, loading, checked, error }: {
+  job: OrganizerJobId;
   row: MediaBatchResultItem;
   detail?: MediaBatchConflict;
   loading: boolean;
   checked?: MediaBatchConflictRecheck;
   error?: string;
 }) {
+  const { showThumbnails } = useDisplayPreferences();
+  const [comparison, setComparison] = useState<{ side: ConflictImageSide; opener: HTMLButtonElement; key: string }>();
   const target = detail?.target_path ?? row.target_path;
   const displayPath = target?.startsWith(row.unit + '/') ? '…/' + target.slice(row.unit.length + 1) : undefined;
   const state = recheckPresentation(checked);
   const verifiedPair = Boolean(detail?.source && detail?.target);
   const reviewed = state?.tone === 'ready' || state?.tone === 'completed';
+  const source = detail?.source;
+  const occupied = detail?.target;
+  const pair = showThumbnails && source?.type === 'file' && occupied?.type === 'file' &&
+    mediaThumbnailKind(source.path) === 'image' && mediaThumbnailKind(occupied.path) === 'image'
+    ? { source, occupied, key: JSON.stringify([job, row.unit, source.path, occupied.path]) } : null;
+
+  /** Bind the dialog and its focus return to the exact pair selected in the report. */
+  function launchComparison(side: ConflictImageSide, opener: HTMLButtonElement) {
+    if (!pair) return;
+    opener.focus({ preventScroll: true });
+    setComparison({ side, opener, key: pair.key });
+  }
+
   return <div className="nfc-organizer-result-detail-content">
     <div className="nfc-organizer-result-detail-heading">
       <h3 title={row.unit}>{unitName(row.unit)}</h3>
@@ -503,9 +526,12 @@ function ResultConflictDetails({ row, detail, loading, checked, error }: {
     {loading && <p className="nfc-form-note" role="status">正在读取冲突文件…</p>}
     {error && <p className="nfc-v2-batch-error" role="alert">{error}</p>}
     {detail && (detail.source || detail.target) && <div className="nfc-organizer-conflict-pair">
-      <ConflictEntry role="source" entry={detail.source} unit={row.unit} />
-      <ConflictEntry role="target" entry={detail.target} unit={row.unit} />
+      <ConflictEntry role="source" entry={detail.source} unit={row.unit} onCompare={pair ? launchComparison : undefined} />
+      <ConflictEntry role="target" entry={detail.target} unit={row.unit} onCompare={pair ? launchComparison : undefined} />
     </div>}
+    {pair && comparison?.key === pair.key && <OrganizerConflictCompare key={pair.key} job={job} unit={row.unit}
+      source={pair.source} target={pair.occupied} initialSide={comparison.side}
+      opener={comparison.opener} onClose={() => setComparison(undefined)} />}
     <div className="nfc-organizer-result-detail-path">
       <h4><ConsoleIcon name="folder" size={15} />{target ? '本次拟移入' : '整理单元路径'}</h4>
       <CodePath key={target ?? row.unit} value={target ?? row.unit} displayValue={displayPath} />
@@ -736,15 +762,16 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
               <ConsoleButton size="sm" variant="ghost" aria-label="关闭冲突详情" onClick={closeDetail}
                 leadingIcon={<ConsoleIcon name="x" size={16} />} />
             </div></header>
-            <ResultConflictDetails row={selected} detail={detail} loading={detailQuery.isFetching} checked={checked} error={detailError} />
+            <ResultConflictDetails key={selected.unit} job={report.job_id} row={selected} detail={detail}
+              loading={detailQuery.isFetching} checked={checked} error={detailError} />
             {detailActions}
           </aside>}
         </div>
       ) : conflictsOnly && !report.report_cleanup_status && <ConsoleEmpty title="没有可查看的冲突结果" />}
-      {isMobile && <ConsoleSheet open={Boolean(selected)} onClose={closeDetail} title="冲突详情"
+      {isMobile && <ConsoleSheet open={Boolean(selected)} onClose={closeDetail} title="冲突详情" mobileDetents
         className="nfc-organizer-result-sheet" footer={detailActions}
         returnFocusFallback={() => closeAnchor.current?.isConnected ? closeAnchor.current : locator.current}>
-        {selected && <>{detailNavigation}<ResultConflictDetails row={selected} detail={detail}
+        {selected && <>{detailNavigation}<ResultConflictDetails key={selected.unit} job={report.job_id} row={selected} detail={detail}
           loading={detailQuery.isFetching} checked={checked} error={detailError} /></>}
       </ConsoleSheet>}
   </>;

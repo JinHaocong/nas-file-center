@@ -3,6 +3,7 @@ import { Link, useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { isSqliteId, sqliteIdText } from '../../utils/sqliteId';
 import { OperationJournalDrawer } from './OperationJournalDrawer';
+import { RenamePlanResults } from './RenamePlanResults';
 import { StaleRebuildDrawer } from '../../components/plans/StaleRebuildDrawer';
 import { isWorkflowPlanMetadata, WorkflowPlanMetadata } from '../../types/workflow';
 import { plansApi, settingsApi } from '../../api/domain';
@@ -59,6 +60,15 @@ const getLifecycleIndex = (status: string) => {
   return 0;
 };
 
+/** Keep lifecycle controls available while giving completed rename results the main space. */
+function PlanDetailContext({ collapsed, children }: { collapsed: boolean; children: React.ReactNode }) {
+  if (!collapsed) return <>{children}</>;
+  return <details className="nfc-rename-plan-context">
+    <summary><ConsoleIcon name="chevron-right" size={16} />计划摘要与操作</summary>
+    <div>{children}</div>
+  </details>;
+}
+
 export const PlanDetailPage: React.FC = () => {
   const { id: planId = '' } = useParams<{ id: string }>();
   const validPlanId = isSqliteId(planId);
@@ -94,6 +104,7 @@ export const PlanDetailPage: React.FC = () => {
     error,
     refetch,
     isFetching,
+    dataUpdatedAt,
   } = useQuery({
     queryKey: ['planDetail', planId, page, pageSize],
     queryFn: () => plansApi.getPlanDetail(planId, page, pageSize),
@@ -285,6 +296,8 @@ export const PlanDetailPage: React.FC = () => {
   );
 
   const lifecycleIndex = getLifecycleIndex(plan.status);
+  const showRenameResults = plan.kind === 'rename' && (hasActiveJob ||
+    ['executing', 'completed', 'partial', 'failed', 'stale'].includes(plan.status));
 
   const pendingAction = freezeMutation.isPending || validateMutation.isPending ||
     freezeStageMutation.isPending || validateStageMutation.isPending || stageActive ||
@@ -505,16 +518,19 @@ export const PlanDetailPage: React.FC = () => {
       <PageHeader title={plan.name}
         description={<div className="nfc-plan-header-meta">
           <span className="nfc-mono">计划 #{planId}</span>
-          <span className="nfc-kind-badge">{plan.kind}</span>
+          <span className="nfc-kind-badge">{plan.kind === 'rename' ? '批量重命名' : plan.kind}</span>
           <StatusBadge status={plan.status} />
         </div>}
         actions={<ActionBar compact>
           <ConsoleButton leadingIcon={<ConsoleIcon name="arrow-left" size={16} />}
-            onClick={returnToList}>返回列表</ConsoleButton>
+            onClick={returnToList}>{showRenameResults ? '返回执行计划' : '返回列表'}</ConsoleButton>
           <ConsoleButton leadingIcon={<ConsoleIcon name="refresh" size={16} />}
             onClick={() => { void refetch(); }} loading={isFetching}>刷新</ConsoleButton>
         </ActionBar>}
       />
+      {showRenameResults && <RenamePlanResults key={planId} planId={planId} running={hasActiveJob || plan.status === 'executing'}
+        refreshKey={dataUpdatedAt} />}
+      <PlanDetailContext collapsed={showRenameResults}>
       {plan.kind === 'media-sort' &&
         Number(plan.metadata?.skipped_conflict_count || 0) > 0 &&
         notice('媒体分类：冲突项已从执行计划中排除',
@@ -570,7 +586,9 @@ export const PlanDetailPage: React.FC = () => {
 
       <nav className="nfc-record-evidence-navigation" aria-label="计划核对位置">
         <a href="#plan-snapshot"><ConsoleIcon name="file-text" size={15} />查看计划摘要</a>
-        <a href="#plan-change-list"><ConsoleIcon name="list-checks" size={15} />核对变更清单</a>
+        <a href={showRenameResults ? '#plan-item-ledger' : '#plan-change-list'}>
+          <ConsoleIcon name="list-checks" size={15} />核对变更清单
+        </a>
       </nav>
 
       {isMediaSortPlan && stageJob && (
@@ -655,7 +673,7 @@ export const PlanDetailPage: React.FC = () => {
       </DataPanel>
 
       <DataPanel
-        id="plan-change-list"
+        id={showRenameResults ? 'plan-item-ledger' : 'plan-change-list'}
         title="计划项清单"
         description="每一项真实文件操作都必须在校验后由既有 Worker 执行链处理。"
         action={
@@ -699,6 +717,7 @@ export const PlanDetailPage: React.FC = () => {
           pageSizes={[20, 50, 100, 200]}
           onChange={(p, ps) => { setPage(p); setPageSize(ps); }} />
       </DataPanel>
+      </PlanDetailContext>
 
       <ConsoleConfirmDialog
         open={confirmation !== null}

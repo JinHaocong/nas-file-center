@@ -1,11 +1,13 @@
 """User-level media organizer acceptance using the actual Worker and filesystem."""
 import errno
+from io import BytesIO
 import json
 import os
 from itertools import accumulate
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from sqlalchemy import event
 
 from app.db import create_engine_and_session
@@ -1004,6 +1006,55 @@ def test_conflict_comparison_does_not_read_a_replaced_symlink(tmp_path):
     assert response.json()["target"] is None
     assert response.json()["target_path"] is None and response.json()["source"] is None
     assert str(outside) not in response.text
+
+
+def test_conflict_image_is_large_sanitized_and_bound_to_a_verified_side(tmp_path, monkeypatch):
+    from app.batch import media_organizer_jobs
+
+    client, settings, _ = _fixture(tmp_path)
+    selection = settings.data_mount / "作品"
+    unit, another = selection / "NO.001", selection / "NO.002"
+    unit.mkdir(parents=True)
+    another.mkdir()
+    source = unit / "cover.JPG"
+    exif = Image.Exif()
+    exif[274] = 6
+    exif[315] = "private camera owner"
+    Image.new("RGB", (3000, 1500), "red").save(source, exif=exif)
+    other = another / "001.JPG"
+    Image.new("RGB", (64, 32), "green").save(other)
+    preview = _preview(client, settings, selection)
+    target = unit / "001.JPG"
+    Image.new("RGB", (1600, 800), "blue").save(target)
+    finish_unit = media_organizer_jobs._finish_unit
+
+    def record_publication_conflict(row, *args, **kwargs):
+        if row["unit"] != str(unit):
+            return finish_unit(row, *args, **kwargs)
+        return "conflict", "目标已存在", {"source_path": str(source), "target_path": str(target)}
+
+    monkeypatch.setattr(media_organizer_jobs, "_finish_unit", record_publication_conflict)
+    batch_id = _batch(client, preview)
+    assert _run_next(settings, batch_id)
+    endpoint = f"/api/media-organizer/batches/{batch_id}/conflict/image"
+    response = client.get(endpoint, params={"unit": str(unit), "side": "source", "path": str(other)})
+    assert response.status_code == 200, response.text[:300]
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["x-image-format"] == "JPEG"
+    assert response.headers["x-image-width"] == "1500"
+    assert response.headers["x-image-height"] == "3000"
+    with Image.open(BytesIO(response.content)) as image:
+        assert image.format == "JPEG" and image.size == (1024, 2048)
+        assert image.getpixel((10, 10))[0] > 240
+        assert not image.getexif()
+    assert client.get(endpoint, params={"unit": str(unit), "side": "target"}).status_code == 200
+    assert client.get(endpoint, params={"unit": str(another), "side": "target"}).status_code == 404
+    assert client.get(endpoint, params={"unit": str(unit), "side": str(other)}).status_code == 422
+    target.unlink()
+    target.symlink_to(other)
+    assert client.get(endpoint, params={"unit": str(unit), "side": "target"}).status_code == 404
+    client.cookies.clear()
+    assert client.get(endpoint, params={"unit": str(unit), "side": "source"}).status_code == 401
 
 
 def test_batch_groups_consecutive_skip_transactions_and_keeps_result_order(tmp_path):

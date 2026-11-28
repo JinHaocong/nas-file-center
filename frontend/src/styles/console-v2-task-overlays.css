@@ -28,6 +28,7 @@
 }
 
 .nfc-v2-sheet-overlay { z-index: 1100; }
+.nfc-v2-sheet-mobile-backdrop { display: none; }
 .nfc-v2-sheet.nfc-overlay-drawer {
   position: fixed;
   inset: 12px 12px 12px auto;
@@ -63,7 +64,7 @@
   background: var(--nfc-overlay-chrome);
   border-bottom: 1px solid var(--studio-line);
 }
-.nfc-v2-sheet-handle { display: none; }
+.nfc-v2-sheet-handle, .nfc-v2-sheet-grabber { display: none; }
 .nfc-v2-sheet-heading { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .nfc-v2-sheet-eyebrow {
   font-size: 10px;
@@ -322,6 +323,7 @@
 .nfc-v2-sheet .nfc-v2-progress-percent { color: var(--v2-muted); font-size: 11px; }
 .nfc-v2-sheet .nfc-task-progress-message { display: block; margin-top: 6px; color: var(--v2-muted); font-size: 11px; overflow-wrap: anywhere; }
 @media (max-width: 767px) {
+  .nfc-v2-sheet-mobile-backdrop { display: block; pointer-events: none; background: inherit; }
   .nfc-v2-sheet.nfc-overlay-drawer {
     inset: auto 0 0;
     width: 100%;
@@ -344,6 +346,44 @@
     border-radius: var(--nfc-radius-pill);
     pointer-events: none;
   }
+  .nfc-v2-sheet.nfc-overlay-drawer[data-sheet-detent] {
+    --nfc-sheet-full: calc(100dvh - env(safe-area-inset-top));
+    --nfc-sheet-half: min(var(--nfc-sheet-full), max(250px, 53dvh));
+    --nfc-sheet-rest-height: var(--nfc-sheet-half);
+    height: clamp(var(--nfc-sheet-half), var(--nfc-sheet-drag-height, var(--nfc-sheet-rest-height)), var(--nfc-sheet-full));
+    max-height: var(--nfc-sheet-full);
+  }
+  .nfc-v2-sheet.nfc-overlay-drawer[data-sheet-detent='full'] { --nfc-sheet-rest-height: var(--nfc-sheet-full); }
+  .nfc-v2-sheet[data-sheet-detent] > .nfc-v2-sheet-header { align-items: center; padding-block: 13px 5px; }
+  .nfc-v2-sheet[data-sheet-detent] .nfc-v2-sheet-title-row h2 { font-size: 17px; }
+  .nfc-v2-sheet-grabber {
+    position: absolute;
+    inset: 0 0 auto;
+    display: grid;
+    justify-items: center;
+    align-content: start;
+    inline-size: 88px;
+    block-size: 44px;
+    margin-inline: auto;
+    padding: 7px 0 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--nfc-hairline-strong);
+    touch-action: none;
+    cursor: grab;
+  }
+  .nfc-v2-sheet-grabber::before {
+    content: '';
+    inline-size: 28px;
+    block-size: 3px;
+    border-radius: var(--nfc-radius-pill);
+    background: currentColor;
+  }
+  .nfc-v2-sheet-grabber:is(:hover, :focus-visible), [data-sheet-dragging] .nfc-v2-sheet-grabber { color: var(--nfc-tint); }
+  .nfc-v2-sheet-grabber:focus-visible { outline: 2px solid var(--nfc-tint); outline-offset: -3px; }
+  [data-sheet-dragging] .nfc-v2-sheet-grabber { cursor: grabbing; }
+  .nfc-v2-sheet[data-sheet-detent] > .nfc-v2-sheet-footer { padding-block-end: calc(12px + env(safe-area-inset-bottom)); }
   .nfc-v2-sheet-body:last-child { padding-block-end: max(var(--nfc-detail-gap), env(safe-area-inset-bottom)); }
   .nfc-v2-sheet-footer { padding-block-end: max(12px, env(safe-area-inset-bottom)); }
   .nfc-v2-sheet-footer > .nfc-console-button { flex: 1 1 auto; }
@@ -354,6 +394,9 @@
   .nfc-v2-task-facts > div.is-wide { grid-column: auto; }
   .nfc-v2-history-body { padding: 17px; }
   .nfc-v2-confirm-actions { padding: 15px 17px 19px; }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
+  .nfc-v2-sheet[data-sheet-detent]:not([data-sheet-dragging]) { transition: height var(--nfc-motion-normal) var(--nfc-motion-ease); }
 }
 @media (max-width: 767px), (pointer: coarse) {
   :is(.nfc-v2-sheet, .nfc-v2-confirm-dialog, .nfc-v2-history-dialog)

@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 import os
 import stat
+from typing import Literal
 
 from sqlalchemy import func, select, text
 
@@ -16,6 +17,7 @@ from app.batch.media_organizer_recycle import RECYCLE_DOWNLOAD_EXTRAS
 from app.batch.organizer_report_cleanup import report_reclaimed, report_state
 from app.config import Settings
 from app.filters.media_types import get_media_type
+from app.media.thumbnails import ImagePreview, ThumbnailUnavailable, load_image_preview
 from app.models import TaskEvent
 
 
@@ -161,6 +163,22 @@ def _comparison_details(conflict: Conflict, settings: Settings) -> dict:
 
 def get_conflict(session_factory, settings: Settings, job_id: int, unit: str) -> dict:
     return _comparison_details(_read_conflict(session_factory, settings, job_id, unit), settings)
+
+
+def get_conflict_image(session_factory, settings: Settings, job_id: int, unit: str,
+                       side: Literal["source", "target"]) -> ImagePreview:
+    """Read only the authorized image from one side of this recorded conflict."""
+    conflict = _read_conflict(session_factory, settings, job_id, unit)
+    fd = _open_directory_nofollow(conflict.selection)
+    try:
+        device = os.fstat(fd).st_dev
+        _, source, target = _comparison(conflict, settings, device)
+        entry = source if side == "source" else target
+        if entry is None or entry.get("kind") != "image":
+            raise ThumbnailUnavailable
+        return load_image_preview(Path(entry["path"]), settings, device=device)
+    finally:
+        os.close(fd)
 
 
 def recheck_conflict(session_factory, settings: Settings, job_id: int, unit: str) -> dict:

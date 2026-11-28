@@ -1,6 +1,7 @@
 """Authenticated media previews. All file reads are bounded and descriptor-bound."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import blake2s
 from io import BytesIO
@@ -22,6 +23,7 @@ from app.path_safety import UnsafePathError, require_allowed_path, require_unres
 
 
 MAX_EDGE = 480
+MAX_DETAIL_EDGE = 2048
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_IMAGE_PIXELS = 32_000_000
 MAX_VIDEO_PREFIX = 8 * 1024 * 1024
@@ -45,6 +47,14 @@ class ThumbnailBusy(Exception):
 
 class ThumbnailUnavailable(Exception):
     """The source cannot produce a bounded, readable thumbnail."""
+
+
+@dataclass(frozen=True)
+class ImagePreview:
+    content: bytes
+    width: int
+    height: int
+    format: str
 
 
 def _guard(path: Path, settings: Settings) -> None:
@@ -123,18 +133,26 @@ def _cover_candidates(folder: Path, settings: Settings) -> Iterator[Path]:
     yield from videos[:1]
 
 
-def _image_jpeg(raw: bytes) -> bytes:
+def _image_preview(raw: bytes, edge: int, quality: int) -> ImagePreview:
     # Restrict Pillow to self-contained raster decoders. Never hand it a file
     # name or copy source profiles, EXIF, comments or other source metadata.
     with Image.open(BytesIO(raw), formats=("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF")) as image:
-        if image.width * image.height > MAX_IMAGE_PIXELS:
+        width, height = image.size
+        image_format = image.format
+        if width * height > MAX_IMAGE_PIXELS or image_format is None:
             raise ThumbnailUnavailable
-        image.thumbnail((MAX_EDGE, MAX_EDGE), Image.Resampling.LANCZOS)
+        if image.getexif().get(274) in (5, 6, 7, 8):
+            width, height = height, width
+        image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         with ImageOps.exif_transpose(image) as oriented, oriented.convert("RGBA") as rgba:
             with Image.new("RGB", rgba.size, "white") as thumb, BytesIO() as output:
                 thumb.paste(rgba, mask=rgba.getchannel("A"))
-                thumb.save(output, format="JPEG", quality=80)
-                return output.getvalue()
+                thumb.save(output, format="JPEG", quality=quality)
+                return ImagePreview(output.getvalue(), width, height, image_format)
+
+
+def _image_jpeg(raw: bytes) -> bytes:
+    return _image_preview(raw, MAX_EDGE, quality=80).content
 
 
 def _video_jpeg(raw: bytes, demuxer: str) -> bytes:
@@ -153,22 +171,14 @@ def _video_jpeg(raw: bytes, demuxer: str) -> bytes:
     return result.stdout
 
 
-@lru_cache(maxsize=96)
-def _render(path: Path, identity: _Identity) -> bytes:
-    """Keep only small encoded results, keyed by the live source identity."""
-    suffix = _suffix(path)
-    is_photo = suffix in _IMAGE_SUFFIXES
-    if (not is_photo and suffix not in _VIDEO_DEMUXERS) or (is_photo and identity[2] > MAX_IMAGE_BYTES):
-        raise ThumbnailUnavailable
-
+def _read_bound_source(path: Path, identity: _Identity, size: int) -> bytes:
     parent = _open_directory_nofollow(path.parent)
     try:
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         fd = os.open(path.name, flags, dir_fd=parent)
         try:
-            if _identity(os.fstat(fd)) != identity:
+            if os.fstat(parent).st_dev != identity[0] or _identity(os.fstat(fd)) != identity:
                 raise ThumbnailUnavailable
-            size = identity[2] if is_photo else min(identity[2], MAX_VIDEO_PREFIX)
             with os.fdopen(fd, "rb", closefd=False) as source:
                 raw = source.read(size)
             if len(raw) != size or _identity(os.fstat(fd)) != identity:
@@ -177,7 +187,41 @@ def _render(path: Path, identity: _Identity) -> bytes:
             os.close(fd)
     finally:
         os.close(parent)
+    return raw
+
+
+@lru_cache(maxsize=96)
+def _render(path: Path, identity: _Identity) -> bytes:
+    """Keep only small encoded results, keyed by the live source identity."""
+    suffix = _suffix(path)
+    is_photo = suffix in _IMAGE_SUFFIXES
+    if (not is_photo and suffix not in _VIDEO_DEMUXERS) or (is_photo and identity[2] > MAX_IMAGE_BYTES):
+        raise ThumbnailUnavailable
+    size = identity[2] if is_photo else min(identity[2], MAX_VIDEO_PREFIX)
+    raw = _read_bound_source(path, identity, size)
     return _image_jpeg(raw) if is_photo else _video_jpeg(raw, _VIDEO_DEMUXERS[suffix])
+
+
+def load_image_preview(path: Path, settings: Settings, *, device: int) -> ImagePreview:
+    """Return a larger, uncached sanitized JPEG for an authorized image comparison."""
+    _guard(path, settings)
+    if _suffix(path) not in _IMAGE_SUFFIXES:
+        raise ThumbnailUnavailable
+    if not _DECODE_SLOTS.acquire(timeout=1.0):
+        raise ThumbnailBusy
+    try:
+        identity = _source_identity(path)
+        if identity[0] != device or identity[2] > MAX_IMAGE_BYTES:
+            raise ThumbnailUnavailable
+        preview = _image_preview(_read_bound_source(path, identity, identity[2]), MAX_DETAIL_EDGE, quality=91)
+        _guard(path, settings)
+        if _source_identity(path) != identity:
+            raise ThumbnailUnavailable
+        return preview
+    except (OSError, ValueError, RuntimeError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ThumbnailUnavailable from exc
+    finally:
+        _DECODE_SLOTS.release()
 
 
 def load_thumbnail(requested: str, directory: bool, settings: Settings) -> tuple[bytes, str]:

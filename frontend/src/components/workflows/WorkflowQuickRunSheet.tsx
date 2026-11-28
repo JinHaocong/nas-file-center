@@ -163,7 +163,7 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, account }
   const launchButton = !acknowledgement && !retryReview;
 
   return (
-    <ConsoleSheet open={open} onClose={onClose} title="运行工作流"
+    <ConsoleSheet open={open} onClose={onClose} title="运行工作流" mobileDetents
       description={acknowledgement ? (executionEnded ? '本次目录与执行结果' : '本次目录与执行进度')
         : '本次目录只用于当前任务，工作流规则依据已保存版本。'}
       className={'nfc-workflow-quick-run' + (acknowledgement ? ' nfc-workflow-run-receipt' : '')} dismissDisabled={busy}

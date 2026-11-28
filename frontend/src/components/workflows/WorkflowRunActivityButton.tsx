@@ -89,7 +89,7 @@ export function WorkflowRunActivityButton({ compact = false }: { compact?: boole
         })}
       </ul>
     </section>}
-    {opened && <ConsoleSheet open onClose={close} title="运行工作流"
+    {opened && <ConsoleSheet open onClose={close} title="运行工作流" mobileDetents
       description={workflowRunExecutionEnded(opened) ? '本次目录与执行结果' : '本次目录与执行进度'}
       className="nfc-workflow-quick-run nfc-workflow-run-receipt" returnFocusFallback={() => trigger.current}
       footer={<WorkflowRunReceiptFooter receipt={opened.receipt} onClose={close} />}>

@@ -1,13 +1,15 @@
 """Admin API for the recursive media organizer."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth.dependencies import require_admin_user
 from app.batch import media_organizer_conflicts as conflicts
 from app.batch import media_organizer_jobs as jobs
 from app.maintenance.archive_files import HistoryArchiveUnavailable
+from app.media.thumbnails import ThumbnailBusy, ThumbnailUnavailable
+from app.path_safety import UnsafePathError
 
 router = APIRouter(
     prefix="/api/media-organizer", tags=["media-organizer"],
@@ -167,3 +169,21 @@ def recheck_conflict(request: Request, payload: ConflictRecheck, job_id: int = P
         raise HTTPException(409, str(exc)) from exc
     except OSError as exc:
         raise HTTPException(409, "复查期间无法读取目录，请稍后重试") from exc
+
+
+@router.get("/batches/{job_id}/conflict/image", response_class=Response,
+            responses={200: {"content": {"image/jpeg": {}}}})
+def read_conflict_image(request: Request, side: Literal["source", "target"],
+                        job_id: int = Path(ge=1, le=2**63 - 1), unit: str = Query(min_length=1, max_length=4096)):
+    try:
+        service = request.app.state.service
+        image = conflicts.get_conflict_image(service.SessionLocal, service.settings, job_id, unit, side)
+    except ThumbnailBusy as exc:
+        raise HTTPException(503, "图片正在读取，请稍后重试", headers={"Retry-After": "1"}) from exc
+    except (ThumbnailUnavailable, UnsafePathError, KeyError, OSError, ValueError) as exc:
+        raise HTTPException(404, "此冲突图片已不可用") from exc
+    return Response(content=image.content, media_type="image/jpeg", headers={
+        "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin",
+        "X-Content-Type-Options": "nosniff", "X-Image-Width": str(image.width),
+        "X-Image-Height": str(image.height), "X-Image-Format": image.format,
+    })

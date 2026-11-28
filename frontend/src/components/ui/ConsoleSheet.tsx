@@ -1,6 +1,9 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
+
 import { ConsoleIcon } from './ConsoleIcon';
+
+import { useMobileSheetDetents } from './useMobileSheetDetents';
 
 interface Props {
   open: boolean;
@@ -13,22 +16,32 @@ interface Props {
   footer?: React.ReactNode;
   dismissDisabled?: boolean;
   returnFocusFallback?: () => HTMLElement | null;
+  mobileDetents?: boolean;
+  mobileBackdrop?: React.ReactNode;
 }
 
 /** Right-aligned Radix sheet with controlled close and accessible focus behavior. */
 export const ConsoleSheet: React.FC<Props> = ({
   open, onClose, title, description, children, className = '',
-  titleAside, footer, dismissDisabled = false, returnFocusFallback,
+  titleAside, footer, dismissDisabled = false, returnFocusFallback, mobileDetents = false, mobileBackdrop,
 }) => {
   // Controlled Sheets have no Dialog.Trigger, so remember the active launcher
   // before the portal moves keyboard focus into the inspector.
   const returnFocusTarget = React.useRef<HTMLElement | null>(null);
+  const { sheet, full, handle } = useMobileSheetDetents(open && mobileDetents);
+  const bodyId = React.useId();
   return (
     <Dialog.Root open={open} onOpenChange={next => { if (!next && !dismissDisabled) onClose(); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="nfc-v2-dialog-overlay nfc-v2-sheet-overlay" />
+        <Dialog.Overlay className="nfc-v2-dialog-overlay nfc-v2-sheet-overlay">
+          {mobileDetents && mobileBackdrop && <div className="nfc-v2-sheet-mobile-backdrop" aria-hidden="true">
+            {mobileBackdrop}
+          </div>}
+        </Dialog.Overlay>
         <Dialog.Content
+          ref={mobileDetents ? sheet : undefined}
           className={'nfc-v2-sheet nfc-overlay-drawer ' + className}
+          data-sheet-detent={mobileDetents ? (full ? 'full' : 'half') : undefined}
           {...(description ? {} : { 'aria-describedby': undefined })}
           aria-busy={dismissDisabled || undefined}
           onEscapeKeyDown={event => {
@@ -59,7 +72,9 @@ export const ConsoleSheet: React.FC<Props> = ({
           }}
         >
           <header className="nfc-v2-sheet-header">
-            <span className="nfc-v2-sheet-handle" aria-hidden="true" />
+            {mobileDetents ? <button type="button" className="nfc-v2-sheet-grabber"
+              aria-label={full ? '收至半屏' : '展开至全屏'} aria-expanded={full} aria-controls={bodyId}
+              {...handle} /> : <span className="nfc-v2-sheet-handle" aria-hidden="true" />}
             <div className="nfc-v2-sheet-heading">
               <div className="nfc-v2-sheet-title-row">
                 <Dialog.Title>{title}</Dialog.Title>
@@ -76,7 +91,7 @@ export const ConsoleSheet: React.FC<Props> = ({
               </button>
             </Dialog.Close>
           </header>
-          <div className="nfc-v2-sheet-body">{children}</div>
+          <div className="nfc-v2-sheet-body" id={mobileDetents ? bodyId : undefined}>{children}</div>
           {footer && <footer className="nfc-v2-sheet-footer">{footer}</footer>}
         </Dialog.Content>
       </Dialog.Portal>

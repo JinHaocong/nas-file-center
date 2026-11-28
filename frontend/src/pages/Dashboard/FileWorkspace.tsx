@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 
@@ -11,7 +11,7 @@ import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsoleOverflowActions } from '../../components/ui/ConsoleOverflowActions';
 import { ConsolePagination } from '../../components/ui/ConsolePagination';
 import { ConsoleSheet } from '../../components/ui/ConsoleSheet';
-import { MediaThumbnail, ThumbnailSwitch } from '../../components/ui/MediaThumbnail';
+import { MediaThumbnail, mediaThumbnailKind, ThumbnailSwitch } from '../../components/ui/MediaThumbnail';
 import { StoragePreview } from '../../components/ui/StoragePreview';
 import { WorkflowQuickRunSheet } from '../../components/workflows/WorkflowQuickRunSheet';
 import { canQuickLook, WorkspaceEntries, WorkspaceEntriesLoading, workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
@@ -78,6 +78,7 @@ interface WorkspaceInspectionProps {
   storageRoot?: boolean;
   overview?: DirectoryOverview | null;
   pointerArea?: RefObject<HTMLElement>;
+  mobile?: boolean;
 }
 
 /** Make the media mix readable even when the selection contains no photos or videos. */
@@ -87,13 +88,28 @@ function overviewContents(overview: DirectoryOverview) {
   return media.join(' · ') || `${overview.files.toLocaleString()} 个文件`;
 }
 
-/** Keep the cover, identity, verified facts and primary action in the same order for each selection. */
+/** Label recognized image types from their filename, keeping the generic label for other entries. */
+function inspectionType(entry: DirectoryItem | undefined, mobile: boolean) {
+  const kind = entry?.type ?? 'directory';
+  if (!mobile || !entry || kind !== 'file' || mediaThumbnailKind(entry.path) !== 'image') {
+    return workspaceEntryTypes[kind];
+  }
+  const extension = entry.path.slice(entry.path.lastIndexOf('.') + 1).toUpperCase();
+  const format = extension === 'JPG' || extension === 'JFIF' ? 'JPEG' : extension === 'TIF' ? 'TIFF' : extension;
+  return `${format} 图像`;
+}
+
+/** Keep a readable identity, cover and verified facts in both inspector layouts. */
 function WorkspaceInspection({ current, entry, onClose, actions,
-  storageRoot, overview, pointerArea }: WorkspaceInspectionProps) {
+  storageRoot, overview, pointerArea, mobile = false }: WorkspaceInspectionProps) {
   const detailArea = useRef<HTMLDivElement>(null);
   const path = entry?.path ?? current;
   const directory = !entry || entry.type === 'directory';
   const modified = workspaceEntryModified(entry?.mtime_ns);
+  const cover = entry && entry.type !== 'symlink' && <div className="nfc-file-workspace-detail-cover">
+    <MediaThumbnail path={path} kind={directory ? 'directory' : 'file'} size="cover" />
+  </div>;
+  const image = mobile && entry?.type === 'file' && mediaThumbnailKind(path) === 'image';
   return <div ref={detailArea} className="nfc-file-workspace-detail">
     {onClose && <header className="nfc-file-workspace-inspector-bar">
       <span>{directory ? '目录详情' : '文件详情'}</span>
@@ -102,13 +118,12 @@ function WorkspaceInspection({ current, entry, onClose, actions,
       </button>
     </header>}
     <div key={path} className="nfc-file-workspace-detail-body">
-      {entry && entry.type !== 'symlink' && <div className="nfc-file-workspace-detail-cover">
-        <MediaThumbnail path={path} kind={directory ? 'directory' : 'file'} size="cover" />
-      </div>}
+      {!mobile && cover}
       <div className="nfc-file-workspace-detail-identity">
-        <span className="nfc-file-workspace-detail-icon"><ConsoleIcon name={directory ? 'folder' : 'file-text'} size={20} /></span>
-        <div><h2>{entry?.name ?? pathName(current)}</h2><span>{workspaceEntryTypes[entry?.type ?? 'directory']}</span></div>
+        <span className="nfc-file-workspace-detail-icon"><ConsoleIcon name={directory ? 'folder' : image ? 'image' : 'file-text'} size={20} /></span>
+        <div><h2>{entry?.name ?? pathName(current)}</h2><span>{inspectionType(entry, mobile)}</span></div>
       </div>
+      {mobile && cover}
       {storageRoot && <StoragePreview label={pathName(current)} pointerArea={pointerArea ?? detailArea} />}
       <dl>
         {overview && <>
@@ -125,6 +140,49 @@ function WorkspaceInspection({ current, entry, onClose, actions,
       </dl>
     </div>
     {actions && <footer className="nfc-file-workspace-detail-actions">{actions}</footer>}
+  </div>;
+}
+
+/** Render nearby entries behind the dimmer without moving or duplicating the interactive list. */
+function FileDetailBackdrop({ directory, entries, selection, workspace }: {
+  directory: string; entries: DirectoryItem[]; selection: DirectoryItem; workspace: RefObject<HTMLElement>;
+}) {
+  const [top, setTop] = useState(0);
+  useLayoutEffect(() => {
+    const pane = workspace.current?.closest('main');
+    if (!pane) return;
+    // Leave only the visible part of the real app header above the backdrop.
+    const measure = () => setTop(Math.max(0, pane.getBoundingClientRect().top));
+    measure();
+    window.addEventListener('resize', measure, { passive: true });
+    return () => window.removeEventListener('resize', measure);
+  }, [workspace]);
+
+  // WorkspaceEntries groups directories first, then keeps the supplied order.
+  const ordered = [...entries.filter(item => item.type === 'directory'), ...entries.filter(item => item.type !== 'directory')];
+  const index = ordered.indexOf(selection);
+  const first = Math.max(0, index - 2);
+  const folder = pathName(directory);
+  const ancestors = directory.split('/').filter(Boolean).slice(-4, -1).join(' / ');
+
+  return <div className="nfc-file-detail-backdrop" style={{ insetBlockStart: top }}>
+    <div className="nfc-file-detail-backdrop-content">
+      <strong>{folder}</strong>
+      <div className="nfc-file-detail-backdrop-list">
+        <div className="nfc-file-detail-backdrop-path">
+          <ConsoleIcon name="folder" size={14} />
+          {ancestors && <><span>{ancestors}</span><ConsoleIcon name="chevron-right" size={13} /></>}
+          <b>{folder}</b>
+        </div>
+        <ul>
+          {ordered.slice(first, first + 5).map(item => <li key={item.path} data-current={item === selection || undefined}>
+            <MediaThumbnail path={item.path} kind={item.type === 'directory' ? 'directory' : 'file'} />
+            <b>{item.name}</b>
+            <small>{item.size == null ? workspaceEntryTypes[item.type] : formatBytes(item.size)}</small>
+          </li>)}
+        </ul>
+      </div>
+    </div>
   </div>;
 }
 
@@ -448,14 +506,19 @@ export function FileWorkspace() {
       <ConsoleIcon name="layers" size={16} /> 预览整理
     </Link>
     {isDesktop && extraActions}
-  </> : selection && quickLookEntries.includes(selection) ? <ConsoleButton variant="primary" size="sm"
-    leadingIcon={<ConsoleIcon name="image" size={16} />} onClick={() => openQuickLook(selection)}>快速查看</ConsoleButton> : null;
+  </> : selection && (isMobile || quickLookEntries.includes(selection)) ? <>
+    {quickLookEntries.includes(selection) && <ConsoleButton variant="primary" size="sm"
+      leadingIcon={<ConsoleIcon name="image" size={16} />} onClick={() => openQuickLook(selection)}>快速查看</ConsoleButton>}
+    {isMobile && <ConsoleOverflowActions key={selection.path} label="更多">
+      {() => <CopyWorkspacePath path={selection.path} />}
+    </ConsoleOverflowActions>}
+  </> : null;
 
   const inspection = current && <WorkspaceInspection current={current} entry={selection}
     overview={canReadOverview && (isDesktop ? keepDesktopInspection : showInspectionSheet) ? directoryOverview.data?.overview : undefined}
     storageRoot={!selection && roots.includes(current)} actions={isDesktop ? inspectionActions : undefined}
     pointerArea={isDesktop ? workspaceArea : undefined}
-    onClose={isDesktop ? closeInspector : undefined} />;
+    onClose={isDesktop ? closeInspector : undefined} mobile={isMobile} />;
 
   const locationBar = <div className="nfc-file-workspace-location-bar">
     {isMobile && <ConsoleButton size="sm" variant="ghost" onClick={() => setLocationsOpen(true)}
@@ -601,7 +664,9 @@ export function FileWorkspace() {
       className="nfc-file-workspace-sheet">{locations}</ConsoleSheet>}
     {inspection && !isDesktop &&
       <ConsoleSheet open={showInspectionSheet} onClose={() => setInspectSheet(null)} title={directoryInspection ? '目录详情' : '文件详情'}
-        className="nfc-file-workspace-sheet" titleAside={extraActions}
+        className="nfc-file-workspace-sheet" titleAside={extraActions} mobileDetents
+        mobileBackdrop={isMobile && current && selection && !directoryInspection &&
+          <FileDetailBackdrop directory={current} entries={entries} selection={selection} workspace={workspaceArea} />}
         footer={inspectionActions && <div className="nfc-file-workspace-detail-actions">{inspectionActions}</div>}
         returnFocusFallback={() => selectedEntry.current ?? headingRef.current}>
         {inspection}

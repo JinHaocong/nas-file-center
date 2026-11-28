@@ -1085,7 +1085,104 @@
   .nfc-file-workspace-action,
   .nfc-file-workspace-detail .nfc-console-button { min-height: 44px; }
   .nfc-file-workspace-view button { min-width: 44px; }
-  .nfc-v2-sheet.nfc-overlay-drawer.nfc-file-workspace-sheet { height: auto; max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top) - 16px)); }
+  .nfc-v2-sheet.nfc-overlay-drawer.nfc-file-workspace-sheet:not([data-sheet-detent]) { height: auto; max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top) - 16px)); }
+  .nfc-file-workspace-sheet[data-sheet-detent] { --nfc-sheet-inset: 14px; }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-file-workspace-detail-body { gap: 12px; padding-block-start: 0; }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-file-workspace-detail-identity h2 { font-size: 15px; }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-file-workspace-detail-cover .nfc-media-thumbnail { aspect-ratio: 1.92; border-radius: 8px; }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-file-workspace-detail dl { gap: 7px; padding-block-start: 9px; }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-file-workspace-detail-fact dt { margin: 0; }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-file-workspace-detail-fact dd { text-align: end; font-weight: 700; }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-file-workspace-detail dl > :last-child:not(:first-child) {
+    padding-block-start: 9px;
+    border-block-start: 1px solid var(--studio-line);
+  }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-v2-code-path { inline-size: 100%; }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-path-reading-row {
+    display: flex;
+    align-items: center;
+    padding: 3px 6px;
+    border: 1px solid var(--studio-line);
+    border-radius: 7px;
+    background: var(--studio-soft);
+  }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-v2-code-path-value {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-v2-code-path-copy:not([data-copied], :hover, :focus-visible) {
+    border-color: transparent;
+    background: transparent;
+  }
+  .nfc-file-workspace-sheet[data-sheet-detent] .nfc-v2-sheet-footer > .nfc-file-workspace-detail-actions {
+    background: transparent;
+  }
+  .nfc-file-detail-backdrop {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    overflow: hidden;
+    background: inherit;
+  }
+  .nfc-file-detail-backdrop::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: inherit;
+  }
+  .nfc-file-detail-backdrop-content {
+    min-block-size: 100%;
+    padding: 14px 16px;
+    background: var(--studio-ground);
+    color: var(--studio-ink);
+  }
+  .nfc-file-detail-backdrop-content > strong {
+    display: block;
+    margin-block-end: 9px;
+    overflow: hidden;
+    font-size: 19px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nfc-file-detail-backdrop-list {
+    overflow: hidden;
+    border: 1px solid var(--studio-line);
+    border-radius: 9px;
+    background: var(--studio-paper);
+  }
+  .nfc-file-detail-backdrop-path, .nfc-file-detail-backdrop-list li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-inline-size: 0;
+    padding: 5px 8px;
+    border-block-end: 1px solid var(--studio-line);
+  }
+  .nfc-file-detail-backdrop-path {
+    min-block-size: 32px;
+    background: var(--studio-soft);
+    color: var(--studio-muted);
+    font-size: 10px;
+  }
+  .nfc-file-detail-backdrop-path > svg { flex: none; }
+  .nfc-file-detail-backdrop :is(.nfc-file-detail-backdrop-path > b, li > b) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nfc-file-detail-backdrop ul { margin: 0; padding: 0; list-style: none; }
+  .nfc-file-detail-backdrop-list li { min-block-size: 37px; font-size: 12px; }
+  .nfc-file-detail-backdrop-list li:last-child { border-block-end: 0; }
+  .nfc-file-detail-backdrop-list li[data-current] {
+    box-shadow: inset 2px 0 var(--nfc-tint);
+    background: var(--nfc-tint-soft);
+    color: var(--nfc-tint);
+  }
+  .nfc-file-detail-backdrop-list li > small { margin-inline-start: auto; color: var(--studio-muted); white-space: nowrap; }
+  .nfc-file-detail-backdrop-list .nfc-media-thumbnail { flex: none; inline-size: 28px; block-size: 24px; border-radius: 5px; }
   .nfc-organizer-workspace-filters button { min-height: 44px; }
   .nfc-v2-sheet.nfc-overlay-drawer.nfc-organizer-workspace-sheet { height: min(88dvh, calc(100dvh - env(safe-area-inset-top) - 16px)); }
 }

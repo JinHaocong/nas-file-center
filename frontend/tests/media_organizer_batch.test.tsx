@@ -364,10 +364,13 @@ test('a conflict compares the actual files and rechecks only its recorded unit i
   await act(async () => { row.props.onClick({ currentTarget: { focus() {} } }); await settle(); });
   await waitForRenderedText(view, '拟移动的文件');
   assert.ok(view.root.findAllByType('a').some(link => link.props.href?.includes(encodeURIComponent(blockedUnit.unit))));
+  assert.ok(view.root.findAllByType('button').some(button => button.props['aria-label'] === '放大对照 original.jpg'));
+  assert.ok(view.root.findAllByType('button').some(button => button.props['aria-label'] === '放大对照 001.jpg'));
   const recheck = view.root.findAllByType('button').find(node =>
     node.findAllByType('span').some(span => span.children.join('') === '复查这处'))!;
   await act(async () => { recheck.props.onClick(); await settle(); });
   await waitForRenderedText(view, '复查通过');
+  assert.equal(view.root.findAllByType('button').some(button => button.props['aria-label'] === '放大对照 original.jpg'), false);
   assert.equal(row.props['aria-expanded'], true);
   assert.deepEqual(writes, [{ url: `/api/media-organizer/batches/${batchId}/conflict/recheck`, body: JSON.stringify({ unit: blockedUnit.unit }) }]);
 });

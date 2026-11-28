@@ -1,4 +1,5 @@
 @import './console-v2-media-thumbnails.css';
+@import './console-v2-organizer-conflict-compare.css';
 
 /* Console v2 Batch — native Draft-only form, no direct filesystem execution. */
 .nfc-v2-batch {

@@ -367,7 +367,7 @@
   .nfc-workflow-run-receipt .nfc-v2-sheet-header { padding-block: 10px; }
 }
 @media (max-width: 767px) {
-  .nfc-v2-sheet.nfc-workflow-run-receipt { height: min(83dvh, var(--nfc-mobile-sheet-height)); }
+  .nfc-v2-sheet.nfc-workflow-run-receipt:not([data-sheet-detent]) { height: min(83dvh, var(--nfc-mobile-sheet-height)); }
   .nfc-workflow-run-receipt .nfc-v2-sheet-header { padding-block-start: 15px; padding-block-end: 9px; }
   .nfc-workflow-run-receipt .nfc-v2-sheet-body { padding-block-start: 13px; }
   .nfc-run-receipt-body { gap: 11px; }

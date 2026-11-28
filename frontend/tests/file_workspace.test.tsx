@@ -6,7 +6,9 @@ import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'rea
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
 import { filesystemApi } from '../src/api/filesystem';
+import { ConsoleSheet } from '../src/components/ui/ConsoleSheet';
 import { MediaThumbnail } from '../src/components/ui/MediaThumbnail';
+import { useMobileSheetDetents } from '../src/components/ui/useMobileSheetDetents';
 import { DashboardPage } from '../src/pages/Dashboard';
 import { WorkspaceEntries } from '../src/pages/Dashboard/WorkspaceEntries';
 
@@ -17,6 +19,87 @@ const album = root + '/照片 & 旅行 ';
 async function settle() {
   await new Promise(resolve => setTimeout(resolve, 15));
 }
+
+test('mobile file details opens a resizable sheet for the selected item', async t => {
+  const photo = { name: '海岸公路.jpg', path: root + '/海岸公路.jpg', type: 'file' as const };
+  t.mock.method(filesystemApi, 'listDirectory', async () => ({
+    path: root, items: [photo], page: 1, page_size: 50, total: 1, has_more: false, allowed_roots: [root],
+  }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 390 }) });
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    query.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  const address = '/dashboard?' + new URLSearchParams({ directory: root, selected: photo.path });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={[address]}>
+      <QueryClientProvider client={query}><DashboardPage /></QueryClientProvider>
+    </MemoryRouter>);
+    await settle();
+  });
+  await act(settle);
+  act(() => view.root.findByProps({ 'aria-label': '详情', type: 'button' }).props.onClick());
+  const sheet = view.root.findAllByType(ConsoleSheet).find(node => node.props.title === '文件详情');
+  assert.ok(sheet?.props.open, 'open the details for the current file');
+  assert.equal(sheet?.props.mobileDetents, true, 'file details enables the half- and full-height views');
+  assert.ok(sheet?.props.mobileBackdrop, 'a half-height inspector keeps the selected file visible in the workbench context');
+});
+
+test('mobile sheet follows its handle, snaps by drag direction, and reopens at half height', () => {
+  function Sheet({ open }: { open: boolean }) {
+    const { full, sheet, handle } = useMobileSheetDetents(open);
+    return <div ref={sheet}><button aria-expanded={full} {...handle}>调整抽屉高度</button></div>;
+  }
+  const style = new Map<string, string>();
+  const captured = new Set<number>();
+  let renderedHeight = 390;
+  const panel = {
+    style: { setProperty: (name: string, value: string) => style.set(name, value), removeProperty: (name: string) => style.delete(name) },
+    getBoundingClientRect: () => ({ height: renderedHeight }),
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  const pointer = (clientY: number) => ({
+    pointerId: 1, isPrimary: true, button: 0, clientY,
+    currentTarget: { setPointerCapture: (id: number) => captured.add(id) },
+  });
+  let view!: ReactTestRenderer;
+  act(() => { view = TestRenderer.create(<Sheet open />, { createNodeMock: () => panel }); });
+  const handle = () => view.root.findByType('button').props;
+  act(() => handle().onPointerDown(pointer(350)));
+  act(() => handle().onPointerMove(pointer(200)));
+  assert.equal(captured.has(1), true);
+  assert.equal(style.get('--nfc-sheet-drag-height'), '540px');
+  act(() => handle().onPointerUp(pointer(200)));
+  act(() => handle().onClick({ detail: 1 }));
+  assert.equal(handle()['aria-expanded'], true);
+  assert.equal(style.has('--nfc-sheet-drag-height'), false);
+
+  renderedHeight = 733;
+  act(() => handle().onPointerDown(pointer(18)));
+  act(() => handle().onPointerMove(pointer(167)));
+  act(() => handle().onPointerCancel(pointer(167)));
+  assert.equal(handle()['aria-expanded'], true);
+  assert.equal(style.has('--nfc-sheet-drag-height'), false);
+
+  act(() => handle().onPointerDown(pointer(18)));
+  act(() => handle().onPointerUp(pointer(167)));
+  act(() => handle().onClick({ detail: 1 }));
+  assert.equal(handle()['aria-expanded'], false);
+  act(() => handle().onClick({ detail: 0 }));
+  assert.equal(handle()['aria-expanded'], true);
+  act(() => view.update(<Sheet open={false} />));
+  assert.equal(handle()['aria-expanded'], true);
+  act(() => view.update(<Sheet open />));
+  assert.equal(handle()['aria-expanded'], false);
+  act(() => view.unmount());
+});
 
 test('keyboard browsing follows the rendered rows and only opens quick look for eligible files', () => {
   const folder = { path: album, name: '照片', type: 'directory' as const };
