@@ -30,7 +30,7 @@
   box-shadow: none;
   background: var(--v2-paper);
 }
-.nfc-v2-shell .nfc-console-filter {
+.nfc-v2-shell .nfc-console-filter, .nfc-task-toolbar-sheet .nfc-console-filter {
   display: grid;
   gap: 7px;
   min-width: min(180px, 100%);
@@ -38,9 +38,9 @@
   font-size: 12px;
   font-weight: 600;
 }
-.nfc-v2-shell .nfc-console-filter-label { color: var(--v2-muted); font-size: 11px; font-weight: 630; }
-.nfc-v2-shell .nfc-console-select-shell { position: relative; display: flex; align-items: center; min-width: 0; }
-.nfc-v2-shell .nfc-console-select {
+.nfc-v2-shell .nfc-console-filter-label, .nfc-task-toolbar-sheet .nfc-console-filter-label { color: var(--v2-muted); font-size: 11px; font-weight: 630; }
+.nfc-v2-shell .nfc-console-select-shell, .nfc-task-toolbar-sheet .nfc-console-select-shell { position: relative; display: flex; align-items: center; min-width: 0; }
+.nfc-v2-shell .nfc-console-select, .nfc-task-toolbar-sheet .nfc-console-select {
   appearance: none;
   display: block;
   width: 100%;
@@ -57,22 +57,23 @@
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(30,55,84,.03);
 }
-.nfc-v2-shell .nfc-console-select:hover { border-color: color-mix(in srgb, var(--v2-indigo) 36%, var(--v2-line)); }
+.nfc-v2-shell .nfc-console-select:hover, .nfc-task-toolbar-sheet .nfc-console-select:hover { border-color: color-mix(in srgb, var(--v2-indigo) 36%, var(--v2-line)); }
 /* Shared native filter select: opaque focus ring, unlike the former
  * 24%-opacity mix. This must remain legible in both Pure White themes. */
+.nfc-task-toolbar-sheet .nfc-console-select:focus-visible,
 .nfc-v2-shell .nfc-console-select:focus-visible {
   outline: 3px solid var(--v2-indigo);
   border-color: var(--v2-indigo);
   outline-offset: 2px;
   transition: none;
 }
-.nfc-v2-shell .nfc-console-select-chevron {
+.nfc-v2-shell .nfc-console-select-chevron, .nfc-task-toolbar-sheet .nfc-console-select-chevron {
   position: absolute;
   right: 12px;
   pointer-events: none;
   color: var(--v2-muted);
 }
-.nfc-v2-tasks-page .nfc-task-toolbar-filters .nfc-console-filter {
+:is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) .nfc-task-toolbar-filters .nfc-console-filter {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   min-width: 0;
@@ -171,9 +172,12 @@
   box-shadow: var(--nfc-shadow-overlay);
 }
 .nfc-v2-tasks-page .nfc-task-toolbar-popover[hidden] { display: none; }
-.nfc-v2-tasks-page :is(.nfc-task-toolbar-filters, .nfc-task-toolbar-actions) { display: grid; gap: 6px; }
-.nfc-v2-tasks-page .nfc-task-toolbar-actions { padding-block-start: 8px; border-block-start: 1px solid var(--studio-line); }
-.nfc-v2-tasks-page .nfc-task-toolbar-actions > .nfc-console-button { justify-content: flex-start; }
+:is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) :is(.nfc-task-toolbar-filters, .nfc-task-toolbar-actions) { display: grid; gap: 6px; }
+:is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) .nfc-task-toolbar-actions { padding-block-start: 8px; border-block-start: 1px solid var(--studio-line); }
+:is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) .nfc-task-toolbar-actions > .nfc-console-button { justify-content: flex-start; }
+.nfc-task-toolbar-sheet .nfc-task-toolbar-filters { margin-block-end: 12px; }
+.nfc-task-toolbar-sheet .nfc-task-toolbar-filters .nfc-console-filter { grid-template-columns: 52px minmax(0, 1fr); }
+.nfc-task-toolbar-sheet :is(.nfc-console-select, .nfc-task-toolbar-actions > .nfc-console-button) { min-height: 44px; }
 .nfc-v2-tasks-page .nfc-task-history-toolbar { border-block-end: 1px solid var(--v2-line); }
 .nfc-v2-tasks-page .nfc-task-history-summary {
   display: flex;
@@ -327,6 +331,9 @@
   background: var(--studio-paper) !important;
   overflow: visible;
 }
+.nfc-studio .nfc-v2-tasks-page .nfc-task-queue-panel:has(.nfc-task-toolbar-popover:not([hidden])) {
+  overflow: visible;
+}
 .nfc-studio .nfc-v2-tasks-page .nfc-task-history-toolbar {
   background: var(--studio-ground);
   border-start-start-radius: var(--nfc-panel-radius);
@@ -426,8 +433,8 @@
 }
 .nfc-v2-tasks-page :is(.nfc-task-list-row, .nfc-task-mobile-card) .nfc-v2-progress-success .nfc-v2-progress-track { display: none; }
 .nfc-v2-tasks-page .nfc-task-list-row .is-ledger-progress .nfc-task-progress-meta { order: -1; margin-block: 0 4px; }
-.nfc-v2-tasks-page .nfc-task-worker-details { color: var(--v2-muted); }
-.nfc-v2-tasks-page .nfc-task-worker-details > summary {
+:is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) .nfc-task-worker-details { color: var(--v2-muted); }
+:is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) .nfc-task-worker-details > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -437,8 +444,9 @@
   cursor: pointer;
   font-size: 12px;
 }
-.nfc-v2-tasks-page .nfc-task-worker-details > summary::-webkit-details-marker { display: none; }
-.nfc-v2-tasks-page .nfc-task-worker-details[open] > summary { margin-block-end: 8px; }
+:is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) .nfc-task-worker-details > summary::-webkit-details-marker { display: none; }
+:is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) .nfc-task-worker-details[open] > summary { margin-block-end: 8px; }
+.nfc-task-toolbar-sheet .nfc-task-worker-details > summary { min-height: 44px; }
 @media (max-width: 1023px) {
   .nfc-v2-tasks-page .nfc-v2-task-table th:nth-child(3) { width: 23%; }
   .nfc-v2-tasks-page .nfc-v2-task-table th.nfc-task-updated { width: 93px; }

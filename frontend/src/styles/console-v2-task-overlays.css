@@ -260,6 +260,7 @@
 .nfc-v2-confirm-overlay { z-index: 1300 !important; }
 .nfc-v2-confirm-dialog.nfc-v2-dialog[data-state='closed'],
 .nfc-v2-confirm-dialog.nfc-v2-dialog[data-state='open'] { z-index: 1301 !important; width: min(460px, calc(100vw - 24px)); }
+.nfc-v2-history-dialog.nfc-v2-dialog[data-state] { z-index: 1301; }
 :is(.nfc-v2-confirm-dialog, .nfc-v2-history-dialog).nfc-v2-dialog {
   border-radius: var(--nfc-overlay-radius);
 }

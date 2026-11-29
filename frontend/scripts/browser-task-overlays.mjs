@@ -331,8 +331,14 @@ try {
         // Keep the exact launcher so three safe dismissal paths restore keyboard focus.
         await page.getByRole('button', { name: '任务筛选与更多操作', exact: true }).click();
         const historyLauncher = page.getByRole('button', { name: '清理历史' });
+        await historyLauncher.waitFor();
         const historyOpener = await historyLauncher.elementHandle();
         assert.ok(historyOpener, 'Task History launcher must remain mounted');
+        // Test pointer hit placement, not just DOM visibility, since clipping can leave a visible locator.
+        await page.waitForFunction(button => {
+          const { left, right, top, bottom } = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+        }, historyOpener, { timeout: 3000 });
         await historyLauncher.click();
         const history = page.locator('.nfc-v2-history-dialog');
         await history.waitFor({ state: 'visible' });

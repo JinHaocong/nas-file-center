@@ -19,6 +19,7 @@ import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsolePagination } from '../../components/ui/ConsolePagination';
 import { ConsoleEmpty } from '../../components/ui/ConsoleEmpty';
 import { ConsoleSelect } from '../../components/ui/ConsoleSelect';
+import { ConsoleSheet } from '../../components/ui/ConsoleSheet';
 import { ConsoleIcon, type ConsoleIconName } from '../../components/ui/ConsoleIcon';
 
 import { tasksApi } from '../../api/tasks';
@@ -27,6 +28,7 @@ import { fileWorkspaceReturn } from '../../components/layout/navItems';
 import { getReportedTaskSpeed } from '../../components/tasks/task_utils';
 import { getTaskDeleteAvailability } from '../../components/tasks/task_cleanup';
 import { useTaskRowActions } from '../../components/tasks/useTaskRowActions';
+import { useResponsive } from '../../hooks/useResponsive';
 import { useTitle } from '../../hooks/useTitle';
 import { formatDateTime } from '../../utils/format';
 import { sqliteIdText } from '../../utils/sqliteId';
@@ -97,12 +99,13 @@ function taskQueueFocusTarget() {
 
 /** Keep filters and maintenance accessible without competing with refresh or task search. */
 function TaskToolbarMore({ children, filtered }: { children: React.ReactNode; filtered: boolean }) {
+  const { isMobile } = useResponsive();
   const [open, setOpen] = useState(false);
   const options = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   useEffect(() => {
-    if (!open) return;
+    if (!open || isMobile) return;
     const closeOutside = (event: Event) => {
       if (!(event.target instanceof Node) || options.current?.contains(event.target) ||
           document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
@@ -114,20 +117,27 @@ function TaskToolbarMore({ children, filtered }: { children: React.ReactNode; fi
       document.removeEventListener('pointerdown', closeOutside);
       document.removeEventListener('focusin', closeOutside);
     };
-  }, [open]);
+  }, [isMobile, open]);
 
   return <div ref={options} className="nfc-task-toolbar-more" onKeyDown={event => {
-    if (event.key !== 'Escape' || !open || !event.currentTarget.contains(event.target as Node)) return;
+    if (isMobile || event.key !== 'Escape' || !open || !event.currentTarget.contains(event.target as Node)) return;
     event.preventDefault();
     event.stopPropagation();
     setOpen(false);
     trigger.current?.focus({ preventScroll: true });
   }}>
     <ConsoleButton ref={trigger} size="sm" className="nfc-task-toolbar-trigger" data-filtered={filtered || undefined}
-      aria-label="任务筛选与更多操作" title="任务筛选与更多操作" aria-expanded={open} aria-controls={panelId}
-      leadingIcon={<ConsoleIcon name="ellipsis" size={17} />} onClick={() => setOpen(current => !current)} />
-    <div id={panelId} className="nfc-task-toolbar-popover" role="group" aria-label="任务筛选与更多操作"
-      hidden={!open}>{children}</div>
+      aria-label="任务筛选与更多操作" title="任务筛选与更多操作" aria-expanded={open}
+      aria-haspopup={isMobile ? 'dialog' : undefined} aria-controls={isMobile ? undefined : panelId}
+      leadingIcon={<ConsoleIcon name="ellipsis" size={17} />} onClick={() => {
+        if (isMobile) trigger.current?.focus({ preventScroll: true });
+        setOpen(current => !current);
+      }} />
+    {isMobile ? <ConsoleSheet open={open} onClose={() => setOpen(false)} title="任务筛选与更多操作"
+      className="nfc-task-toolbar-sheet" mobileDetents returnFocusFallback={() => trigger.current}>
+      {children}
+    </ConsoleSheet> : <div id={panelId} className="nfc-task-toolbar-popover" role="group" aria-label="任务筛选与更多操作"
+      hidden={!open}>{children}</div>}
   </div>;
 }
 

@@ -18,6 +18,7 @@ describe('Pure White Stage 5E-AA Task History controlled dialog focus return', (
       'returnFocusTarget.current = active',
       '<Dialog.Root open={open}',
       'onClick={handleOpen}',
+      'event?.currentTarget.focus({ preventScroll: true });',
     ]) assert.ok(modal.includes(token), token);
     assert.ok(modal.indexOf('returnFocusTarget.current = active') < modal.indexOf('cancelButton.current.focus('));
     assert.doesNotMatch(modal, /<Dialog\.Trigger/);
@@ -30,7 +31,7 @@ describe('Pure White Stage 5E-AA Task History controlled dialog focus return', (
       'returnFocusTarget.current = null;',
       "if (target?.isConnected && !target.matches(':disabled')) {",
       'event.preventDefault();',
-      'target.focus();',
+      'target.focus({ preventScroll: true });',
       'if (submitting.current || cleanupMutation.isPending) return;',
       'if (submitting.current || cleanupMutation.isPending || selectedStatuses.length === 0) return;',
       'await cleanupMutation.mutateAsync(selected);',
@@ -40,7 +41,7 @@ describe('Pure White Stage 5E-AA Task History controlled dialog focus return', (
       'cleanupMutation.isPending || submitting.current) event.preventDefault()',
       'NAS 媒体文件、Audit 审计记录和活动任务会保留',
     ]) assert.ok(modal.includes(token), token);
-    assert.ok(modal.indexOf('target.focus();') >
+    assert.ok(modal.indexOf('target.focus({ preventScroll: true });') >
       modal.indexOf("if (target?.isConnected && !target.matches(':disabled')) {"));
     assert.doesNotMatch(modal, /<Dialog\.Trigger/);
   });

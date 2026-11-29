@@ -41,7 +41,8 @@ export function OrganizerReportInventory() {
 
   return (
     <>
-      <ConsoleButton leadingIcon={<ConsoleIcon name="hard-drive" size={16} />} onClick={() => {
+      <ConsoleButton leadingIcon={<ConsoleIcon name="hard-drive" size={16} />} onClick={event => {
+        event?.currentTarget.focus({ preventScroll: true });
         setPage(1);
         setOpen(true);
       }}>整理报告盘点</ConsoleButton>

@@ -30,8 +30,9 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
   const queryClient = useQueryClient();
   const toast = useConsoleToast();
 
-  const handleOpen = () => {
+  const handleOpen = (event?: React.MouseEvent<HTMLButtonElement>) => {
     if (submitting.current) return;
+    event?.currentTarget.focus({ preventScroll: true });
     setSelectedStatuses(['completed', 'failed', 'cancelled']);
     setOpen(true);
   };
@@ -93,7 +94,7 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
         if (!cleanupMutation.isPending && !submitting.current) setOpen(next);
       }}>
         <Dialog.Portal>
-          <Dialog.Overlay className="nfc-v2-dialog-overlay" />
+          <Dialog.Overlay className="nfc-v2-dialog-overlay nfc-v2-confirm-overlay" />
           <Dialog.Content
             className="nfc-v2-dialog nfc-v2-history-dialog nfc-overlay-modal nfc-history-cleanup-modal nfc-task-history-cleanup-modal nfc-maintenance-dialog"
             aria-busy={cleanupMutation.isPending || undefined}
@@ -113,7 +114,7 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
               // Only restore a still-connected, enabled target; otherwise keep Radix fallback.
               if (target?.isConnected && !target.matches(':disabled')) {
                 event.preventDefault();
-                target.focus();
+                target.focus({ preventScroll: true });
               }
             }}
             onEscapeKeyDown={event => { if (cleanupMutation.isPending || submitting.current) event.preventDefault(); }}
