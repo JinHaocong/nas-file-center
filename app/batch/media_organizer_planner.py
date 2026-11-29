@@ -15,6 +15,9 @@ from unicodedata import normalize
 
 from app.batch.file_rename import _open_directory_nofollow
 from app.batch.media_organizer_archive import is_repeated_archive, is_structural_media_wrapper, preview_repeated_archive
+from app.batch.media_organizer_empty_buckets import (
+    CLEANUP_EMPTY_MEDIA_BUCKET, generated_bucket_kind, snapshot_empty_bucket,
+)
 from app.batch.media_organizer_recycle import omitted_from_organizer, organizer_omissions
 from app.batch.media_package_naming import MEDIA_BUCKET_PATTERN, numbered_name
 from app.batch.media_package_organizer import (
@@ -2309,7 +2312,7 @@ def preview_organizing_unit(
     local_media_kinds: tuple[str, ...] | None = None, whole_author: bool | None = None,
     local_scope: str | None = None,
     check_cancelled: Callable[[], None] | None = None, video_bucket_limit: int = MAX_VIDEOS_PER_GROUP,
-    expected_device: int | None = None,
+    expected_device: int | None = None, include_empty_buckets: bool = False,
 ) -> dict:
     """Plan an organizing unit. Only an unspecified whole-author scope is inferred."""
     unit = _checked_scope(unit, allowed_roots, quarantine_root, expected_device)
@@ -2438,6 +2441,27 @@ def preview_organizing_unit(
     if occupied_groups:
         return {**_blocked(unit, mode, "A target media bucket contains a non-input directory"), **scope}
     cleanup = origin_dirs - final_dirs - occupied_ancestors if plan["status"] == "ready" else set()
+    empty_buckets = {}
+    if include_empty_buckets and (plan["status"] in {"ready", "already_organized"} or plan.get("reason") == "empty"):
+        device = os.lstat(unit).st_dev
+        candidates = directories | {
+            unit / name for name, info in _entries(unit, device) if stat.S_ISDIR(info.st_mode)
+        }
+        cleanup_protected = protected if mode == "semantic" else _resolved_protected_roots(quarantine_root)
+        # Other in an accessory-only tree belongs to the recycle path, which
+        # requires this batch's receipts before removing the bucket.
+        has_media = bool(plan["totals"]["P"] or plan["totals"]["V"])
+        for path in sorted(candidates - {unit} - origin_dirs):
+            kind = generated_bucket_kind(path)
+            if (kind is None or (local_media_kinds and kind not in local_media_kinds)
+                    or (kind == "Other" and not has_media)
+                    or _protected(path, cleanup_protected) or final_dirs.intersection((path, *path.parents))):
+                continue
+            if check_cancelled is not None:
+                check_cancelled()
+            identity = snapshot_empty_bucket(path, device)
+            if identity is not None:
+                empty_buckets[str(path)] = identity
     if retained_count:
         plan["totals"]["Other"] += retained_count
         plan["total_files"] += retained_count
@@ -2452,6 +2476,16 @@ def preview_organizing_unit(
            if mode == "luolcy" and whole_author else {}),
         "total_bytes": retained_bytes + sum(row["bytes"] for row in items),
         "wrapper_cleanup": sorted((str(path) for path in cleanup), key=lambda path: (-len(Path(path).parts), path)),
+        **({"_empty_buckets": empty_buckets} if empty_buckets else {}),
+    }
+
+
+def _empty_bucket_cleanup_row(bucket: Path, mode: str, identity: list[int], *, after: str | None = None) -> dict:
+    return {
+        **_blocked(bucket, mode, "清理已空的旧分类桶"),
+        "status": "ready", "operation": CLEANUP_EMPTY_MEDIA_BUCKET, "conflicts": [],
+        "wrapper_cleanup": [str(bucket)], "_empty_bucket_identity": identity,
+        **({"_empty_bucket_after": after} if after is not None else {}),
     }
 
 
@@ -2637,10 +2671,25 @@ def iter_organizing_previews(
                 path, mode=mode, allowed_roots=allowed_roots,
                 quarantine_root=quarantine_root, media_package_root=package_root,
                 max_rows=max_rows, include_mapping=include_mapping, check_cancelled=check_cancelled,
-                whole_author=whole_author, local_scope=local_scope,
+                whole_author=whole_author, local_scope=local_scope, include_empty_buckets=True,
             )
         except (OSError, ValueError) as exc:
             return _blocked(path, mode, str(exc))
+
+    def with_empty_bucket_cleanup(row: dict, claimed: set[Path] | None = None) -> Iterator[dict]:
+        candidates = row.pop("_empty_buckets", {})
+        yield row
+        unit = Path(row["unit"])
+        if (candidates and row["organizer_mode"] == "semantic" and unit.parent.is_relative_to(selection)
+                and (is_repeated_archive(unit) or (
+                    row["status"] == "already_organized" and is_structural_media_wrapper(unit)))):
+            # The archive preview still owns its current children at their original names.
+            return
+        for bucket, identity in candidates.items():
+            if claimed is not None:
+                claimed.add(Path(bucket))
+            yield _empty_bucket_cleanup_row(Path(bucket), row["organizer_mode"], identity,
+                                            after=row["unit"] if row["status"] == "ready" else None)
 
     if package_root is None or not selection.is_relative_to(package_root):
         inventory = _PreviewDirectoryInventory()
@@ -2654,14 +2703,16 @@ def iter_organizing_previews(
                 _preview_inventory.reset(token)
             if row is None:
                 break
-            yield row
+            yield from with_empty_bucket_cleanup(row)
         del inventory
     if package_root is not None and (
         selection.is_relative_to(package_root) or package_root.is_relative_to(selection)
     ):
         package_selection = selection if selection.is_relative_to(package_root) else package_root
         merged_children: set[Path] = set()
+        held_authors: set[Path] = set()
         try:
+            device = os.lstat(package_selection).st_dev
             for entry in iter_media_package_discovery(
                 package_selection, media_package_root=package_root,
                 allowed_roots=allowed_roots, quarantine_root=quarantine_root,
@@ -2678,15 +2729,18 @@ def iter_organizing_previews(
                         continue
                     if entry.author_rebuild_candidate:
                         row = preview(unit, "luolcy", True)
-                        if row["status"] != "skipped":
+                        if row["status"] != "skipped" or row.get("_empty_buckets"):
+                            if row["status"] == "blocked":
+                                held_authors.add(unit)
                             if (row["status"] in {"ready", "already_organized"}
                                     or row.get("operation") == LIFT_LUOLCY_BUCKETS):
                                 # A blocked lift still owns its input buckets. Do not independently renumber them.
                                 merged_children.update(Path(path) for path in row["_luolcy_merged_children"])
-                            yield row
+                            yield from with_empty_bucket_cleanup(row, merged_children)
                             continue
                     if not entry.loose_files:
                         continue
+                    held_authors.add(unit)
                     counts = Counter(row["kind"] for row in entry.loose_files)
                     yield {
                         **_blocked(unit, "luolcy", "作者层散件待确认归属"),
@@ -2700,6 +2754,14 @@ def iter_organizing_previews(
                         "_author_identity": entry.author_identity,
                     }
                 else:
-                    yield preview(unit, "luolcy")
+                    if (unit != package_selection and unit.parent not in held_authors
+                            and generated_bucket_kind(unit) in {"P", "V"}):
+                        # An author with only sized buckets can be discovered as
+                        # separate child packages without an author-level row.
+                        identity = snapshot_empty_bucket(unit, device)
+                        if identity is not None:
+                            yield _empty_bucket_cleanup_row(unit, "luolcy", identity)
+                            continue
+                    yield from with_empty_bucket_cleanup(preview(unit, "luolcy"), merged_children)
         except (OSError, ValueError) as exc:
             yield _blocked(package_selection, "luolcy", str(exc))

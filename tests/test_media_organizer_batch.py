@@ -158,6 +158,148 @@ def test_old_video_bucket_is_split_at_its_owning_root(tmp_path, scope):
     assert fresh["summary"]["ready_count"] == fresh["summary"]["blocked_count"] == 0
 
 
+@pytest.mark.parametrize("mode", ["semantic", "luolcy", "luolcy_author"])
+def test_second_organize_cleans_a_bucket_that_was_empty_before_preview(tmp_path, mode):
+    client, settings, luolcy = _fixture(tmp_path)
+    root = settings.data_mount / "Else" if mode == "semantic" else luolcy
+    author = root / "2609/260918/作者"
+    work = author if mode == "luolcy_author" else author / "NO.001"
+    work.mkdir(parents=True)
+    (work / "photo.jpg").write_bytes(b"jpeg")
+    (work / "clip.mp4").write_bytes(b"clip")
+
+    first = _batch(client, _preview(client, settings, work))
+    assert _run_next(settings, first)
+    (work / "V [1 4B]/001.mp4").unlink()
+    old_bucket = work / "V [1 4B]"
+    ordinary_empty = work / "V"
+    ordinary_empty.mkdir()
+
+    assert _preview(client, settings, old_bucket)["summary"]["ready_count"] == 0
+    preview = _preview(client, settings, work)
+    cleanup, = [row for row in preview["units"] if row["unit"] == str(old_bucket)]
+    assert cleanup["status"] == "ready" and cleanup["operation"] == "cleanup_empty_media_bucket"
+    assert cleanup["wrapper_cleanup_paths"] == [str(old_bucket)]
+    assert cleanup["needed_moves"] == 0 and "_empty_bucket_identity" not in cleanup
+    assert old_bucket.is_dir() and list(old_bucket.iterdir()) == [], "preview is read-only"
+
+    second = _batch(client, preview)
+    assert _run_next(settings, second)
+    report = client.get(f"/api/media-organizer/batches/{second}").json()
+    assert report["summary"]["success_count"] == 2
+    assert (work / "001.jpg").read_bytes() == b"jpeg"
+    assert not old_bucket.exists() and not (work / "P [1 4B]").exists()
+    assert ordinary_empty.is_dir()
+    assert _preview(client, settings, work)["summary"]["ready_count"] == 0
+
+
+@pytest.mark.parametrize("change", ["unchanged", "hidden_file", "replacement", "symlink"])
+def test_empty_bucket_cleanup_only_rechecks_contents_and_identity(tmp_path, change):
+    client, settings, _ = _fixture(tmp_path)
+    work = settings.data_mount / "Else/2609/260918/作者/NO.002"
+    bucket = work / ("Other [1 8B]" if change == "unchanged" else "V_1 [5 7.2MiB]")
+    bucket.mkdir(parents=True)
+    (work / "001.jpg").write_bytes(b"jpeg")
+    backup = work / "P [2 备份]"
+    backup.mkdir()
+    preview = _preview(client, settings, work)
+    assert preview["summary"]["ready_count"] == 1
+    assert preview["summary"]["needed_moves"] == 0
+    batch = _batch(client, preview)
+    original = tmp_path / "原空桶"
+    if change == "hidden_file":
+        (bucket / ".DS_Store").write_bytes(b"metadata")
+    elif change in ("replacement", "symlink"):
+        bucket.rename(original)
+        if change == "replacement":
+            bucket.mkdir()
+        else:
+            bucket.symlink_to(original, target_is_directory=True)
+    assert _run_next(settings, batch)
+    result = client.get(f"/api/media-organizer/batches/{batch}").json()
+    assert result["summary"]["success_count"] == int(change == "unchanged")
+    assert bucket.exists() is (change != "unchanged")
+    assert backup.is_dir()
+    assert (work / "001.jpg").read_bytes() == b"jpeg"
+    if change == "hidden_file":
+        assert (bucket / ".DS_Store").read_bytes() == b"metadata"
+    if change == "symlink":
+        assert bucket.is_symlink() and original.is_dir()
+
+
+def test_empty_bucket_remains_when_its_owning_move_fails_preflight(tmp_path):
+    client, settings, _ = _fixture(tmp_path)
+    work = settings.data_mount / "Else/2609/260918/作者/NO.003"
+    picture = work / "P [1 4B]"
+    picture.mkdir(parents=True)
+    (picture / "001.jpg").write_bytes(b"jpeg")
+    bucket = work / "V [1 4B]"
+    bucket.mkdir()
+    preview = _preview(client, settings, work)
+    assert preview["summary"]["ready_count"] == 2
+    (picture / "002.jpg").write_bytes(b"new")
+    batch = _batch(client, preview)
+
+    assert _run_next(settings, batch)
+    report = client.get(f"/api/media-organizer/batches/{batch}").json()
+    assert [(item["unit"], item["status"]) for item in report["items"]] == [
+        (str(work), "conflict"), (str(bucket), "skipped"),
+    ]
+    assert bucket.is_dir() and (picture / "002.jpg").read_bytes() == b"new"
+
+
+def test_resume_after_removing_a_luolcy_author_empty_bucket(tmp_path, monkeypatch):
+    from app.batch import media_organizer_jobs as jobs
+
+    client, settings, luolcy = _fixture(tmp_path)
+    author = luolcy / "2609/260918/作者"
+    author.mkdir(parents=True)
+    (author / "photo.jpg").write_bytes(b"jpeg")
+    (author / "clip.mp4").write_bytes(b"clip")
+    assert _run_next(settings, _batch(client, _preview(client, settings, author)))
+    bucket = author / "V [1 4B]"
+    (bucket / "001.mp4").unlink()
+    (author / "V").mkdir()
+    preview = _preview(client, settings, author)
+    assert preview["summary"]["ready_count"] == 2
+    batch = _batch(client, preview)
+    remove = jobs.remove_reviewed_empty_bucket
+
+    def remove_then_interrupt(path, *args):
+        assert path == bucket and remove(path, *args).state == "completed"
+        raise SystemExit("worker stopped after rmdir")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs, "remove_reviewed_empty_bucket", remove_then_interrupt)
+        with pytest.raises(SystemExit):
+            _run_next(settings, batch)
+    db, sessions = create_engine_and_session(settings.database_path)
+    try:
+        assert recover_interrupted_jobs(db, sessions, worker_id="organizer-test-worker")["recovered_requeued"] == 1
+    finally:
+        db.dispose()
+
+    assert _run_next(settings, batch)
+    report = client.get(f"/api/media-organizer/batches/{batch}").json()
+    assert report["summary"]["success_count"] == 2
+    assert (author / "001.jpg").read_bytes() == b"jpeg" and not bucket.exists()
+
+
+def test_luolcy_already_organized_author_can_clean_an_empty_bucket_only(tmp_path):
+    client, settings, luolcy = _fixture(tmp_path)
+    author = luolcy / "2609/260918/作者"
+    picture = author / "P [1 4B]"
+    picture.mkdir(parents=True)
+    (picture / "001.jpg").write_bytes(b"jpeg")
+    bucket = author / "V [1 4B]"
+    bucket.mkdir()
+    preview = _preview(client, settings, author)
+    assert preview["summary"]["ready_count"] == 1 and preview["summary"]["needed_moves"] == 0
+    batch = _batch(client, preview)
+    assert _run_next(settings, batch)
+    assert (picture / "001.jpg").read_bytes() == b"jpeg" and not bucket.exists()
+
+
 @pytest.mark.parametrize(("count", "old_groups"), [(51, []), (201, [200, 1])])
 def test_frozen_preupgrade_batch_keeps_its_approved_video_layout(tmp_path, monkeypatch, count, old_groups):
     from app.batch import media_organizer_planner as planner

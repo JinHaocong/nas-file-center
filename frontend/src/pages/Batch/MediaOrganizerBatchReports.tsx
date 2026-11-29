@@ -104,6 +104,7 @@ function OrganizerDestinations({ groups }: { groups: MediaBatchPreviewUnit['grou
 /** Name the actual media present without synthesizing a filename or destination. */
 function unitMediaLabel(row: MediaBatchPreviewUnit) {
   if (row.recycle_reason) return recycleLabels[row.recycle_reason];
+  if (row.operation === 'cleanup_empty_media_bucket') return '清理旧空桶';
   if (row.operation === 'promote_repeated_archive_children') {
     if (row.sample_moves?.some(move => move.kind !== 'Directory')) {
       return `整体上提 ${row.needed_moves.toLocaleString()} 项内容`;

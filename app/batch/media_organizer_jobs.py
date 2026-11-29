@@ -17,6 +17,9 @@ from sqlalchemy import func, select, text
 
 from app.batch.file_rename import _DIRECTORY_FLAGS, _open_directory_nofollow
 from app.batch.media_organizer_archive import PROMOTE_ARCHIVE_CHILDREN
+from app.batch.media_organizer_empty_buckets import (
+    CLEANUP_EMPTY_MEDIA_BUCKET, generated_bucket_kind, remove_reviewed_empty_bucket,
+)
 from app.batch.media_organizer_link_intent import LinkIntent
 from app.batch.media_organizer_planner import is_reserved_workspace
 from app.batch.media_organizer_recycle import (
@@ -204,6 +207,8 @@ def get_preview(session_factory, settings: Settings, job_id: int, *,
             if offset <= result["filtered_total"] < offset + page_size:
                 unit.pop("recycle_identity", None)
                 unit.pop("_recycle_bucket_identity", None)
+                unit.pop("_empty_bucket_identity", None)
+                unit.pop("_empty_bucket_after", None)
                 if unit["status"] == "already_organized":
                     unit["contents_cursor"] = str(cursor)
                 result["units"].append(unit)
@@ -554,6 +559,7 @@ def _preview_row(record: dict, report: Path) -> dict:
            if recycling else {}),
         **({"_recycle_bucket_identity": record["_recycle_bucket_identity"]}
            if recycling and "_recycle_bucket_identity" in record else {}),
+        **({key: record[key] for key in ("_empty_bucket_identity", "_empty_bucket_after") if key in record}),
         "total_bytes": record.get("total_bytes", 0), "groups": record.get("groups", []),
         "needed_moves": record.get("actual_moves", 0),
         "renamed_count": record.get("renamed_count", 0),
@@ -773,6 +779,45 @@ def _finish_recycle(unit: dict, settings: Settings, client, fence, remember) -> 
         return "failed", str(exc)
 
 
+def _finish_empty_bucket(unit: dict, settings: Settings, selection: Path, context: JobContext,
+                         fence) -> tuple[str, str]:
+    """Apply the approved empty-bucket entry after its owning move has committed."""
+    if unit["status"] != "ready":
+        return "failed", "空桶清理预览不完整"
+    try:
+        path = _selection(unit["unit"], settings)
+        identity = unit.get("_empty_bucket_identity")
+        if (path == selection or not path.is_relative_to(selection) or path in settings.allowed_roots
+                or path.is_relative_to(settings.config_dir.resolve()) or generated_bucket_kind(path) is None
+                or not isinstance(identity, list) or len(identity) != 3
+                or any(type(value) is not int or value <= 0 for value in identity)):
+            return "failed", "空桶清理范围或身份无效"
+        owner = unit.get("_empty_bucket_after")
+        if owner is not None:
+            bound_owner = _selection(owner, settings)
+            if (bound_owner == path or not path.is_relative_to(bound_owner)
+                    or not bound_owner.is_relative_to(selection) or sanitize_text(owner) != owner):
+                return "failed", "空桶所属整理单元无效"
+            with context.SessionLocal() as session:
+                prior = session.scalar(select(func.json_extract(TaskEvent.context_json, "$.status")).where(
+                    TaskEvent.job_id == context.job_id,
+                    TaskEvent.event_type == RESULT_EVENT,
+                    func.json_extract(TaskEvent.context_json, "$.unit") == owner,
+                ).order_by(TaskEvent.id.desc()).limit(1))
+            if prior != "success":
+                return "skipped", "所属目录整理未成功，已保留旧桶"
+        result = remove_reviewed_empty_bucket(path, selection, identity, fence)
+        if result.state == "completed":
+            return "success", "已清理旧空桶"
+        if result.state == "skipped":
+            if result.reason == "source does not exist":
+                return "success", "旧空桶已不存在"
+            return "skipped", "旧桶内容、身份或挂载边界已变化，已保留"
+        return "failed", result.reason
+    except (OSError, ValueError) as exc:
+        return "failed", str(exc)
+
+
 def _recycled_buckets_for_cleanup(context: JobContext, report: Path, recycle_count: int) -> dict[Path, list[int]]:
     """Match frozen buckets to durable, confirmed recycle receipts, including on resume."""
     buckets: dict[Path, list[int] | None] = {}
@@ -901,7 +946,9 @@ class MediaOrganizerBatchHandler(TaskHandler):
                 if ready:
                     # Checkpoint the prefix before starting a frozen filesystem operation.
                     commit_pending()
-                recycling = unit.get("operation") == RECYCLE_DOWNLOAD_EXTRAS
+                operation = unit.get("operation")
+                recycling = operation == RECYCLE_DOWNLOAD_EXTRAS
+                cleaning_bucket = operation == CLEANUP_EMPTY_MEDIA_BUCKET
                 conflict_paths = {}
                 if recycling and not ready:
                     raise ValueError("回收记录不完整")
@@ -911,7 +958,9 @@ class MediaOrganizerBatchHandler(TaskHandler):
                     status, reason = _finish_recycle(
                         unit, settings, client, fence, lambda: remember_recycle(ordinal),
                     )
-                elif (ready and unit.get("operation") == PROMOTE_ARCHIVE_CHILDREN
+                elif cleaning_bucket:
+                    status, reason = _finish_empty_bucket(unit, settings, selection, context, fence)
+                elif (ready and operation == PROMOTE_ARCHIVE_CHILDREN
                         and _archive_children_need_attention(context, unit["unit"])):
                     status, reason = "skipped", "归档内有未整理完成的子目录，已保留原位置"
                 else:
@@ -920,8 +969,8 @@ class MediaOrganizerBatchHandler(TaskHandler):
                             unit, settings, folder / f"{ordinal}.json", job.id, fence, selection=selection,
                         )
                 result = {"unit": unit["unit"], "status": status, "reason": reason}
-                if recycling:
-                    result["operation"] = RECYCLE_DOWNLOAD_EXTRAS
+                if recycling or cleaning_bucket:
+                    result["operation"] = operation
                 if status == "conflict":
                     result.update(conflict_paths or _result_conflict_paths(unit))
                 pending.append(result)

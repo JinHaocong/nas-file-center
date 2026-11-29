@@ -68,7 +68,9 @@ function changeFacts(unit: MediaBatchPreviewUnit): ChangeFact[] {
   const liftedWrapper = cleanupCount === 1 && cleanup && cleanup !== unit.unit && unit.sample_moves?.some(move =>
     move.source.startsWith(cleanup + '/') && move.target.startsWith(unit.unit + '/') &&
     !move.target.startsWith(cleanup + '/'));
-  if (cleanupCount > 0) {
+  if (unit.operation === 'cleanup_empty_media_bucket') {
+    facts.push({ icon: 'folder', title: '清理旧空桶', note: '执行前再次确认目录为空' });
+  } else if (cleanupCount > 0) {
     const title = liftedWrapper ? `${pathName(cleanup)}上提` : `预计清理 ${cleanupCount.toLocaleString()} 个目录`;
     facts.push({ icon: 'arrow-up', title, note: liftedWrapper && photoBuckets
       ? '并入作品根的图片桶' : liftedWrapper ? '并入作品根的目标位置' : '整理后清理已清空的来源目录' });
@@ -140,6 +142,8 @@ export function OrganizerStructure({ unit }: { unit: MediaBatchPreviewUnit }) {
   }
   if (!before.size && !after.size) return null;
   const facts = changeFacts(unit);
+  const unitRoot = unit.operation === 'cleanup_empty_media_bucket'
+    ? representedDirectory(unit.unit, 'file') : unit.unit;
 
   return <section className="nfc-organizer-structure" aria-label="目录结构变化">
     {facts.length > 0 && <ul className="nfc-organizer-structure-facts" aria-label="整理变更摘要">
@@ -150,8 +154,8 @@ export function OrganizerStructure({ unit }: { unit: MediaBatchPreviewUnit }) {
     </ul>}
     <h4>目录结构</h4>
     <div className="nfc-organizer-structure-pair">
-      <DirectoryTree root={treeRoot(unit.unit, [...before.keys()])} entries={[...before.values()]} />
-      <DirectoryTree root={treeRoot(unit.unit, [...after.keys()])} entries={[...after.values()]} target />
+      <DirectoryTree root={treeRoot(unitRoot, [...before.keys()])} entries={[...before.values()]} />
+      <DirectoryTree root={treeRoot(unitRoot, [...after.keys()])} entries={[...after.values()]} target />
     </div>
   </section>;
 }
