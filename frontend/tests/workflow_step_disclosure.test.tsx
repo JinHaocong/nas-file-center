@@ -1,19 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
 import { authApi } from '../src/api/auth';
 import { indexesApi } from '../src/api/domain';
+import { tasksApi } from '../src/api/tasks';
 import { workflowApi } from '../src/api/workflows';
 import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
 import { StepList } from '../src/components/workflows/StepList';
+import { useWorkflowRunActivity, WorkflowRunActivityProvider } from '../src/components/workflows/WorkflowRunActivity';
+import { WorkflowRunReceiptBody } from '../src/components/workflows/WorkflowRunReceipt';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { WorkflowBuilderPage } from '../src/pages/Workflows/WorkflowBuilder';
 
-import type { WorkflowRevisionResponse, WorkflowStep } from '../src/types/workflow';
+import type { TaskDetail } from '../src/types/task';
+import type { WorkflowQuickRunResult, WorkflowRevisionResponse, WorkflowStep } from '../src/types/workflow';
 
 test('workflow steps open individually and follow a step through reordering', t => {
   const scan: WorkflowStep = { id: 'scan', type: 'scan', root_ids: [1] };
@@ -53,6 +57,64 @@ test('workflow steps open individually and follow a step through reordering', t 
   act(() => action('删除步骤')!.props.onClick());
   assert.deepEqual(open(), [false, false]);
   assert.equal(focused.at(-1), 'first');
+});
+
+test('a partial execution keeps its final step distinct and opens its one failed file below the step track', async t => {
+  const receipt = { jobId: '9007199254740993', directory: '/data/照片/待归档',
+    workflowName: '媒体归档', revision: 4, preview: null };
+  const executionId = '9007199254740994';
+  const baseTask: TaskDetail = {
+    id: receipt.jobId, job_type: 'workflow-quick-run', status: 'completed',
+    progress: { current: 4, total: 4, message: null, percent: 100 },
+    capabilities: { supports_pause: false, supports_resume: false, supports_cancel: false, supports_retry: false },
+    created_at: null, started_at: null, finished_at: null, heartbeat_at: null, error: null, error_code: null, retry_of: null,
+    checkpoint: { execution_job_id: executionId, phase: 'queued' }, payload: {},
+  };
+  const result: WorkflowQuickRunResult = {
+    plan_id: '9007199254740995', execution_job_id: executionId, outcome: 'partial',
+    moved_count: 18, renamed_count: 0, other_completed_count: 0, skipped_count: 2, failed_count: 1,
+    unprocessed_count: 0, failure_reason: 'target already exists', result_directory: '/data/照片/已归档',
+    failed_items: [{ id: '9007199254740996', sequence: 21, operation: 'move', source: '/data/照片/待归档/DSC_0434.jpg',
+      target: '/data/照片/已归档/DSC_0434.jpg', reason: 'target already exists' }], page: 1, page_size: 25,
+  };
+  t.mock.method(tasksApi, 'getTaskDetail', async (id: string) => id === executionId
+    ? { ...baseTask, id: executionId, job_type: 'batch-plan-execute', checkpoint: {} } : baseTask);
+  t.mock.method(workflowApi, 'getQuickRunResult', async () => result);
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: new EventTarget() });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+
+  function SubmittedReceipt() {
+    const remember = useWorkflowRunActivity()!.remember;
+    useEffect(() => remember(receipt), [remember]);
+    return <WorkflowRunReceiptBody receipt={receipt} />;
+  }
+
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    if (view) act(() => view.unmount());
+    client.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<QueryClientProvider client={client}>
+      <WorkflowRunActivityProvider account="19"><SubmittedReceipt /></WorkflowRunActivityProvider>
+    </QueryClientProvider>);
+  });
+  for (let retry = 0; retry < 50 && !view.root.findAllByProps({ 'aria-label': '执行结果' }).length; retry++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  }
+  const rendered = JSON.stringify(view.toJSON());
+  const track = view.root.findByProps({ 'aria-label': '工作流执行步骤' });
+  const steps = track.findAllByType('li');
+  assert.equal(steps.length, 4);
+  assert.equal(steps[3].props['data-attention'], true, '执行节点应表明实际有失败项');
+  assert.equal(steps[3].props['aria-current'], undefined);
+  assert.ok(rendered.indexOf('工作流执行步骤') < rendered.indexOf('DSC_0434.jpg'));
+  assert.ok(view.root.findAllByType('details').some(detail => detail.props.open));
+  const source = view.root.findByProps({ className: 'nfc-run-receipt-directory' });
+  assert.ok(source.findAllByType('button').some(button => button.props['aria-label'] === '复制完整路径'));
 });
 
 test('jumping to a historical workflow revision asks before discarding edited fields and steps', async t => {

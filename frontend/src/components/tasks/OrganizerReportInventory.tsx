@@ -25,7 +25,7 @@ const REPORT_STATUS: Record<OrganizerReportStatus, { label: string; tone: string
 };
 
 /** Open the read-only inventory and refresh it while report cleanup is pending. */
-export function OrganizerReportInventory() {
+export function OrganizerReportInventory({ compactLauncher = false }: { compactLauncher?: boolean }) {
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(1);
@@ -45,7 +45,7 @@ export function OrganizerReportInventory() {
         event?.currentTarget.focus({ preventScroll: true });
         setPage(1);
         setOpen(true);
-      }}>整理报告盘点</ConsoleButton>
+      }}>整理报告盘点{compactLauncher && <ConsoleIcon name="chevron-right" size={13} className="nfc-task-maintenance-chevron" />}</ConsoleButton>
       <ConsoleSheet open={open} onClose={() => setOpen(false)} className="nfc-maintenance-inventory"
         title="整理报告盘点" description="只读查看智能整理报告的占用、恢复保护和回收结果。">
         <div className="nfc-v2-task-inspector" aria-busy={isFetching || undefined}>

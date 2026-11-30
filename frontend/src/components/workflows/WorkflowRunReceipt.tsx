@@ -69,24 +69,30 @@ const connectionCopy = {
 } as const;
 const acceptanceTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
+/** Keep communication updates below the execution track. */
+function WorkflowRunConnection({ connection }: { connection?: WorkflowRunSnapshot['connection'] }) {
+  if (!connection || connection === 'unavailable' || connection === 'live') return null;
+  const banner = connectionCopy[connection];
+  return <div className="nfc-run-receipt-banner" role="status" data-tone={banner.tone}>
+    <ConsoleIcon name={banner.icon} size={16} />
+    <div><strong>{banner.title}</strong><p>{banner.description}</p></div>
+  </div>;
+}
+
 /** Preserve the meter and its acceptance time during a communication outage. */
 function WorkflowRunProgress({ run }: { run?: WorkflowRunSnapshot }) {
   const status = run?.connection ?? 'live';
-  const banner = status === 'unavailable' || status === 'live' ? null : connectionCopy[status];
   const task = workflowRunTask(run);
   const percent = workflowRunPercent(run);
   const waitingForWorker = status === 'worker-offline' && percent === null;
   const lastAccepted = run?.lastAcceptedAt ? acceptanceTime.format(run.lastAcceptedAt) : null;
   const heading = status === 'reconnecting' ? (lastAccepted ? '上次记录的进度' : '正在同步进度') : workflowRunStage(run);
   const showTimestamp = lastAccepted && (status === 'reconnecting' || status === 'unavailable');
-  return <>
-    {banner && <div className="nfc-run-receipt-banner" role="status" data-tone={banner.tone}>
-      <ConsoleIcon name={banner.icon} size={16} />
-      <div><strong>{banner.title}</strong><p>{banner.description}</p></div>
-    </div>}
-    <section aria-label="执行进度" className="nfc-run-receipt-progress" data-connection={status}
+  const justUpdated = Boolean(run?.lastAcceptedAt && Date.now() - run.lastAcceptedAt < 5000);
+  return <section aria-label="执行进度" className="nfc-run-receipt-progress" data-connection={status}
       data-failed={task?.status === 'failed' || undefined}>
-      <div><h3>{heading}</h3>{percent !== null && <strong className="nfc-run-percent">{percent}%</strong>}</div>
+      <header><h3><ConsoleIcon name={task?.status === 'failed' ? 'info' : percent === null ? 'clock' : 'activity'} size={17} />
+        {heading}</h3>{percent !== null && <strong className="nfc-run-percent">{percent}%</strong>}</header>
       {percent !== null && <ProgressMotionTrack value={percent}>
         <progress max={100} value={percent} aria-label="任务完成进度">{percent}%</progress>
       </ProgressMotionTrack>}
@@ -94,15 +100,15 @@ function WorkflowRunProgress({ run }: { run?: WorkflowRunSnapshot }) {
         `已处理 ${run.execution.progress.current.toLocaleString()} / ${run.execution.progress.total.toLocaleString()} 项`
         : waitingForWorker ? (task?.started_at ? '已重新入队，等待继续执行' : '已加入队列，尚未开始执行')
         : task?.progress.message || '任务已提交，正在读取进度…'}
-        {showTimestamp && ` · 上次更新 ${lastAccepted}`}{status === 'restored' && ' · 刚刚更新'}</small>
+        {showTimestamp && ` · 上次更新 ${lastAccepted}`}
+        {(status === 'restored' || (status === 'live' && percent !== null && justUpdated)) && ' · 刚刚更新'}</small>
       {task?.status === 'completed' && !run?.executionId && <small>暂未取得执行任务编号。</small>}
       {task?.error && <p role="alert" className="nfc-run-receipt-error">{task.error}</p>}
       {status === 'unavailable' && run && <div className="nfc-run-receipt-error" role="alert">
         <p>{getStructuredApiError(run.error).message}</p>
         <ConsoleButton size="sm" onClick={run.refresh}>重新读取进度</ConsoleButton>
       </div>}
-    </section>
-  </>;
+    </section>;
 }
 
 /** Only the committed handoff confirms completion of the three preparation steps. */
@@ -111,29 +117,37 @@ function WorkflowRunSteps({ run }: { run?: WorkflowRunSnapshot }) {
   const phaseIndex = typeof phase === 'string' ? phaseOrder.indexOf(phase) : -1;
   const activeStage = run?.executionId ? stages.length - 1 : Math.min(stages.length - 1, phaseIndex);
   const last = stages.length - 1;
+  const status = workflowRunTask(run)?.status;
+  const failedCount = run?.result?.failed_count ?? 0;
+  const needsAttention = failedCount > 0 || run?.result?.outcome === 'partial' || status === 'failed' || status === 'cancelled';
   return <ol className="nfc-run-receipt-steps" aria-label="工作流执行步骤">{stages.map((stage, index) => {
-    const completed = index < activeStage || (index === last && run?.execution?.status === 'completed');
-    const current = activeStage === index && !completed;
-    const failedCount = run?.result?.failed_count ?? 0;
-    const needsAttention = current && failedCount > 0;
-    const stepLabel = completed ? '完成' : !current ? '等待' : needsAttention ? `有 ${failedCount} 项待处理`
+    const completed = index < activeStage || (index === last && run?.execution?.status === 'completed' && !needsAttention);
+    const attention = activeStage === index && needsAttention;
+    const current = activeStage === index && !completed && !attention;
+    const stepLabel = completed ? '完成' : attention ? (failedCount > 0 ? `有 ${failedCount} 项待处理` : workflowRunStage(run)) : !current ? '等待'
       : run?.connection === 'reconnecting' ? '状态待更新' : workflowRunStage(run);
     return <li key={stage} data-completed={completed || undefined} data-current={current || undefined}
-      aria-current={current ? 'step' : undefined}>
-      <span className="nfc-run-step-mark"><ConsoleIcon name={completed ? 'check' : needsAttention ? 'info' : 'clock'} size={13} /></span>
-      <strong>{stage}</strong><small>{stepLabel}</small>
+      data-attention={attention || undefined} aria-current={current ? 'step' : undefined} title={stepLabel}>
+      <span className="nfc-run-step-mark"><ConsoleIcon name={completed ? 'check' : attention ? 'info' : current && status === 'running' ? 'activity' : 'clock'} size={13} /></span>
+      <strong>{stage}</strong><small className="nfc-run-step-status">{stepLabel}</small>
     </li>;
   })}</ol>;
+}
+
+/** Show the receipt identity in either of its launch surfaces. */
+export function WorkflowRunReceiptIcon() {
+  return <span className="nfc-run-receipt-title-icon" aria-hidden="true"><ConsoleIcon name="workflow" size={19} /></span>;
 }
 
 /** Preserve the selected directory while the preview folds into the running receipt. */
 export function WorkflowRunReceiptBody({ receipt }: { receipt: WorkflowRunReceipt }) {
   const run = useWorkflowRunSnapshot(receipt.jobId);
   const executionEnded = workflowRunExecutionEnded(run);
+  const steps = <WorkflowRunSteps run={run} />;
   return <div className="nfc-run-receipt-body" data-terminal={executionEnded || undefined}>
     <div className="nfc-run-receipt-directory">
-      <span className="nfc-run-receipt-icon"><ConsoleIcon name="folder" size={18} /></span>
-      <div><strong>{workflowRunDirectoryName(receipt.directory)}</strong><CodePath value={receipt.directory} copy={false} /></div>
+      <span className="nfc-run-receipt-icon"><ConsoleIcon name="folder-open" size={18} /></span>
+      <div><strong>{workflowRunDirectoryName(receipt.directory)}</strong><CodePath value={receipt.directory} /></div>
     </div>
     <div className="nfc-run-receipt-workflow">
       <span><ConsoleIcon name="workflow" size={17} />{receipt.workflowName}</span>
@@ -145,8 +159,11 @@ export function WorkflowRunReceiptBody({ receipt }: { receipt: WorkflowRunReceip
         <ConsoleIcon name="chevron-down" size={14} /></summary>
       <WorkflowRunPreview preview={receipt.preview} />
     </details>}
-    {executionEnded && run ? <WorkflowRunResultPanel run={run} /> : <WorkflowRunProgress run={run} />}
-    <WorkflowRunSteps run={run} />
+    {executionEnded && run ? <WorkflowRunResultPanel run={run}>{steps}</WorkflowRunResultPanel> : <>
+      <WorkflowRunProgress run={run} />
+      {steps}
+      <WorkflowRunConnection connection={run?.connection} />
+    </>}
   </div>;
 }
 
@@ -174,7 +191,7 @@ export function WorkflowRunReceiptFooter({ receipt, onClose, closeRef }: {
     if (closeRef) closeRef.current = element;
   }, [closeRef]);
   return <div className="nfc-run-receipt-footer">
-    <span className="nfc-run-receipt-ack"><ConsoleIcon name={queued ? 'clock' : 'check-circle'} size={17} />
+    <span className="nfc-run-receipt-ack"><ConsoleIcon name={terminal ? 'check-circle' : queued ? 'clock' : 'play'} size={16} />
       {terminal ? '执行回执' : queued ? '已入队' : '已提交'}</span>
     <div><Link to={'/tasks?task=' + encodeURIComponent(id)} aria-label={'查看任务 #' + id}
       onClick={onClose} className="nfc-console-button nfc-console-button-secondary">

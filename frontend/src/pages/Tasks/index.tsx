@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { WorkerStatusCard } from '../../components/tasks/WorkerStatusCard';
@@ -67,6 +67,8 @@ const QUICK_STATUS_OPTIONS = [
   { label: '已完成', value: 'completed' },
   { label: '异常', value: 'failed' },
 ] as const;
+const EXTRA_STATUS_OPTIONS = STATUS_OPTIONS.filter(option => !QUICK_STATUS_OPTIONS.some(status =>
+  status.value === option.value && status.value !== 'all'));
 
 const TASK_ICONS: Record<string, ConsoleIconName> = {
   'media-analysis': 'file-search', 'media-integrity-verify': 'file-check', 'media-organizer-batch': 'layers',
@@ -97,10 +99,46 @@ function taskQueueFocusTarget() {
   return document.getElementById('nfc-task-queue');
 }
 
-/** Keep filters and maintenance accessible without competing with refresh or task search. */
-function TaskToolbarMore({ children, filtered }: { children: React.ReactNode; filtered: boolean }) {
+/** Share status labels between the live shortcuts and the unapplied mobile draft. */
+function TaskStatusTabs({ status, label, onChange }: { status: string; label: string; onChange: (status: string) => void }) {
+  return <div className="nfc-record-segments" role="group" aria-label={label}>
+    {QUICK_STATUS_OPTIONS.map(({ label: text, value }) => (
+      <button key={value} type="button" data-task-status={value} aria-pressed={status === value}
+        onClick={() => onChange(value)}>{text}</button>
+    ))}
+  </div>;
+}
+
+interface TaskFilters {
+  status: string;
+  jobType: string;
+}
+
+/** Keep mobile filters as a draft, including when a maintenance dialog is opened and closed. */
+function TaskToolbarMore({ children, filters, keyword, currentTotal, onApply, onStatusChange, onJobTypeChange }: {
+  children: React.ReactNode;
+  filters: TaskFilters;
+  keyword: string;
+  currentTotal?: number;
+  onApply: (filters: TaskFilters) => void;
+  onStatusChange: (value: string) => void;
+  onJobTypeChange: (value: string) => void;
+}) {
   const { isMobile } = useResponsive();
+  const { user } = useAuth();
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(filters);
+  const filterCount = Number(filters.status !== 'all') + Number(filters.jobType !== 'all');
+  const changed = draft.status !== filters.status || draft.jobType !== filters.jobType;
+  const { data: estimate, isError: countError } = useQuery({
+    queryKey: ['tasksFilterEstimate', draft.status, draft.jobType, keyword, user?.id, user?.role],
+    queryFn: () => tasksApi.listTasks({ page: 1, pageSize: 1, status: draft.status, jobType: draft.jobType, keyword }),
+    enabled: open && isMobile && (changed || currentTotal === undefined),
+    staleTime: 5000,
+    gcTime: 30000,
+    retry: false,
+  });
+  const total = !changed && currentTotal !== undefined ? currentTotal : countError ? undefined : estimate?.total;
   const options = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -126,32 +164,70 @@ function TaskToolbarMore({ children, filtered }: { children: React.ReactNode; fi
     setOpen(false);
     trigger.current?.focus({ preventScroll: true });
   }}>
-    <ConsoleButton ref={trigger} size="sm" className="nfc-task-toolbar-trigger" data-filtered={filtered || undefined}
+    <ConsoleButton ref={trigger} size="sm" className="nfc-task-toolbar-trigger" data-filtered={filterCount > 0 || undefined}
       aria-label="任务筛选与更多操作" title="任务筛选与更多操作" aria-expanded={open}
       aria-haspopup={isMobile ? 'dialog' : undefined} aria-controls={isMobile ? undefined : panelId}
-      leadingIcon={<ConsoleIcon name="ellipsis" size={17} />} onClick={() => {
-        if (isMobile) trigger.current?.focus({ preventScroll: true });
+      leadingIcon={<ConsoleIcon name={isMobile ? 'sliders' : 'ellipsis'} size={16} />} onClick={() => {
+        if (isMobile) {
+          trigger.current?.focus({ preventScroll: true });
+          setDraft(filters);
+        }
         setOpen(current => !current);
-      }} />
-    {isMobile ? <ConsoleSheet open={open} onClose={() => setOpen(false)} title="任务筛选与更多操作"
-      className="nfc-task-toolbar-sheet" mobileDetents returnFocusFallback={() => trigger.current}>
+      }}>{isMobile && <>筛选{filterCount > 0 && <span className="nfc-task-filter-badge">{filterCount}</span>}</>}</ConsoleButton>
+    {isMobile ? <ConsoleSheet open={open} onClose={() => setOpen(false)} title="筛选与更多操作"
+      className="nfc-task-toolbar-sheet" mobileDetents returnFocusFallback={() => trigger.current}
+      footer={<div className="nfc-task-toolbar-footer">
+        <ConsoleButton size="sm" data-task-reset onClick={() => setDraft({ status: 'all', jobType: 'all' })}>重置</ConsoleButton>
+        <ConsoleButton size="sm" variant="primary" data-task-apply onClick={() => {
+          if (changed) onApply(draft);
+          setOpen(false);
+        }}>{total !== undefined ? `查看 ${total.toLocaleString()} 项` : '查看结果'}</ConsoleButton>
+      </div>}>
+      <div className="nfc-task-toolbar-filters">
+        <div className="nfc-task-state-field">
+          <span className="nfc-task-sheet-field-label">任务状态</span>
+          <details className="nfc-task-extra-states" open={!QUICK_STATUS_OPTIONS.some(option => option.value === draft.status) || undefined}>
+            <summary>更多状态<ConsoleIcon name="chevron-down" size={11} /></summary>
+            <ConsoleSelect id="nfc-task-status-filter" label="状态"
+              value={EXTRA_STATUS_OPTIONS.some(option => option.value === draft.status) ? draft.status : 'all'}
+              onChange={status => setDraft(current => ({ ...current, status }))} options={EXTRA_STATUS_OPTIONS} />
+          </details>
+          <TaskStatusTabs status={draft.status} label="草稿任务状态" onChange={status => setDraft(current => ({ ...current, status }))} />
+        </div>
+        <ConsoleSelect id="nfc-task-type-filter" label="任务类型" value={draft.jobType}
+          onChange={jobType => setDraft(current => ({ ...current, jobType }))} options={JOB_TYPE_OPTIONS} />
+      </div>
       {children}
     </ConsoleSheet> : <div id={panelId} className="nfc-task-toolbar-popover" role="group" aria-label="任务筛选与更多操作"
-      hidden={!open}>{children}</div>}
+      hidden={!open}>
+      <div className="nfc-task-toolbar-filters">
+        <ConsoleSelect id="nfc-task-status-filter" label="状态" value={filters.status}
+          onChange={onStatusChange} options={STATUS_OPTIONS} />
+        <ConsoleSelect id="nfc-task-type-filter" label="任务类型" value={filters.jobType}
+          onChange={onJobTypeChange} options={JOB_TYPE_OPTIONS} />
+      </div>
+      {children}
+    </div>}
   </div>;
 }
 
-/** Render the same record identity and detail trigger in the table and on mobile. */
+/** Use the server's description and matched path in both ledger layouts. */
+function taskRecordName(task: TaskItem, keyword: string) {
+  const label = taskTypeLabel(task.job_type);
+  const scope = task.history_scopes?.find(path => path.toLowerCase().includes(keyword.toLowerCase())) ?? task.history_scopes?.[0];
+  const description = task.history_description ?? scope?.slice(scope.lastIndexOf('/') + 1);
+  const title = description ? `${label} · ${description}` : label;
+  return { label, title, scope, description };
+}
+
+/** Keep the desktop identifier as its own keyboard-accessible detail trigger. */
 function TaskRecordIdentity({ task, selected, keyword, onOpen }: {
   task: TaskItem;
   selected: boolean;
   keyword: string;
   onOpen: (taskId: TaskId, trigger: HTMLButtonElement) => void;
 }) {
-  const label = taskTypeLabel(task.job_type);
-  const scope = task.history_scopes?.find(path => path.toLowerCase().includes(keyword.toLowerCase())) ?? task.history_scopes?.[0];
-  const description = task.history_description ?? scope?.slice(scope.lastIndexOf('/') + 1);
-  const title = description ? `${label} · ${description}` : label;
+  const { label, title, scope, description } = taskRecordName(task, keyword);
   const typeCodeMatches = keyword && label !== task.job_type && task.job_type.toLowerCase().includes(keyword.toLowerCase());
   return (
     <div className="nfc-v2-task-identity">
@@ -175,9 +251,56 @@ function TaskRecordIdentity({ task, selected, keyword, onOpen }: {
   );
 }
 
+/** Use one detail button for the full mobile row, with independent task actions below it. */
+function MobileTaskRecord({ task, keyword, selected, className, status, updated, progress, feedback, command, onOpen }: {
+  task: TaskItem;
+  keyword: string;
+  selected: boolean;
+  className: string;
+  status: React.ReactNode;
+  updated: React.ReactNode;
+  progress: React.ReactNode;
+  feedback: React.ReactNode;
+  command: React.ReactNode;
+  onOpen: (taskId: TaskId, trigger: HTMLButtonElement) => void;
+}) {
+  const { title, scope } = taskRecordName(task, keyword);
+  const running = task.status === 'running';
+  const showProgress = running || task.status === 'queued' || task.status === 'paused' || task.status === 'cancel_requested';
+  const current = task.progress?.current ?? 0;
+  const hasMeter = running && task.progress?.total > 0;
+  const path = keyword && scope ? scope : running ? scope?.split('/').slice(-2).join(' / ') : null;
+
+  return <article className={'nfc-task-mobile-card' + className}
+    data-task-row={String(task.id)} data-task-running={running || undefined}>
+    <button type="button" className="nfc-task-mobile-entry" aria-haspopup="dialog" aria-expanded={selected}
+      aria-label={`查看详情 #${task.id} · ${title}`} data-task-detail onClick={event => onOpen(task.id, event.currentTarget)}>
+      <span className="nfc-task-row-icon"><ConsoleIcon name={TASK_ICONS[task.job_type] ?? 'list-checks'} size={16} /></span>
+      <span className="nfc-task-mobile-entry-copy">
+        <strong title={title}>{taskMatch(title, keyword)}</strong>
+        <span title={scope} className="nfc-task-mobile-entry-meta">
+          {path ? taskMatch(path, keyword) : updated}
+          {!running && current > 0 && <> · {current.toLocaleString()} 项</>}
+          <span className="nfc-task-mobile-entry-id"> · #{task.id}</span>
+        </span>
+      </span>
+      {!hasMeter && status}
+      {!running && <ConsoleIcon name="chevron-right" size={13} />}
+    </button>
+    {showProgress && <div className="nfc-mobile-record-progress">
+      {progress}
+      {hasMeter && !getReportedTaskSpeed(task) && <span className="nfc-task-mobile-progress-state">正在执行</span>}
+    </div>}
+    {feedback}
+    {command && <div className="nfc-mobile-record-actions">{command}</div>}
+  </article>;
+}
+
 export const TasksPage: React.FC = () => {
   useTitle('任务中心');
+  const { isMobile } = useResponsive();
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const showOrganizerResult = user?.role === 'admin';
   const { feedbackById, dispatch } = useTaskRowActions();
 
@@ -286,6 +409,13 @@ export const TasksPage: React.FC = () => {
   /** Use the selected job kind in combination with search and status. */
   const handleJobTypeFilterChange = (val: string) => updateListParams({ job_type: val === 'all' ? undefined : val, page: undefined });
 
+  /** Commit both mobile draft filters in one URL update and restart paging. */
+  const applyMobileFilters = ({ status, jobType }: TaskFilters) => updateListParams({
+    status: status === 'all' ? undefined : status,
+    job_type: jobType === 'all' ? undefined : jobType,
+    page: undefined,
+  });
+
   /** Keep the numbered list addressable when opening a task or returning from another route. */
   const changePage = (nextPage: number, nextSize: number) => updateListParams({
     page: nextPage > 1 && nextSize === pageSize ? String(nextPage) : undefined,
@@ -294,6 +424,7 @@ export const TasksPage: React.FC = () => {
 
   /** Leave the open drawer and give the paginator the latest filtered total. */
   const handleDeleted = (taskId: TaskId) => {
+    void queryClient.invalidateQueries({ queryKey: ['tasksFilterEstimate'] });
     if (selectedTaskId !== null && String(selectedTaskId) === String(taskId)) {
       closeTaskDetail();
     } else if (page > 1 && data?.items?.length === 1) {
@@ -344,6 +475,11 @@ export const TasksPage: React.FC = () => {
       feedback: hasFeedback ? <TaskRowFeedback {...rowProps} showOrganizerResult={showOrganizerResult} /> : null,
     };
   });
+  const activeRows = isMobile ? rows.filter(row => row.task.status === 'running') : [];
+  const historyRows = isMobile ? rows.filter(row => row.task.status !== 'running') : [];
+  const mobileRecord = (row: typeof rows[number]) => (
+    <MobileTaskRecord key={row.task.id} {...row} keyword={keyword} onOpen={openTaskDetail} />
+  );
 
   const bodyStatus = isError ? (
     <ConsoleEmpty title="暂时无法显示任务" description="请先恢复任务服务连接，已有任务不会受到影响。" />
@@ -352,11 +488,14 @@ export const TasksPage: React.FC = () => {
   ) : rows.length === 0 ? (
     <ConsoleEmpty title={noItemsTitle} description={noItemsDescription} />
   ) : null;
+  const historyCleanup = <TaskHistoryCleanupModal compact={isMobile}
+    onCleaned={() => { changePage(1, pageSize); closeTaskDetail(); }} />;
 
   return (
     <div ref={workspace} className="nfc-operations-page nfc-tasks-page nfc-page-layout-ledger nfc-v2-tasks-page nfc-record-workspace">
-      <PageHeader title="任务中心" actions={<ConsoleButton loading={isFetching}
-        leadingIcon={<ConsoleIcon name="refresh" size={16} />} onClick={() => refetch()}>刷新</ConsoleButton>} />
+      <PageHeader title="任务中心" description={isMobile && activeRows.length > 0 ? `本页有 ${activeRows.length} 项运行中` : undefined}
+        actions={<ConsoleButton loading={isFetching} aria-label="刷新" title="刷新任务"
+          leadingIcon={<ConsoleIcon name="refresh" size={16} />} onClick={() => refetch()}>{isMobile ? undefined : '刷新'}</ConsoleButton>} />
 
       {isError && (
         <div className="nfc-v2-task-alert nfc-page-alert" role="alert">
@@ -378,16 +517,11 @@ export const TasksPage: React.FC = () => {
       >
         <div className="nfc-task-history-toolbar">
           <ActionBar className="nfc-filter-bar nfc-v2-task-filter-bar">
-            <div className="nfc-record-segments" role="group" aria-label="任务快捷筛选">
-              {QUICK_STATUS_OPTIONS.map(({ label, value }) => (
-                <button key={value} type="button" aria-pressed={statusFilter === value}
-                  onClick={() => handleStatusFilterChange(value)}>{label}</button>
-              ))}
-            </div>
+            {!isMobile && <TaskStatusTabs status={statusFilter} label="任务快捷筛选" onChange={handleStatusFilterChange} />}
             <div className="nfc-task-queue-tools">
               <div className="nfc-task-search-box" data-active={Boolean(search) || undefined}>
                 <ConsoleIcon name="search" size={15} />
-                <input ref={searchInput} type="search" aria-label="搜索全部任务历史" placeholder="搜索任务"
+                <input ref={searchInput} type="search" aria-label="搜索全部任务历史" placeholder={isMobile ? '搜索名称或路径' : '搜索任务'}
                   maxLength={SEARCH_MAX_LENGTH} value={search}
                   onChange={event => setSearchDraft({ keyword, value: event.currentTarget.value })}
                   onCompositionStart={() => setComposingSearch(true)} onCompositionEnd={() => setComposingSearch(false)}
@@ -401,29 +535,30 @@ export const TasksPage: React.FC = () => {
                 }}><ConsoleIcon name="x" size={13} /></button>}
                 <span className="nfc-task-search-scope" aria-hidden="true">全部历史</span>
               </div>
-              <TaskToolbarMore filtered={isFiltered}>
-                <div className="nfc-task-toolbar-filters">
-                  <ConsoleSelect id="nfc-task-status-filter" label="状态" value={statusFilter}
-                    onChange={handleStatusFilterChange} options={STATUS_OPTIONS} />
-                  <ConsoleSelect id="nfc-task-type-filter" label="任务类型" value={jobTypeFilter}
-                    onChange={handleJobTypeFilterChange} options={JOB_TYPE_OPTIONS} />
-                </div>
-                <div className="nfc-task-toolbar-actions">
+              <TaskToolbarMore filters={{ status: statusFilter, jobType: jobTypeFilter }} keyword={keyword}
+                currentTotal={isError || loading ? undefined : data?.total}
+                onApply={applyMobileFilters} onStatusChange={handleStatusFilterChange} onJobTypeChange={handleJobTypeFilterChange}>
+                <div className="nfc-task-toolbar-actions" aria-label="任务维护">
+                  {isMobile && <span className="nfc-task-sheet-field-label">维护</span>}
                   {returnToFiles && <Link className="nfc-console-button nfc-console-button-secondary nfc-console-button-sm"
                     to={returnToFiles} state={{ restoreFileWorkspace: true }}>
                     <ConsoleIcon name="arrow-left" size={16} />返回文件空间
                   </Link>}
-                  {showOrganizerResult && <OrganizerReportInventory />}
-                  <TaskHistoryCleanupModal onCleaned={() => { changePage(1, pageSize); closeTaskDetail(); }} />
+                  {showOrganizerResult && <OrganizerReportInventory compactLauncher={isMobile} />}
+                  {!isMobile && historyCleanup}
                   <details className="nfc-task-worker-details">
-                    <summary><ConsoleIcon name="activity" size={15} />调度 Worker 状态</summary>
+                    <summary><ConsoleIcon name="activity" size={15} />调度 Worker 状态
+                      {isMobile && <ConsoleIcon name="chevron-right" size={13} className="nfc-task-maintenance-chevron" />}
+                    </summary>
                     <WorkerStatusCard />
                   </details>
+                  {isMobile && historyCleanup}
                 </div>
               </TaskToolbarMore>
             </div>
+            {isMobile && <TaskStatusTabs status={statusFilter} label="任务快捷筛选" onChange={handleStatusFilterChange} />}
           </ActionBar>
-          <div className="nfc-task-history-summary">
+          <div className="nfc-task-history-summary" data-mobile-visible={Boolean(keyword || isFiltered || isError) || undefined}>
             <div className="nfc-task-history-filters">
               {jobTypeFilter !== 'all' && <span className="nfc-task-history-filter">
                 <ConsoleIcon name="sliders" size={12} />类型 · {taskTypeLabel(jobTypeFilter)}
@@ -482,29 +617,13 @@ export const TasksPage: React.FC = () => {
           }
           mobile={
             bodyStatus || <div className="nfc-mobile-record-list">
-              {rows.map(row => {
-                const { task, selected } = row;
-                return (
-                  <article className={'nfc-task-mobile-card' + row.className} data-task-row={String(task.id)} key={task.id}>
-                    <div className="nfc-mobile-record-heading">
-                      {row.identity}
-                      {row.status}
-                    </div>
-                    <div className="nfc-mobile-record-progress">
-                      {row.progress}
-                    </div>
-                    {row.feedback}
-                    <div className="nfc-mobile-record-actions">
-                      {row.command}
-                      <ConsoleButton size="sm" variant="ghost" aria-haspopup="dialog" aria-expanded={selected}
-                        leadingIcon={<ConsoleIcon name="arrow-right" size={15} />}
-                        onClick={event => openTaskDetail(task.id, event.currentTarget)}>查看详情</ConsoleButton>
-                      {!keyword && getTaskDeleteAvailability(task).enabled && <TaskDeleteButton task={task} size="small" type="text" iconOnly
-                        onSuccess={() => handleDeleted(task.id)} />}
-                    </div>
-                  </article>
-                );
-              })}
+              {activeRows.length > 0 && <section className="nfc-task-mobile-live" aria-label="本页运行中任务">
+                {activeRows.map(mobileRecord)}
+              </section>}
+              {historyRows.length > 0 && <section className="nfc-task-mobile-history" aria-labelledby="nfc-task-history-heading">
+                <header><h2 id="nfc-task-history-heading">最近记录</h2><span>{historyRows.length} 项</span></header>
+                <div className="nfc-task-mobile-history-rows">{historyRows.map(mobileRecord)}</div>
+              </section>}
             </div>
           }
         />

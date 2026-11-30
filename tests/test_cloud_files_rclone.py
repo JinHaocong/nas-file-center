@@ -42,8 +42,11 @@ def rc(tmp_path, monkeypatch):
 
     def respond(endpoint, payload, headers):
         assert headers.get("Authorization") == "Basic dGVzdDpmaXh0dXJlLXBhc3N3b3Jk"
-        calls.append((endpoint, json.loads(payload)))
+        arguments = json.loads(payload)
+        calls.append((endpoint, arguments))
         reply = replies[endpoint]
+        if callable(reply):
+            reply = reply(arguments)
         return _Response(*reply) if isinstance(reply, tuple) else _Response(reply)
 
     class Opener:
@@ -279,6 +282,7 @@ def test_expired_native_job_retains_its_own_history_and_can_clear_just_that_grou
     _, calls, replies, _ = rc
     replies["job/status"] = ({"error": "job not found", "path": "job/status", "status": 500}, 500)
     replies["job/list"] = _job_list()
+    replies["core/stats"] = {}
     replies["core/transferred"] = {"transferred": [
         _file("job/42", name="封面.jpg", size=20, bytes=20),
         _file("job/41", name="other.jpg", destination="/elsewhere"),
@@ -293,6 +297,83 @@ def test_expired_native_job_retains_its_own_history_and_can_clear_just_that_grou
     assert calls[-1] == ("core/stats-delete", {"group": "job/42"})
     assert provider.delete_history("42", "different-instance") is False
     assert len([call for call in calls if call[0] == "core/stats-delete"]) == 1
+
+
+@pytest.mark.parametrize(("observed", "transfer_count"), [(2, 2), (2, 170)])
+def test_expired_native_job_uses_complete_group_counters_even_when_file_history_is_bounded(rc, observed, transfer_count):
+    _, calls, replies, _ = rc
+    replies["job/list"] = _job_list()
+    replies["job/status"] = ({"error": "job not found", "path": "job/status", "status": 500}, 500)
+    replies["core/stats"] = lambda args: {
+        "bytes": transfer_count * 20, "totalBytes": transfer_count * 20,
+        "transfers": transfer_count, "totalTransfers": transfer_count,
+        "checks": 1, "totalChecks": 1, "errors": 0, "fatalError": False, "retryError": False,
+    } if args == {"group": "job/42"} else {}
+    replies["core/transferred"] = {"transferred": [
+        _file("job/42", name=f"原图{index}.jpg", size=20, bytes=20, error="")
+        for index in range(observed)
+    ]}
+    expected = {"files": transfer_count, "bytes": transfer_count * 20}
+    provider = _provider(rc)
+
+    listed, = provider.list_transfers()
+    stored = provider.get("42", "daemon-before-restart")
+
+    for item in (listed, stored):
+        assert (item["status"], item["progress"], item["history_only"], item["completion_statistics"]) == (
+            "completed", 100.0, True, expected,
+        )
+        assert len(item["files"]) == observed
+    assert calls.count(("core/stats", {"group": "job/42"})) == 2
+
+
+@pytest.mark.parametrize(("counter_changes", "file_changes"), [
+    ({"totalTransfers": 2}, {}),
+    ({"totalBytes": 40}, {}),
+    ({"errors": 1}, {}),
+    ({"fatalError": True}, {}),
+    ({"retryError": True}, {}),
+    ({"checks": 0, "totalChecks": 1}, {}),
+    ({"transferring": [{"name": "still-copying"}]}, {}),
+    ({}, {"bytes": 10}),
+    ({}, {"error": "remote failed"}),
+    ({"bytes": 30, "totalBytes": 30}, {}),
+])
+def test_expired_partial_or_failed_accounting_keeps_the_outcome_unknown(rc, counter_changes, file_changes):
+    _, _, replies, _ = rc
+    replies["job/list"] = _job_list()
+    replies["job/status"] = ({"error": "job not found", "path": "job/status", "status": 500}, 500)
+    replies["core/stats"] = lambda args: {
+        "bytes": 20, "totalBytes": 20, "transfers": 1, "totalTransfers": 1,
+        "checks": 0, "totalChecks": 0, "errors": 0, "fatalError": False, "retryError": False,
+        **counter_changes,
+    } if args == {"group": "job/42"} else {}
+    file = {"size": 20, "bytes": 20, "error": "", **file_changes}
+    replies["core/transferred"] = {"transferred": [_file("job/42", **file)]}
+    provider = _provider(rc)
+
+    record = provider.get("42", "daemon-before-restart")
+    listed, = provider.list_transfers()
+    for item in (record, listed):
+        assert item["status"] == "unknown" and item["progress"] is None
+        assert "completion_statistics" not in item
+
+
+def test_native_cancellation_takes_precedence_over_complete_file_counters(rc):
+    _, _, replies, _ = rc
+    replies["job/list"] = _job_list(finished=(42,))
+    replies["job/status"] = _status(finished=True, success=False, error="context canceled")
+    replies["core/stats"] = {
+        "bytes": 20, "totalBytes": 20, "transfers": 1, "totalTransfers": 1,
+        "checks": 0, "totalChecks": 0, "errors": 0, "fatalError": False, "retryError": False,
+    }
+    replies["core/transferred"] = {"transferred": [_file("job/42", size=20, bytes=20)]}
+
+    provider = _provider(rc)
+    listed, = provider.list_transfers()
+    detail = provider.get("42", "daemon-before-restart")
+    assert [listed["status"], detail["status"]] == ["cancelled", "cancelled"]
+    assert all("completion_statistics" not in item for item in (listed, detail))
 
 
 def test_native_history_cannot_be_cleared_for_running_or_unobserved_jobs(rc):

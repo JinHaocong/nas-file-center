@@ -41,6 +41,40 @@ def test_rclone_can_be_used_without_an_openlist_remote(cloud_app):
     assert payload["writable"] is True
 
 
+def test_completed_rclone_accounting_is_explained_in_list_and_detail(cloud_app, monkeypatch):
+    from app.cloud_files import router
+
+    client, _, landing = cloud_app
+    job_id = "9007199254740994"
+    statistics = {"files": 170, "bytes": 10_301_960_190}
+    record = {"id": job_id, "instance": "server-instance", "name": "测试资料", "status": "completed",
+              "progress": 100.0, "destination": str(landing / "测试资料"), "history_only": True,
+              "completion_statistics": statistics, "files": []}
+
+    class Provider:
+        def __init__(self, **_):
+            pass
+
+        def list_transfers(self):
+            return [record]
+
+        def get(self, native_id, instance):
+            assert (native_id, instance) == (job_id, "server-instance")
+            return record
+
+    monkeypatch.setattr(router, "RcloneProvider", Provider)
+    endpoint = "/api/cloud-files/transfers"
+    task_id = "rclone.server-instance." + job_id
+    (landing / "测试资料").mkdir()
+    summary, = client.get(endpoint).json()["items"]
+    detail = client.get(f"{endpoint}/{task_id}")
+    assert detail.status_code == 200
+    for item in (summary, detail.json()):
+        assert item["id"] == task_id and item["status"] == "completed" and item["progress"] == 100
+        assert item["completion_statistics"] == statistics
+        assert item["can_cancel"] is False and item["can_delete"] is True
+
+
 def start_rclone(client, landing, **updates):
     return client.post("/api/cloud-files/transfers", json={
         "provider": "rclone", "remote": "PikPak WebDAV", "path": "相册",

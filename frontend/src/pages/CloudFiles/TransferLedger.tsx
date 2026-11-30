@@ -135,7 +135,12 @@ function TransferFileRow({ file }: { file: CloudTransferFile }) {
 function TransferDetails({ transfer, configuration }: { transfer: CloudTransfer; configuration: CloudFilesConfiguration }) {
   const [page, setPage] = useState(1);
   const webUrl = nativeTransferPage(transfer.provider, configuration[transfer.provider].web_url);
+  const statistics = transfer.completion_statistics;
   return <div className="nfc-cloud-transfer-details">
+    {statistics && <p className="nfc-cloud-files-muted">
+      rclone 分组统计确认已传完 {statistics.files.toLocaleString()} 个文件（{displayBytes(statistics.bytes)}）。
+      {transfer.files.length < statistics.files && `当前保留 ${transfer.files.length.toLocaleString()} 条文件明细。`}
+    </p>}
     {transfer.files.length === 0
       ? <p className="nfc-cloud-files-muted">服务暂未提供单文件进度。</p>
       : <>

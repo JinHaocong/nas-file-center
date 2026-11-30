@@ -7,6 +7,7 @@ import { formatBytes, formatDateTime } from '../../utils/format';
 import type { DirectoryItem } from '../../types';
 
 export const workspaceEntryTypes = { directory: '目录', file: '文件', symlink: '链接' } as const;
+const documentFormats = new Map([['md', 'Markdown'], ['pdf', 'PDF 文档']]);
 
 /** Keep column labels and their geometry across the directory request. */
 export function WorkspaceColumnHeading() {
@@ -52,6 +53,8 @@ interface WorkspaceEntriesProps {
   selectedRef: RefObject<HTMLButtonElement>;
   openOnClick: boolean;
   quickLookEnabled: boolean;
+  desktop?: boolean;
+  directorySummary?: { path: string; contents: string; size: string };
   onOpen: (path: string) => void;
   onSelect: (entry: DirectoryItem) => void;
   onInspect: (entry: DirectoryItem, trigger?: HTMLButtonElement) => void;
@@ -60,7 +63,7 @@ interface WorkspaceEntriesProps {
 
 /** Use the same selection and directory navigation semantics in both presentation modes. */
 export function WorkspaceEntries({ entries, list, pending, selectedPath, selectedRef, openOnClick,
-  quickLookEnabled, onOpen, onSelect, onInspect, onQuickLook }: WorkspaceEntriesProps) {
+  quickLookEnabled, desktop = false, directorySummary, onOpen, onSelect, onInspect, onQuickLook }: WorkspaceEntriesProps) {
   const groups = [
     { label: '目录', rows: entries.filter(entry => entry.type === 'directory') },
     { label: '文件', rows: entries.filter(entry => entry.type !== 'directory') },
@@ -100,7 +103,10 @@ export function WorkspaceEntries({ entries, list, pending, selectedPath, selecte
           const directory = entry.type === 'directory';
           const selected = selectedPath === entry.path;
           const modified = workspaceEntryModified(entry.mtime_ns);
-          const size = entry.size == null ? undefined : formatBytes(entry.size);
+          const summary = directory && directorySummary?.path === entry.path ? directorySummary : undefined;
+          const documentFormat = desktop && entry.type === 'file' && entry.name.includes('.')
+            ? documentFormats.get(entry.name.split('.').at(-1)?.toLowerCase() ?? '') : undefined;
+          const size = summary?.size ?? (entry.size == null ? undefined : formatBytes(entry.size));
           return <li key={entry.path}>
             <button type="button" title={entry.path} aria-pressed={selected} data-kind={entry.type}
               data-workspace-entry={entry.path}
@@ -115,13 +121,15 @@ export function WorkspaceEntries({ entries, list, pending, selectedPath, selecte
               onKeyDown={event => browseRows(event, entry)}>
               <span className="nfc-file-workspace-entry-name">
                 <MediaThumbnail path={entry.path} kind={directory ? 'directory' : 'file'} size={list ? 'small' : 'cover'} />
-                <span><strong>{entry.name}</strong><small>{size ?? workspaceEntryTypes[entry.type]}</small></span>
+                <span><strong>{entry.name}</strong><small data-entry-description={Boolean(summary || documentFormat) || undefined}>
+                  {summary?.contents ?? documentFormat ?? size ?? workspaceEntryTypes[entry.type]}
+                </small></span>
               </span>
               {list && <>
-                <span className="nfc-file-workspace-entry-kind">{workspaceEntryTypes[entry.type]}</span>
+                <span className="nfc-file-workspace-entry-kind">{documentFormat ? '文档' : workspaceEntryTypes[entry.type]}</span>
                 <span className="nfc-file-workspace-entry-size">{size ?? '—'}</span>
                 <span className="nfc-file-workspace-entry-time">{modified ?
-                  <time dateTime={modified.iso} title={modified.label}>{modified.label.slice(0, 16)}</time> : '—'}</span>
+                  <time dateTime={modified.iso} title={modified.label}>{modified.label.slice(desktop ? 5 : 0, 16)}</time> : '—'}</span>
               </>}
               {(directory || (openOnClick && quickLookEnabled && canQuickLook(entry))) &&
                 <ConsoleIcon className="nfc-file-workspace-entry-open" name="chevron-right" size={15} />}

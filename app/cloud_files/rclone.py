@@ -181,10 +181,44 @@ def _job_index(send) -> tuple[str, set[str], set[str]]:
     return instance, ids("runningIds"), ids("finishedIds")
 
 
+def _completed_from_statistics(stats: dict, history: dict) -> dict | None:
+    """Check the full group counters against the retained successful file records."""
+    files, total_files = _quantity(stats.get("transfers")), _quantity(stats.get("totalTransfers"))
+    copied, total = _quantity(stats.get("bytes")), _quantity(stats.get("totalBytes"))
+    checks, total_checks = _quantity(stats.get("checks")), _quantity(stats.get("totalChecks"))
+    if (not files or files != total_files or copied is None or copied != total or checks is None or checks != total_checks
+            or _quantity(stats.get("errors")) != 0 or stats.get("fatalError") is not False
+            or stats.get("retryError") is not False or stats.get("lastError") not in (None, "")
+            or any(stats.get(key) not in (None, []) for key in ("checking", "transferring"))):
+        return None
+    rows = _copy_rows(history, "transferred")
+    if not 0 < len(rows) <= files:
+        return None
+    observed = 0
+    for row in rows:
+        count = _quantity(row.get("bytes"))
+        if count is None or count != _quantity(row.get("size")) or row.get("error") not in (None, ""):
+            return None
+        observed += count
+    # rclone trims completed file rows independently of its aggregate counters.
+    if observed > copied or (len(rows) == files and observed != copied):
+        return None
+    return {"files": files, "bytes": copied}
+
+
+def _historical_stats(send, group: str) -> dict:
+    """A missing optional statistic leaves the retained history available for review."""
+    try:
+        return send("core/stats", {"group": group}, response_limit=_LIST_RESPONSE_LIMIT)
+    except RcloneError:
+        return {}
+
+
 def _transfer_view(job_id: str, instance: str, result: dict | None, stats: dict, history: dict) -> dict:
     failure = result.get("error") if result else None
+    completion = _completed_from_statistics(stats, history) if result is None else None
     if result is None:
-        status, message = "unknown", None
+        status, message = ("completed" if completion else "unknown"), None
     elif not result["finished"]:
         status, message = "running", None
     elif result["success"]:
@@ -194,20 +228,23 @@ def _transfer_view(job_id: str, instance: str, result: dict | None, stats: dict,
     else:
         status, message = "failed", _copy_failure(failure)
     count, total = _quantity(stats.get("bytes")), _quantity(stats.get("totalBytes"))
-    rows = _copy_rows(stats, "transferring") + _copy_rows(history, "transferred")
+    live_stats = stats if result is not None else {}
+    rows = _copy_rows(live_stats, "transferring") + _copy_rows(history, "transferred")
     destination = _local_destination(rows)
-    files = _file_metrics(stats, history)
+    files = _file_metrics(live_stats, history)
     name = files[0]["name"] if len(files) == 1 else (Path(destination).name if destination else "")
+    progress = _completion(count, total) if result is not None else None
     return {
         "id": job_id, "instance": instance, "name": name or "rclone #" + job_id,
         "destination": destination, "source_path": _source_path(rows), "status": status,
         "bytes": count, "total_bytes": total, "history_only": result is None,
-        "progress": 100.0 if status == "completed" else _completion(count, total),
+        "progress": 100.0 if status == "completed" else progress,
         "speed": _speed_or_eta(stats.get("speed"), None) if status == "running" else None,
         "eta": _speed_or_eta(stats.get("eta"), None) if status == "running" else None,
         "error": message, "files": files,
         "started_at": _date(result.get("startTime")) if result else None,
         "ended_at": _date(result.get("endTime")) if result else None,
+        **({"completion_statistics": completion} if completion else {}),
     }
 
 
@@ -306,7 +343,8 @@ class RcloneProvider(RcloneClient):
                 rows = _copy_rows(history, "transferred", group)
                 if not rows:
                     return None
-                return _transfer_view(job_id, instance, None, {}, {"transferred": rows})
+                stats = _historical_stats(send, group)
+                return _transfer_view(job_id, instance, None, stats, {"transferred": rows})
             query = {"group": result["group"]}
             stats = send("core/stats", query, response_limit=_LIST_RESPONSE_LIMIT)
             history = send("core/transferred", query, response_limit=_LIST_RESPONSE_LIMIT)
@@ -336,6 +374,8 @@ class RcloneProvider(RcloneClient):
                 if status is not None and not status["finished"]:
                     per_job = send("core/stats", {"group": "job/" + job_id})
                     stats.update({key: per_job.get(key) for key in ("bytes", "totalBytes", "speed", "eta")})
+                elif status is None:
+                    stats = _historical_stats(send, "job/" + job_id)
                 transfers.append(_transfer_view(job_id, instance, status, stats, rows))
         return sorted(transfers, key=lambda row: (row["status"] == "running", len(row["id"]), row["id"]),
                       reverse=True)

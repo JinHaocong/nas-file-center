@@ -55,12 +55,19 @@ async function ready() {
   throw Error('Vite preview was not ready');
 }
 function fixture(url, useWatchFixture) {
-  const path = new URL(url).pathname;
+  const { pathname: path, searchParams } = new URL(url);
   if (path === '/api/auth/me') {
     return { id: 1, username: 'visual-read-only-admin', role: 'admin', is_admin: true };
   }
-  if (path === '/api/tasks') return { items: useWatchFixture ? [watchedTask, task] : [task],
-    total: useWatchFixture ? 2 : 1, page: 1, page_size: 50 };
+  if (path === '/api/tasks') {
+    const state = searchParams.get('status');
+    const kind = searchParams.get('job_type');
+    const page = Number(searchParams.get('page') || 1);
+    const pageSize = Number(searchParams.get('page_size') || 50);
+    const items = (useWatchFixture ? [watchedTask, task] : [task])
+      .filter(item => (!state || item.status === state) && (!kind || item.job_type === kind));
+    return { items: items.slice((page - 1) * pageSize, page * pageSize), total: items.length, page, page_size: pageSize };
+  }
   if (path === '/api/tasks/42') return task;
   if (path === '/api/tasks/' + watchedTask.id) return watchedTask;
   if (/^\/api\/tasks\/\d+\/logs$/.test(path)) return { items: [], total: 0, page: 1, page_size: 50 };
@@ -97,14 +104,35 @@ async function auditTaskMonitor(page, width) {
   await sheet.waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.activeElement?.id === 'nfc-task-queue');
   assert.equal(new URL(page.url()).search, '?return=keep');
-  await row.getByRole('button', { name: id, exact: true }).click();
+  const opener = width < 768 ? row.locator('[data-task-detail]') : row.getByRole('button', { name: id, exact: true });
+  await opener.click();
   await sheet.getByText(expectedPath, { exact: true }).waitFor();
-  const opener = row.getByText(id, { exact: true });
   await opener.evaluate(button => { button.style.display = 'none'; });
   await sheet.getByRole('button', { name: '关闭详情抽屉' }).click();
   await sheet.waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.activeElement?.id === 'nfc-task-queue');
   assert.equal(new URL(page.url()).search, '?return=keep');
+}
+
+/** Filter estimates query the server. Only applying the draft changes the visible ledger URL. */
+async function auditMobileTaskFilters(page) {
+  await page.goto(BASE_URL + '/tasks?page=2&page_size=1', { waitUntil: 'domcontentloaded' });
+  const trigger = page.getByRole('button', { name: '任务筛选与更多操作', exact: true });
+  const filter = page.locator('.nfc-task-toolbar-sheet');
+  await trigger.click();
+  await filter.getByRole('button', { name: '查看 2 项', exact: true }).click();
+  await filter.waitFor({ state: 'hidden' });
+  assert.equal(new URL(page.url()).searchParams.get('page'), '2', 'An unchanged draft preserves the current page');
+  await trigger.click();
+  await filter.locator('[data-task-status="completed"]').click();
+  await filter.locator('#nfc-task-type-filter').selectOption('fclones-scan');
+  assert.equal(new URL(page.url()).searchParams.get('status'), null);
+  await filter.getByRole('button', { name: '查看 1 项', exact: true }).click();
+  await filter.waitFor({ state: 'hidden' });
+  const params = new URL(page.url()).searchParams;
+  assert.equal(params.get('status'), 'completed');
+  assert.equal(params.get('job_type'), 'fclones-scan');
+  assert.equal(params.get('page'), null);
 }
 /** Audit the mounted dialog after Radix registers its pointer layer. */
 async function inspect(page, theme, width, mode) {
@@ -368,6 +396,7 @@ try {
         await page.waitForFunction(opener => document.activeElement === opener, historyOpener);
         if ((width === 390 && theme.mode === 'light') || (width === 1440 && theme.mode === 'dark')) {
           useWatchFixture = true;
+          if (width === 390) await auditMobileTaskFilters(page);
           await auditTaskMonitor(page, width);
         }
         assert.deepEqual(writes, [], 'Browser must not submit any mutating API request');

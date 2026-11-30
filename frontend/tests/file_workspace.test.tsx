@@ -163,7 +163,9 @@ test('file workspace opens directories deliberately and Back restores the parent
   const params = () => new URLSearchParams(view.root.findByType('output').children.join(''));
   const entry = () => view.root.findByProps({ title: album, type: 'button' });
   const workspaceWindow = view.root.findByProps({ className: 'nfc-file-workspace-window' });
-  assert.equal(workspaceWindow.findByProps({ 'aria-label': '文件空间工具' }).type, 'div');
+  const center = workspaceWindow.findByProps({ 'aria-label': '当前目录' });
+  assert.equal(center.findByProps({ 'aria-label': '文件空间工具' }).type, 'div');
+  assert.ok(center.findAllByType('h2').some(node => node.children.join('') === '文件清单'));
   assert.equal(workspaceWindow.findByProps({ 'aria-label': '文件列表' }).type, 'div');
   assert.equal(view.root.findByType('h1').children.join(''), '文件空间');
   assert.equal(view.root.findByProps({ 'aria-label': '列表视图', type: 'button' }).props['aria-pressed'], true);
@@ -309,8 +311,11 @@ test('the folder inspector uses the selected directory overview and skips unboun
   await act(settle);
   assert.deepEqual(paths, [album]);
   const inspector = view.root.findByProps({ className: 'nfc-file-workspace-inspector' });
-  assert.ok(inspector.findAllByType('dd').some(node => node.children.join('') === '268 张图 · 2 段视频'));
-  assert.ok(inspector.findAllByType('dd').some(node => node.children.join('') === '3.00 KB'));
+  const metrics = inspector.findByProps({ 'aria-label': '目录统计' });
+  assert.deepEqual(metrics.findAllByType('dt').map(node => node.children.join('')), ['图片', '视频', '占用']);
+  assert.deepEqual(metrics.findAllByType('dd').map(node => node.children.join('')), ['268 张', '2 个', '3.00 KB']);
+  assert.ok(view.root.findByProps({ title: album, type: 'button' }).findAllByType('small')
+    .some(node => node.children.join('') === '268 张图片 · 2 个视频'));
 });
 
 test('closing the desktop inspector leaves the list anchored and immediately hides its controls from keyboard navigation', async t => {

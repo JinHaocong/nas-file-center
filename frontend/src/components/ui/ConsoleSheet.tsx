@@ -12,6 +12,7 @@ interface Props {
   description?: string;
   children: React.ReactNode;
   className?: string;
+  leadingIcon?: React.ReactNode;
   titleAside?: React.ReactNode;
   footer?: React.ReactNode;
   dismissDisabled?: boolean;
@@ -23,7 +24,7 @@ interface Props {
 /** Right-aligned Radix sheet with controlled close and accessible focus behavior. */
 export const ConsoleSheet: React.FC<Props> = ({
   open, onClose, title, description, children, className = '',
-  titleAside, footer, dismissDisabled = false, returnFocusFallback, mobileDetents = false, mobileBackdrop,
+  leadingIcon, titleAside, footer, dismissDisabled = false, returnFocusFallback, mobileDetents = false, mobileBackdrop,
 }) => {
   // Controlled Sheets have no Dialog.Trigger, so remember the active launcher
   // before the portal moves keyboard focus into the inspector.
@@ -75,6 +76,7 @@ export const ConsoleSheet: React.FC<Props> = ({
             {mobileDetents ? <button type="button" className="nfc-v2-sheet-grabber"
               aria-label={full ? '收至半屏' : '展开至全屏'} aria-expanded={full} aria-controls={bodyId}
               {...handle} /> : <span className="nfc-v2-sheet-handle" aria-hidden="true" />}
+            {leadingIcon}
             <div className="nfc-v2-sheet-heading">
               <div className="nfc-v2-sheet-title-row">
                 <Dialog.Title>{title}</Dialog.Title>

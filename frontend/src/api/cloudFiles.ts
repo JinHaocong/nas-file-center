@@ -55,6 +55,7 @@ export interface CloudTransfer extends Omit<NewCloudTransfer, 'remote'> {
   files: CloudTransferFile[];
   can_cancel: boolean;
   can_delete: boolean;
+  completion_statistics?: { files: number; bytes: number };
   verification?: {
     source_id: string;
     remote_root: string;

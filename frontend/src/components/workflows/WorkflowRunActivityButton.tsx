@@ -8,7 +8,7 @@ import { ProgressMotionTrack } from '../ui/ProgressMotionTrack';
 import {
   useWorkflowRunActivity, workflowRunActive, workflowRunDirectoryName, workflowRunExecutionEnded, workflowRunStage,
 } from './WorkflowRunActivity';
-import { WorkflowRunReceiptBody, WorkflowRunReceiptFooter, workflowRunPercent } from './WorkflowRunReceipt';
+import { WorkflowRunReceiptBody, WorkflowRunReceiptFooter, WorkflowRunReceiptIcon, workflowRunPercent } from './WorkflowRunReceipt';
 
 /** Reopen the same receipt from the header or the mobile task dock. */
 export function WorkflowRunActivityButton({ compact = false }: { compact?: boolean }) {
@@ -90,7 +90,7 @@ export function WorkflowRunActivityButton({ compact = false }: { compact?: boole
       </ul>
     </section>}
     {opened && <ConsoleSheet open onClose={close} title="运行工作流" mobileDetents
-      description={workflowRunExecutionEnded(opened) ? '本次目录与执行结果' : '本次目录与执行进度'}
+      leadingIcon={<WorkflowRunReceiptIcon />} description="本次目录与执行结果"
       className="nfc-workflow-quick-run nfc-workflow-run-receipt" returnFocusFallback={() => trigger.current}
       footer={<WorkflowRunReceiptFooter receipt={opened.receipt} onClose={close} />}>
       <WorkflowRunReceiptBody receipt={opened.receipt} />

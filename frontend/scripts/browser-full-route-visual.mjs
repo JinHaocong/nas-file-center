@@ -569,7 +569,16 @@ try {
             const page = document.querySelector('.nfc-v2-tasks-page');
             const filter = page?.querySelector('.nfc-v2-task-filter-bar');
             const list = page?.querySelector('.nfc-mobile-record-list');
-            const card = list?.querySelector('.nfc-task-mobile-card');
+            const card = list?.querySelector('.nfc-task-mobile-history-rows');
+            const row = list?.querySelector('.nfc-task-mobile-card');
+            const active = list?.querySelector('.nfc-task-mobile-card[data-task-running]');
+            const swatch = document.createElement('span');
+            swatch.style.cssText = 'display:none;color:var(--studio-paper)';
+            page?.append(swatch);
+            const paper = getComputedStyle(swatch).color;
+            swatch.style.color = 'var(--nfc-tint-soft)';
+            const activeSurface = getComputedStyle(swatch).color;
+            swatch.remove();
             const read = node => node ? {
               background: getComputedStyle(node).backgroundColor,
               backgroundImage: getComputedStyle(node).backgroundImage,
@@ -579,36 +588,39 @@ try {
               borderWidth: getComputedStyle(node).borderTopWidth,
             } : null;
             return {
-              filter: read(filter), list: read(list), card: read(card),
+              filter: read(filter), list: read(list), card: read(card), row: read(row), active: read(active), paper, activeSurface,
               cardContained: !!list && !!card &&
                 card.getBoundingClientRect().left >= list.getBoundingClientRect().left &&
                 card.getBoundingClientRect().right <= list.getBoundingClientRect().right,
+              rowContained: !!list && !!row &&
+                row.getBoundingClientRect().left >= list.getBoundingClientRect().left &&
+                row.getBoundingClientRect().right <= list.getBoundingClientRect().right,
               inheritedW2Surface: page && getComputedStyle(page)
                 .getPropertyValue('--nfc-w2-surface').trim(),
             };
           });
           const required = theme.effective === 'dark'
             ? 'rgb(36, 36, 34)' : 'rgb(255, 255, 255)';
-          const cardNeutralComposite = !!taskPaint.card &&
-            (taskPaint.card.background === required ||
-              taskPaint.card.background === 'rgba(0, 0, 0, 0)');
+          const cardNeutralComposite = taskPaint.card?.background === taskPaint.paper;
           audit.tasksFilterNeutralPaint = { ...taskPaint, required, cardNeutralComposite };
           // Mock Tasks can have zero jobs: an absent mobile list/card
           // is legitimate, but an existing list or card MUST be neutral.
           if (!taskPaint.filter ||
-              taskPaint.filter.background !== required ||
+              taskPaint.filter.background !== (width <= 767 ? 'rgba(0, 0, 0, 0)' : required) ||
               taskPaint.filter.backgroundImage !== 'none' ||
               taskPaint.filter.width <= 100 || taskPaint.filter.height <= 40 ||
               (width <= 767 && taskPaint.list && (
-                taskPaint.list.background !== required ||
+                taskPaint.list.background !== 'rgba(0, 0, 0, 0)' ||
                 taskPaint.list.backgroundImage !== 'none' ||
                 taskPaint.list.width <= 100 || taskPaint.list.height <= 40 ||
-                !taskPaint.card || !cardNeutralComposite ||
-                taskPaint.card.backgroundImage !== 'none' ||
-                !taskPaint.cardContained ||
-                taskPaint.card.borderStyle !== 'solid' ||
-                taskPaint.card.borderWidth === '0px' ||
-                taskPaint.card.width <= 100 || taskPaint.card.height <= 40
+                !taskPaint.row || !taskPaint.rowContained ||
+                (taskPaint.active && taskPaint.active.background !== taskPaint.activeSurface) ||
+                (taskPaint.card && (!cardNeutralComposite ||
+                  taskPaint.card.backgroundImage !== 'none' ||
+                  !taskPaint.cardContained ||
+                  taskPaint.card.borderStyle !== 'solid' ||
+                  taskPaint.card.borderWidth === '0px' ||
+                  taskPaint.card.width <= 100 || taskPaint.card.height <= 40))
               ))) {
             problems.push('Tasks filter/mobile list inherited non-neutral navy paint: ' +
               JSON.stringify({ width, theme: themeLabel, ...audit.tasksFilterNeutralPaint }));
@@ -1286,6 +1298,7 @@ try {
             ? tab.getByRole('button', { name: '任务筛选与更多操作', exact: true })
             : null;
           await options?.click();
+          if (item.id === 'tasks' && width <= 767) await tab.locator('.nfc-task-extra-states > summary').click();
           audit.nativeSelectFocus = [];
           for (const [selector, accessibleName] of targets) {
             const control = tab.locator(selector);

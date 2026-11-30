@@ -118,7 +118,7 @@ export const LoginPage: React.FC = () => {
         </section>
       </div>
 
-      <footer className="nfc-login-footer">NAS File Center v2.0.13</footer>
+      <footer className="nfc-login-footer">NAS File Center v2.0.14</footer>
     </main>
   );
 };

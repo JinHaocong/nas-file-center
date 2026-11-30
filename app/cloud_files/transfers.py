@@ -94,4 +94,6 @@ def transfer_view(provider, record, config, *, instance=None, destination=None) 
             "source_id": str(config.openlist_source.id), "remote_root": record["source_path"].lstrip("/"),
             "local_root": str(PurePosixPath(mapped) / name),
         }
+    if provider == "rclone" and status == "completed" and record.get("completion_statistics"):
+        result["completion_statistics"] = record["completion_statistics"]
     return result

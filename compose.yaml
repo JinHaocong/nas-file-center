@@ -1,7 +1,7 @@
 name: nas-file-center
 
 x-common: &common
-  image: nas-file-center:2.0.13
+  image: nas-file-center:2.0.14
   build:
     context: .
     args:

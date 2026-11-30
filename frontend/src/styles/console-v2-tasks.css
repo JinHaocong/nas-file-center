@@ -553,3 +553,241 @@
 @media (prefers-reduced-motion: reduce) {
   .nfc-v2-progress-spinner { animation: none; border-top-color: var(--v2-indigo); }
 }
+
+/* Compact task workspace and its portaled mobile maintenance surfaces. */
+@media (max-width: 767px) {
+  .nfc-studio .nfc-app-main .nfc-workspace-frame > .nfc-page-content > .nfc-v2-tasks-page {
+    row-gap: 13px !important;
+  }
+  .nfc-studio .nfc-app-main .nfc-v2-tasks-page > .nfc-page-header {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .nfc-studio .nfc-app-main .nfc-v2-tasks-page .nfc-page-header-copy { flex: 1 1 auto; min-inline-size: 0; inline-size: auto; }
+  .nfc-studio .nfc-app-main .nfc-v2-tasks-page .nfc-page-actions { width: auto; padding: 0; align-self: center; }
+  .nfc-studio .nfc-app-main .nfc-v2-tasks-page .nfc-page-actions .nfc-console-button { inline-size: 40px; min-block-size: 40px; }
+  .nfc-studio .nfc-app-main .nfc-v2-tasks-page .nfc-page-title { font-size: 25px !important; font-weight: 780; }
+  .nfc-v2-tasks-page .nfc-page-description { margin-block-start: 2px; color: var(--studio-muted); font-size: 11px; }
+  .nfc-studio .nfc-v2-tasks-page .nfc-task-queue-panel,
+  .nfc-studio .nfc-v2-tasks-page .nfc-task-queue-panel > .nfc-data-panel-body {
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .nfc-studio .nfc-v2-tasks-page .nfc-task-history-toolbar { background: transparent; border: 0; }
+  .nfc-studio .nfc-v2-tasks-page .nfc-v2-task-filter-bar {
+    padding: 0 !important;
+    gap: 9px !important;
+    background: transparent !important;
+    border: 0 !important;
+    overflow: visible;
+  }
+  .nfc-v2-tasks-page .nfc-task-queue-tools { gap: 6px; inline-size: 100%; margin-inline-start: 0; }
+  .nfc-v2-tasks-page .nfc-task-search-scope { display: none; }
+  .nfc-v2-tasks-page .nfc-task-toolbar-trigger { padding-inline: 9px; gap: 6px; }
+  .nfc-v2-tasks-page .nfc-task-toolbar-trigger .nfc-console-button-label { display: flex; align-items: center; gap: 5px; }
+  .nfc-task-filter-badge {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 17px;
+    block-size: 17px;
+    border-radius: 5px;
+    color: var(--nfc-tint);
+    background: var(--nfc-tint-soft);
+    font-size: 10px;
+  }
+  .nfc-v2-tasks-page .nfc-v2-task-filter-bar > .nfc-record-segments { inline-size: 100%; }
+  :is(.nfc-v2-tasks-page, .nfc-task-toolbar-sheet) .nfc-record-segments > button {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    min-block-size: 33px;
+    padding-inline: 4px;
+  }
+  .nfc-v2-tasks-page .nfc-task-history-summary { margin-block: 4px 0; padding: 0; }
+  .nfc-v2-tasks-page .nfc-task-history-summary:not([data-mobile-visible]) { display: none; }
+  .nfc-studio .nfc-app-main .nfc-v2-tasks-page .nfc-mobile-record-list {
+    padding: 12px 0 0;
+    gap: 14px;
+    background: transparent;
+    border: 0;
+  }
+  .nfc-v2-tasks-page .nfc-task-mobile-live { display: grid; gap: 7px; }
+  .nfc-studio .nfc-v2-tasks-page .nfc-task-mobile-card {
+    position: relative;
+    min-width: 0;
+    margin: 0 !important;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--studio-paper);
+  }
+  .nfc-task-mobile-history-rows {
+    border: 1px solid var(--studio-line);
+    border-radius: var(--nfc-radius-inner);
+    background: var(--studio-paper);
+  }
+  .nfc-task-mobile-history-rows .nfc-task-mobile-card + .nfc-task-mobile-card { border-block-start: 1px solid var(--studio-line); }
+  .nfc-task-mobile-history-rows .nfc-task-mobile-card:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+  .nfc-task-mobile-history-rows .nfc-task-mobile-card:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
+  .nfc-task-mobile-history > header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin: 0 1px 7px;
+    color: var(--studio-muted);
+    font-size: 11px;
+  }
+  .nfc-task-mobile-history > header h2 { margin: 0; color: var(--studio-ink); font-size: 13px; font-weight: 780; }
+  .nfc-studio .nfc-v2-tasks-page .nfc-task-mobile-card[data-task-running] {
+    padding: 0 10px 8px;
+    border: 1px solid var(--nfc-tint-line);
+    border-radius: var(--nfc-radius-inner);
+    --nfc-meter-height: 4px;
+    --nfc-meter-track: var(--nfc-tint-line);
+    background: var(--nfc-tint-soft) !important;
+  }
+  .nfc-task-mobile-entry {
+    inline-size: 100%;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-block-size: 51px;
+    padding: 8px 9px;
+    color: var(--studio-ink);
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    text-align: start;
+    cursor: pointer;
+  }
+  .nfc-task-mobile-entry:focus-visible { outline: 2px solid var(--nfc-tint); outline-offset: -2px; }
+  .nfc-task-mobile-entry:active { background: color-mix(in srgb, var(--nfc-tint-soft) 60%, transparent); }
+  .nfc-task-mobile-entry > svg { flex: none; color: var(--studio-muted); }
+  .nfc-v2-tasks-page .nfc-task-mobile-entry .nfc-task-row-icon {
+    border-color: transparent;
+    inline-size: 31px;
+    block-size: 31px;
+    border-radius: 8px;
+  }
+  .nfc-task-mobile-entry-copy { flex: 1; min-inline-size: 0; }
+  .nfc-task-mobile-entry-copy > strong, .nfc-task-mobile-entry-meta {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nfc-task-mobile-entry-copy > strong { font-size: 12px; font-weight: 760; }
+  .nfc-task-mobile-entry-meta { margin-block-start: 2px; color: var(--studio-muted); font-size: 10.5px; }
+  .nfc-task-mobile-entry-id { white-space: nowrap; }
+  .nfc-task-mobile-entry .nfc-status-badge {
+    flex: none;
+    padding: 0;
+    gap: 4px;
+    min-block-size: auto;
+    background: transparent;
+    border-color: transparent;
+    font-size: 10.5px;
+  }
+  .nfc-task-mobile-entry .nfc-status-dot { inline-size: 5px; block-size: 5px; }
+  .nfc-task-mobile-card[data-task-running] .nfc-task-mobile-entry { padding-inline: 0 36px; min-block-size: 49px; }
+  .nfc-task-mobile-card[data-task-running] .nfc-task-mobile-entry:has(.nfc-status-badge) { padding-inline-end: 0; }
+  .nfc-task-mobile-card[data-task-running] .nfc-mobile-record-progress { display: grid; margin: 1px 0 0; }
+  .nfc-task-mobile-card[data-task-running] .nfc-task-progress,
+  .nfc-task-mobile-progress-state { grid-area: 1 / 1; }
+  .nfc-task-mobile-card[data-task-running] .nfc-v2-progress-percent {
+    position: absolute;
+    inset-block-start: 11px;
+    inset-inline-end: 10px;
+    pointer-events: none;
+    color: var(--nfc-tint);
+    font-size: 16px;
+    font-weight: 790;
+  }
+  .nfc-v2-tasks-page .nfc-task-mobile-card[data-task-running] .nfc-task-progress-meta { color: var(--nfc-tint); margin-block-start: 5px; }
+  .nfc-task-mobile-card[data-task-running] .is-ledger-progress { min-block-size: 0; }
+  .nfc-task-mobile-progress-state {
+    align-self: end;
+    justify-self: end;
+    color: var(--nfc-tint);
+    font-size: 10px;
+    font-weight: 710;
+  }
+  .nfc-task-mobile-card:not([data-task-running]) .nfc-mobile-record-progress { margin: 0 9px 7px 48px; }
+  .nfc-v2-tasks-page .nfc-task-mobile-card .nfc-task-inline-feedback { margin: 0 8px 7px; }
+  .nfc-task-mobile-card[data-task-running] .nfc-mobile-record-actions { margin-block-start: 5px; }
+  .nfc-task-toolbar-sheet .nfc-v2-sheet-header { padding-inline: 14px; }
+  .nfc-task-toolbar-sheet .nfc-v2-sheet-body { padding: 12px 14px; }
+  .nfc-task-toolbar-sheet .nfc-task-toolbar-filters { margin-block-end: 10px; gap: 9px; }
+  .nfc-task-state-field { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 5px 8px; }
+  .nfc-task-state-field > .nfc-record-segments { grid-column: 1 / -1; inline-size: 100%; }
+  .nfc-task-sheet-field-label { font-size: 11px; font-weight: 760; color: var(--studio-muted); }
+  .nfc-task-extra-states { display: contents; }
+  .nfc-task-extra-states > summary {
+    justify-self: end;
+    display: flex;
+    min-block-size: 28px;
+    align-items: center;
+    gap: 3px;
+    color: var(--studio-muted);
+    font-size: 10px;
+    cursor: pointer;
+  }
+  .nfc-task-extra-states > summary::-webkit-details-marker { display: none; }
+  .nfc-task-extra-states > .nfc-console-filter { grid-column: 1 / -1; min-width: 0; }
+  .nfc-task-toolbar-sheet .nfc-task-toolbar-filters .nfc-console-select { height: 36px; min-height: 36px; }
+  .nfc-task-toolbar-sheet .nfc-task-toolbar-actions { gap: 2px; }
+  .nfc-task-toolbar-sheet .nfc-task-toolbar-actions > .nfc-task-sheet-field-label { margin-block-end: 3px; }
+  .nfc-task-toolbar-sheet .nfc-task-toolbar-actions > .nfc-console-button,
+  .nfc-task-toolbar-sheet .nfc-task-worker-details > summary {
+    inline-size: 100%;
+    min-block-size: 38px;
+    padding: 0 5px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--studio-ink);
+    font-size: 11.5px;
+    justify-content: flex-start;
+    text-decoration: none;
+  }
+  .nfc-task-toolbar-sheet .nfc-task-toolbar-actions > .nfc-console-button:hover,
+  .nfc-task-toolbar-sheet .nfc-task-worker-details > summary:hover { background: var(--nfc-tint-soft); }
+  .nfc-task-toolbar-sheet .nfc-task-toolbar-actions > .nfc-console-button-danger { color: var(--studio-danger-ink); }
+  .nfc-task-toolbar-sheet .nfc-console-button-label:has(.nfc-task-maintenance-chevron) {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+  }
+  .nfc-task-toolbar-sheet .nfc-task-maintenance-chevron { margin-inline-start: auto; color: var(--studio-muted); }
+  .nfc-task-toolbar-footer { display: flex; inline-size: 100%; align-items: center; gap: 7px; }
+  .nfc-task-toolbar-footer .nfc-console-button { min-block-size: 38px; }
+  .nfc-task-toolbar-sheet .nfc-task-toolbar-footer > .nfc-console-button-primary { flex: 1; }
+  .nfc-task-visually-hidden {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .nfc-task-history-cleanup-compact.nfc-v2-dialog.nfc-maintenance-dialog { width: min(400px, calc(100vw - 24px)); }
+  .nfc-task-history-cleanup-compact.nfc-maintenance-dialog > .nfc-v2-dialog-heading { padding: 11px 12px 8px; }
+  .nfc-task-history-cleanup-compact.nfc-maintenance-dialog > .nfc-history-cleanup-stack { gap: 9px; padding: 2px 12px 10px; }
+  .nfc-task-history-cleanup-compact .nfc-v2-dialog-icon { inline-size: 32px; block-size: 32px; border-radius: 8px; }
+  .nfc-task-history-cleanup-compact .nfc-v2-dialog-heading h2 { font-size: 15px; }
+  .nfc-task-history-cleanup-compact .nfc-v2-history-warning { padding: 7px; gap: 6px; }
+  .nfc-task-history-cleanup-compact .nfc-v2-history-statuses { gap: 4px; }
+  .nfc-task-history-cleanup-compact .nfc-v2-history-statuses legend { margin-block-end: 4px; color: var(--studio-muted); font-size: 10px; }
+  .nfc-task-history-cleanup-compact.nfc-maintenance-dialog .nfc-v2-history-statuses label { min-block-size: 36px; padding: 5px 8px; }
+  .nfc-task-cleanup-visible-count { margin-inline-start: auto; white-space: nowrap; color: var(--studio-muted); font-size: 10px; }
+  .nfc-task-history-cleanup-compact .nfc-v2-history-impacts { padding-block-start: 6px; font-size: 10px; }
+  .nfc-task-history-cleanup-compact .nfc-history-cleanup-list { margin-block: 1px 0; }
+  .nfc-task-history-cleanup-compact.nfc-maintenance-dialog > .nfc-v2-confirm-actions { padding: 8px 12px; }
+  .nfc-task-history-cleanup-compact.nfc-maintenance-dialog > .nfc-v2-confirm-actions > button { min-block-size: 38px; }
+}

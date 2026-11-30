@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { tasksApi } from '../../api/tasks';
 import type { TerminalTaskStatus } from '../../types/task';
 import { ConsoleButton } from '../ui/ConsoleButton';
@@ -8,8 +8,9 @@ import { ConsoleCheckbox } from '../ui/ConsoleCheckbox';
 import { ConsoleIcon } from '../ui/ConsoleIcon';
 import { useConsoleToast } from '../ui/ConsoleToast';
 import { formatReportCleanupFeedback } from './task_cleanup';
+import { useAuth } from '../../contexts/AuthContext';
 
-interface Props { onCleaned?: () => void; }
+interface Props { compact?: boolean; onCleaned?: () => void; }
 
 const TERMINAL_OPTIONS: { label: string; value: TerminalTaskStatus }[] = [
   { label: '已完成 (completed)', value: 'completed' },
@@ -17,7 +18,7 @@ const TERMINAL_OPTIONS: { label: string; value: TerminalTaskStatus }[] = [
   { label: '已取消 (cancelled)', value: 'cancelled' },
 ];
 
-export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
+export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCleaned }) => {
   const [open, setOpen] = useState(false);
   const [selectedStatuses, setSelectedStatuses] = useState<TerminalTaskStatus[]>([
     'completed', 'failed', 'cancelled',
@@ -28,12 +29,20 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
   const returnFocusTarget = useRef<HTMLElement | null>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const toast = useConsoleToast();
+  const { data: visibleTotals, isFetching: totalsLoading, isError: totalsError } = useQuery({
+    queryKey: ['taskCleanupVisibleTotals', user?.id, user?.role],
+    enabled: compact && open,
+    retry: false,
+    queryFn: () => Promise.all(TERMINAL_OPTIONS.map(option =>
+      tasksApi.listTasks({ page: 1, pageSize: 1, status: option.value }).then(({ total }) => total))),
+  });
 
   const handleOpen = (event?: React.MouseEvent<HTMLButtonElement>) => {
     if (submitting.current) return;
     event?.currentTarget.focus({ preventScroll: true });
-    setSelectedStatuses(['completed', 'failed', 'cancelled']);
+    setSelectedStatuses(compact ? ['completed'] : ['completed', 'failed', 'cancelled']);
     setOpen(true);
   };
 
@@ -45,6 +54,8 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
       toast.success(feedback ? `${message}，${feedback}` : message);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['tasksList'] }),
+        queryClient.invalidateQueries({ queryKey: ['tasksFilterEstimate'] }),
+        queryClient.invalidateQueries({ queryKey: ['taskCleanupVisibleTotals'], refetchType: 'none' }),
         queryClient.invalidateQueries({ queryKey: ['recentTasks'] }),
         queryClient.invalidateQueries({ queryKey: ['taskDetail'] }),
         queryClient.invalidateQueries({ queryKey: ['taskLogs'] }),
@@ -87,8 +98,10 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
   return (
     <>
       <ConsoleButton variant="danger"
-        leadingIcon={<ConsoleIcon name="archive" size={16} />} onClick={handleOpen}>
-        清理历史
+        aria-label={compact ? '清理历史' : undefined}
+        leadingIcon={<ConsoleIcon name={compact ? 'trash' : 'archive'} size={16} />} onClick={handleOpen}>
+        {compact ? '清理历史任务' : '清理历史'}
+        {compact && <ConsoleIcon name="chevron-right" size={13} className="nfc-task-maintenance-chevron" />}
       </ConsoleButton>
       <Dialog.Root open={open} onOpenChange={next => {
         if (!cleanupMutation.isPending && !submitting.current) setOpen(next);
@@ -96,7 +109,8 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
         <Dialog.Portal>
           <Dialog.Overlay className="nfc-v2-dialog-overlay nfc-v2-confirm-overlay" />
           <Dialog.Content
-            className="nfc-v2-dialog nfc-v2-history-dialog nfc-overlay-modal nfc-history-cleanup-modal nfc-task-history-cleanup-modal nfc-maintenance-dialog"
+            className={'nfc-v2-dialog nfc-v2-history-dialog nfc-overlay-modal nfc-history-cleanup-modal nfc-task-history-cleanup-modal nfc-maintenance-dialog' +
+              (compact ? ' nfc-task-history-cleanup-compact' : '')}
             aria-busy={cleanupMutation.isPending || undefined}
             onOpenAutoFocus={event => {
               const active = document.activeElement;
@@ -122,11 +136,13 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
           >
             <header className="nfc-v2-dialog-heading">
               <span className="nfc-v2-dialog-icon is-danger">
-                <ConsoleIcon name="shield-check" size={20} />
+                <ConsoleIcon name={compact ? 'trash' : 'shield-check'} size={20} />
               </span>
               <div>
                 <Dialog.Title>清理任务历史</Dialog.Title>
-                <Dialog.Description className="nfc-maintenance-subtitle">清理选中终态的任务记录和可安全回收的智能整理报告。</Dialog.Description>
+                <Dialog.Description className={compact ? 'nfc-task-visually-hidden' : 'nfc-maintenance-subtitle'}>
+                  清理选中终态的任务记录和可安全回收的智能整理报告。
+                </Dialog.Description>
               </div>
               <button type="button" className="nfc-v2-dialog-close"
                 disabled={cleanupMutation.isPending} aria-label="关闭历史清理窗口"
@@ -136,20 +152,23 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ onCleaned }) => {
             <div className="nfc-v2-history-body nfc-history-cleanup-stack">
               <div className="nfc-v2-history-warning" role="note">
                 <ConsoleIcon name="shield-check" size={18} />
-                <div><strong>清理范围说明</strong>
-                  <p>清理适用于所有符合所选终态的任务，包括其他分页和任务类型。</p>
+                <div><strong>{compact ? '清理所选的任务记录，媒体文件将保留。' : '清理范围说明'}</strong>
+                  <p>{compact ? '范围包括其他分页和任务类型中的所选状态。' : '清理适用于所有符合所选终态的任务，包括其他分页和任务类型。'}</p>
                 </div>
               </div>
 
               <fieldset className="nfc-v2-history-statuses">
-                <legend>选择要清理的历史任务状态：</legend>
-                {TERMINAL_OPTIONS.map(option => (
+                <legend>{compact ? '选择状态 · 当前可见记录' : '选择要清理的历史任务状态：'}</legend>
+                {TERMINAL_OPTIONS.map((option, index) => (
                   <label key={option.value}>
                     <ConsoleCheckbox value={option.value}
                       checked={selectedStatuses.includes(option.value)}
                       disabled={cleanupMutation.isPending}
                       onCheckedChange={checked => toggle(option.value, checked)} />
-                    <span>{option.label}</span>
+                    <span>{compact ? option.label.split(' ')[0] : option.label}</span>
+                    {compact && <small className="nfc-task-cleanup-visible-count">
+                      {!totalsLoading && !totalsError && visibleTotals ? `${visibleTotals[index].toLocaleString()} 条` : '—'}
+                    </small>}
                   </label>
                 ))}
               </fieldset>

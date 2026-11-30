@@ -19,8 +19,8 @@ import {
   quickRunSubmissionUnknown, readPendingQuickRun, rememberPendingQuickRun, type QuickRunSelection,
 } from './workflowQuickRunState';
 
-import { useWorkflowRunActivity, useWorkflowRunSnapshot, workflowRunExecutionEnded, type WorkflowRunReceipt } from './WorkflowRunActivity';
-import { WorkflowRunPreview, WorkflowRunReceiptBody, WorkflowRunReceiptFooter } from './WorkflowRunReceipt';
+import { useWorkflowRunActivity, type WorkflowRunReceipt } from './WorkflowRunActivity';
+import { WorkflowRunPreview, WorkflowRunReceiptBody, WorkflowRunReceiptFooter, WorkflowRunReceiptIcon } from './WorkflowRunReceipt';
 import type { WorkflowListItem, WorkflowPreviewResponse, WorkflowQuickRunRequest } from '../../types/workflow';
 
 interface WorkflowQuickRunSheetProps {
@@ -54,7 +54,6 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, account }
   const [chosenDirectory, setChosenDirectory] = useState(directory ?? '');
   const [chosenWorkflow, setChosenWorkflow] = useState(sqliteIdText(workflow?.id) ?? '');
   const [acknowledgement, setAcknowledgement] = useState<WorkflowRunReceipt | null>(null);
-  const executionEnded = workflowRunExecutionEnded(useWorkflowRunSnapshot(acknowledgement?.jobId));
   const activity = useWorkflowRunActivity();
   const closeReceipt = useRef<HTMLElement | null>(null);
   const [submitIssue, setSubmitIssue] = useState<StructuredApiError | null>(null);
@@ -164,7 +163,8 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, account }
 
   return (
     <ConsoleSheet open={open} onClose={onClose} title="运行工作流" mobileDetents
-      description={acknowledgement ? (executionEnded ? '本次目录与执行结果' : '本次目录与执行进度')
+      leadingIcon={acknowledgement ? <WorkflowRunReceiptIcon /> : undefined}
+      description={acknowledgement ? '本次目录与执行结果'
         : '本次目录只用于当前任务，工作流规则依据已保存版本。'}
       className={'nfc-workflow-quick-run' + (acknowledgement ? ' nfc-workflow-run-receipt' : '')} dismissDisabled={busy}
       footer={acknowledgement ? <WorkflowRunReceiptFooter receipt={acknowledgement} onClose={onClose} closeRef={closeReceipt} /> : <>

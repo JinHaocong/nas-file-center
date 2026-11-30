@@ -74,7 +74,9 @@ interface WorkspaceInspectionProps {
   current: string;
   entry?: DirectoryItem;
   onClose?: () => void;
+  titleActions?: React.ReactNode;
   actions?: React.ReactNode;
+  actionError?: string;
   storageRoot?: boolean;
   overview?: DirectoryOverview | null;
   pointerArea?: RefObject<HTMLElement>;
@@ -82,9 +84,9 @@ interface WorkspaceInspectionProps {
 }
 
 /** Make the media mix readable even when the selection contains no photos or videos. */
-function overviewContents(overview: DirectoryOverview) {
-  const media = [overview.images ? `${overview.images.toLocaleString()} 张图` : '',
-    overview.videos ? `${overview.videos.toLocaleString()} 段视频` : ''].filter(Boolean);
+function overviewContents(overview: DirectoryOverview, desktop = false) {
+  const media = [overview.images ? `${overview.images.toLocaleString()} ${desktop ? '张图片' : '张图'}` : '',
+    overview.videos ? `${overview.videos.toLocaleString()} ${desktop ? '个视频' : '段视频'}` : ''].filter(Boolean);
   return media.join(' · ') || `${overview.files.toLocaleString()} 个文件`;
 }
 
@@ -100,7 +102,7 @@ function inspectionType(entry: DirectoryItem | undefined, mobile: boolean) {
 }
 
 /** Keep a readable identity, cover and verified facts in both inspector layouts. */
-function WorkspaceInspection({ current, entry, onClose, actions,
+function WorkspaceInspection({ current, entry, onClose, titleActions, actions, actionError,
   storageRoot, overview, pointerArea, mobile = false }: WorkspaceInspectionProps) {
   const detailArea = useRef<HTMLDivElement>(null);
   const path = entry?.path ?? current;
@@ -108,14 +110,20 @@ function WorkspaceInspection({ current, entry, onClose, actions,
   const modified = workspaceEntryModified(entry?.mtime_ns);
   const cover = entry && entry.type !== 'symlink' && <div className="nfc-file-workspace-detail-cover">
     <MediaThumbnail path={path} kind={directory ? 'directory' : 'file'} size="cover" />
+    {onClose && directory && <span className="nfc-file-workspace-cover-caption">
+      <ConsoleIcon name="image" size={12} />目录预览
+    </span>}
   </div>;
   const image = mobile && entry?.type === 'file' && mediaThumbnailKind(path) === 'image';
   return <div ref={detailArea} className="nfc-file-workspace-detail">
     {onClose && <header className="nfc-file-workspace-inspector-bar">
       <span>{directory ? '目录详情' : '文件详情'}</span>
-      <button type="button" className="nfc-file-workspace-icon" aria-label="关闭目录详情" title="收起详情" onClick={onClose}>
-        <ConsoleIcon name="x" size={17} />
-      </button>
+      <div className="nfc-file-workspace-inspector-tools">
+        {titleActions}
+        <button type="button" className="nfc-file-workspace-icon" aria-label="关闭目录详情" title="收起详情" onClick={onClose}>
+          <ConsoleIcon name="x" size={17} />
+        </button>
+      </div>
     </header>}
     <div key={path} className="nfc-file-workspace-detail-body">
       {!mobile && cover}
@@ -125,8 +133,15 @@ function WorkspaceInspection({ current, entry, onClose, actions,
       </div>
       {mobile && cover}
       {storageRoot && <StoragePreview label={pathName(current)} pointerArea={pointerArea ?? detailArea} />}
-      <dl>
-        {overview && <>
+      {onClose && overview && <dl className="nfc-file-workspace-detail-metrics" aria-label="目录统计"
+        title="统计此目录及其子目录，排除符号链接、系统目录和其他挂载点">
+        <div><dt>图片</dt><dd>{overview.images.toLocaleString()} 张</dd></div>
+        <div><dt>视频</dt><dd>{overview.videos.toLocaleString()} 个</dd></div>
+        <div><dt>占用</dt><dd>{formatBytes(overview.total_bytes)}</dd></div>
+      </dl>}
+      {actionError && <p className="nfc-file-workspace-copy-error" role="alert">{actionError}</p>}
+      <dl className="nfc-file-workspace-detail-metadata">
+        {!onClose && overview && <>
           <div className="nfc-file-workspace-detail-fact" title="统计此目录及其子目录，排除符号链接、系统目录和其他挂载点">
             <dt>包含</dt><dd>{overviewContents(overview)}</dd>
           </div>
@@ -135,8 +150,10 @@ function WorkspaceInspection({ current, entry, onClose, actions,
           </div>
         </>}
         {!directory && entry?.size != null && <div className="nfc-file-workspace-detail-fact"><dt>大小</dt><dd>{formatBytes(entry.size)}</dd></div>}
-        {modified && <div className="nfc-file-workspace-detail-fact"><dt>修改时间</dt><dd><time dateTime={modified.iso}>{modified.label}</time></dd></div>}
-        <div><dt>所在路径</dt><dd><CodePath value={path} copy={!directory} /></dd></div>
+        {modified && <div className="nfc-file-workspace-detail-fact"><dt>修改时间</dt><dd>
+          <time dateTime={modified.iso} title={modified.label}>{onClose ? modified.label.slice(0, 16) : modified.label}</time>
+        </dd></div>}
+        <div><dt>所在路径</dt><dd><CodePath value={path} copy={Boolean(onClose) || !directory} /></dd></div>
       </dl>
     </div>
     {actions && <footer className="nfc-file-workspace-detail-actions">{actions}</footer>}
@@ -442,6 +459,19 @@ export function FileWorkspace() {
     )) : <p>{kind === 'favorites' ? '还没有收藏' : '没有最近访问'}</p>;
   }
 
+  const directoryInspection = Boolean(inspectedPath && (!selection || selection.type === 'directory'));
+  const runWorkflow = directoryInspection && inspectedPath && currentQuery.isSuccess && !currentQuery.isPlaceholderData &&
+    <ConsoleButton size="sm" variant={isDesktop ? 'ghost' : 'primary'} leadingIcon={<ConsoleIcon name="workflow" size={15} />}
+      onClick={event => {
+        event.currentTarget.focus({ preventScroll: true });
+        savePosition();
+        setWorkflowDirectory(inspectedPath);
+      }}>运行工作流</ConsoleButton>;
+  const compareDirectories = <Link to="/directory-diff"><ConsoleIcon name="git-compare" size={16} />双目录对比</Link>;
+  const scanDuplicates = <Link to="/scans"><ConsoleIcon name="search" size={16} />精确去重</Link>;
+  const openOverview = <Link className="nfc-file-workspace-overview" to={'/dashboard?' + overview}>
+    <ConsoleIcon name="activity" size={16} />运行概览
+  </Link>;
   const locations = <div className="nfc-file-workspace-locations">
     <section aria-label="允许的根目录">
       {!isMobile && <h2>存储位置</h2>}
@@ -460,7 +490,7 @@ export function FileWorkspace() {
     </section>
     {isDesktop ? <>
       <section aria-label="收藏目录"><h2>收藏</h2>{historyRows('favorites')}</section>
-      <section aria-label="最近访问"><h2>最近使用</h2>{historyRows('recent')}</section>
+      {recent.data?.items.length !== 0 && <section aria-label="最近访问"><h2>最近使用</h2>{historyRows('recent')}</section>}
     </> : <section aria-label="目录访问记录">
       <div className="nfc-file-workspace-segment" role="group" aria-label="目录访问来源">
         <button type="button" aria-pressed={history === 'favorites'} onClick={() => setHistory('favorites')}>收藏</button>
@@ -469,24 +499,24 @@ export function FileWorkspace() {
       {historyRows(history)}
     </section>}
     <section aria-label="文件工具">
-      <h2>工作区</h2>
+      <h2>{isDesktop ? '相关操作' : '工作区'}</h2>
       <Link to={current ? organizerLink(current) : '/batch?operation=media-organize'} state={returnState} onClick={savePosition}>
         <ConsoleIcon name="layers" size={16} /> 整理预览
       </Link>
-      <Link to="/directory-diff"><ConsoleIcon name="git-compare" size={16} /> 双目录对比</Link>
-      <Link to="/scans"><ConsoleIcon name="search" size={16} /> 精确去重</Link>
+      {!isDesktop && <>{compareDirectories}{scanDuplicates}</>}
       <Link to="/tasks" state={returnState} onClick={savePosition}><ConsoleIcon name="clock" size={16} /> 任务记录</Link>
-      <Link className="nfc-file-workspace-overview" to={'/dashboard?' + overview}><ConsoleIcon name="activity" size={16} /> 运行概览</Link>
+      {isDesktop ? <>
+        {runWorkflow}
+        <details className="nfc-file-workspace-location-tools">
+          <summary><ConsoleIcon name="ellipsis" size={16} />更多工具</summary>
+          {parent && <button type="button" onClick={() => openDirectory(parent)}>
+            <ConsoleIcon name="arrow-up" size={16} />返回上一级
+          </button>}
+          {compareDirectories}{scanDuplicates}{openOverview}
+        </details>
+      </> : openOverview}
     </section>
   </div>;
-  const directoryInspection = Boolean(inspectedPath && (!selection || selection.type === 'directory'));
-  const runWorkflow = directoryInspection && inspectedPath && currentQuery.isSuccess && !currentQuery.isPlaceholderData &&
-    <ConsoleButton size="sm" variant="primary" leadingIcon={<ConsoleIcon name="play" size={15} />}
-      onClick={event => {
-        event.currentTarget.focus({ preventScroll: true });
-        savePosition();
-        setWorkflowDirectory(inspectedPath);
-      }}>运行工作流</ConsoleButton>;
   const extraActions = directoryInspection && inspectedPath &&
     <ConsoleOverflowActions key={inspectedPath} placement={isDesktop ? 'top' : 'bottom'}>{() => <>
       {favorites.isSuccess && <ConsoleButton size="sm" variant="ghost" aria-pressed={Boolean(favoriteItem)} disabled={favorite.isPending}
@@ -500,12 +530,11 @@ export function FileWorkspace() {
       <CopyWorkspacePath path={inspectedPath} />
     </>}</ConsoleOverflowActions>;
   const inspectionActions = directoryInspection && inspectedPath ? <>
-    {selection && <ConsoleButton size="sm" onClick={() => openDirectory(inspectedPath)}
+    {selection && <ConsoleButton size="sm" variant={isDesktop ? 'primary' : 'secondary'} onClick={() => openDirectory(inspectedPath)}
       leadingIcon={<ConsoleIcon name="folder-open" size={16} />}>打开目录</ConsoleButton>}
     <Link className="nfc-file-workspace-action" to={organizerLink(inspectedPath)} state={returnState} onClick={savePosition}>
       <ConsoleIcon name="layers" size={16} /> 预览整理
     </Link>
-    {isDesktop && extraActions}
   </> : selection && (isMobile || quickLookEntries.includes(selection)) ? <>
     {quickLookEntries.includes(selection) && <ConsoleButton variant="primary" size="sm"
       leadingIcon={<ConsoleIcon name="image" size={16} />} onClick={() => openQuickLook(selection)}>快速查看</ConsoleButton>}
@@ -514,8 +543,22 @@ export function FileWorkspace() {
     </ConsoleOverflowActions>}
   </> : null;
 
+  const cachedOverview = canReadOverview ? directoryOverview.data?.overview : undefined;
+  const actualOverview = (isDesktop ? keepDesktopInspection : showInspectionSheet) ? cachedOverview : undefined;
+  const selectedDirectorySummary = isDesktop && selection && cachedOverview ? {
+    path: selection.path, contents: overviewContents(cachedOverview, true), size: formatBytes(cachedOverview.total_bytes),
+  } : undefined;
+  const inspectorFavorite = isDesktop && directoryInspection && inspectedPath && favorites.isSuccess &&
+    <button type="button" className="nfc-file-workspace-icon" aria-pressed={Boolean(favoriteItem)}
+      disabled={favorite.isPending} aria-label={favoriteItem ? '取消收藏' : '收藏目录'}
+      title={favoriteItem ? '取消收藏' : '收藏目录'}
+      onClick={() => favorite.mutate({ path: inspectedPath, existing: favoriteItem })}>
+      <ConsoleIcon name="star" size={16} />
+    </button>;
   const inspection = current && <WorkspaceInspection current={current} entry={selection}
-    overview={canReadOverview && (isDesktop ? keepDesktopInspection : showInspectionSheet) ? directoryOverview.data?.overview : undefined}
+    overview={actualOverview} titleActions={inspectorFavorite}
+    actionError={isDesktop && favorite.isError && favorite.variables?.path === inspectedPath
+      ? getStructuredApiError(favorite.error).message : undefined}
     storageRoot={!selection && roots.includes(current)} actions={isDesktop ? inspectionActions : undefined}
     pointerArea={isDesktop ? workspaceArea : undefined}
     onClose={isDesktop ? closeInspector : undefined} mobile={isMobile} />;
@@ -572,9 +615,9 @@ export function FileWorkspace() {
       <div className="nfc-file-workspace-toolbar-line">{locationBar}<div className="nfc-file-workspace-controls">{refreshControl}{viewControls}</div></div>
       <div className="nfc-file-workspace-toolbar-line">{search}<div className="nfc-file-workspace-controls">{thumbnailControl}{detailControl}</div></div>
     </> : <>
-      {locationBar}
+      {isDesktop ? <h2 className="nfc-file-workspace-toolbar-title">文件清单</h2> : locationBar}
       <div className="nfc-file-workspace-tools">{search}
-        <div className="nfc-file-workspace-controls">{refreshControl}{thumbnailControl}{viewControls}{detailControl}</div>
+        <div className="nfc-file-workspace-controls">{refreshControl}{viewControls}{thumbnailControl}{detailControl}</div>
       </div>
     </>}
   </div>;
@@ -585,38 +628,53 @@ export function FileWorkspace() {
       {resumed && <span className="nfc-file-workspace-resumed">已回到上次位置</span>}
     </span>}
   </p>;
-  const pagination = currentQuery.data && currentQuery.data.total > 0 && <ConsolePagination
+  const pagination = currentQuery.data && currentQuery.data.total > (isDesktop && page === 1 ? pageSizes[0] : 0) && <ConsolePagination
     page={page} pageSize={pageSize} pageSizes={pageSizes} total={currentQuery.data.total}
     onChange={(next, size) => changeList(filter, next, size)} />;
+
+  // Type counts are exact only when the complete filtered listing fits on this page.
+  const completeListing = currentQuery.data && page === 1 && !currentQuery.data.has_more && currentQuery.data.total === entries.length;
+  const displayedCounts = completeListing
+    ? ([['directory', '目录'], ['file', '文件'], ['symlink', '链接']] as const).map(([type, label]) => ({
+      label, value: entries.filter(entry => entry.type === type).length,
+    })).filter(item => item.value > 0)
+    : [];
 
   return <section ref={workspaceArea} className="nfc-operations-page nfc-file-workspace" aria-label="文件空间">
     <header className="nfc-file-workspace-page-heading">
       <div>
-        <h1 ref={headingRef} tabIndex={-1}>{!isDesktop && shownDirectory ? pathName(shownDirectory) : '文件空间'}</h1>
+        {isDesktop && locationBar}
+        <h1 ref={headingRef} tabIndex={-1}>{shownDirectory && (!isDesktop || directory) ? pathName(shownDirectory) : '文件空间'}</h1>
         {!isDesktop && count}
       </div>
-      <div className="nfc-file-workspace-heading-actions">
-        {isDesktop && parent && <ConsoleButton size="sm" variant="ghost" onClick={() => openDirectory(parent)}
-          leadingIcon={<ConsoleIcon name="arrow-up" size={15} />}>返回上一级</ConsoleButton>}
-        {currentQuery.isPending && (isDesktop || shownDirectory) ?
+      {isDesktop ? (currentQuery.data && <p className="nfc-file-workspace-heading-count">
+        {displayedCounts.length ? displayedCounts.map(({ label, value }) =>
+          <span key={label}>{value.toLocaleString()} 个{label}</span>) : <span>{currentQuery.data.total.toLocaleString()} 项</span>}
+      </p>) : <div className="nfc-file-workspace-heading-actions">
+        {currentQuery.isPending && shownDirectory ?
           <ConsoleButton size="sm" variant="primary" disabled leadingIcon={<ConsoleIcon name="play" size={15} />}>
             运行工作流
           </ConsoleButton> : runWorkflow}
         {isMobile && <Link className="nfc-file-workspace-quiet-link" to={'/dashboard?' + overview}>
           <ConsoleIcon name="activity" size={16} /> 运行概览
         </Link>}
-      </div>
+      </div>}
     </header>
     <div className="nfc-file-workspace-window" data-loading={awaitingListing || undefined}>
-      {toolbar}
+      {!isDesktop && toolbar}
       <div className={'nfc-file-workspace-panes' + (showDesktopInspector ? ' has-inspector' : '')}
         onTransitionEnd={event => {
           if (inspectorState === 'closing' && event.target === event.currentTarget && event.propertyName === 'grid-template-columns') {
             setInspectorState('closed');
           }
         }}>
-        {!isMobile && <aside className="nfc-file-workspace-rail">{locations}</aside>}
+        {!isMobile && <aside className="nfc-file-workspace-rail">{locations}
+          {isDesktop && currentRoot && <div className="nfc-file-workspace-drive-foot" title={currentRoot}>
+            <ConsoleIcon name="check-circle" size={13} /><span>{pathName(currentRoot)}</span>
+          </div>}
+        </aside>}
         <section className="nfc-file-workspace-center" aria-label="当前目录">
+          {isDesktop && toolbar}
           <div className="nfc-file-workspace-list-scroll" ref={scrollList} onScroll={savePosition}
             tabIndex={isDesktop ? 0 : undefined} role="region" aria-label="文件列表" aria-busy={awaitingListing || undefined}>
             {currentQuery.isPending ? <WorkspaceEntriesLoading list={currentListView} /> : currentQuery.isError && !currentQuery.data ?
@@ -627,6 +685,7 @@ export function FileWorkspace() {
                 {params.size > 0 && <ConsoleButton size="sm" variant="ghost" onClick={() => setParams({})}>返回文件空间</ConsoleButton>}
               </div> : entries.length ? <WorkspaceEntries entries={entries} list={currentListView}
                 selectedPath={selectedPath} selectedRef={selectedEntry} pending={currentQuery.isPlaceholderData}
+                desktop={isDesktop} directorySummary={selectedDirectorySummary}
                 openOnClick={isMobile} quickLookEnabled={showThumbnails} onOpen={openDirectory}
                 onInspect={inspect} onSelect={selectEntry} onQuickLook={openQuickLook} /> :
               <ConsoleEmpty title={currentQuery.data?.total ? '此页已没有项目'
@@ -635,8 +694,10 @@ export function FileWorkspace() {
           </div>
           {isDesktop ? <footer className="nfc-file-workspace-list-footer">
             {count ?? (awaitingListing ? <span className="nfc-file-workspace-count">正在读取{shownDirectory ? pathName(shownDirectory) : '目录'}</span> : null)}
-            {selection && quickLookEntries.includes(selection) && <span className="nfc-file-workspace-preview-hint">
-              <kbd>↑</kbd> <kbd>↓</kbd> 切换选择 · 空格预览
+            {entries.length > 0 && <span className="nfc-file-workspace-preview-hint">
+              <kbd>↑</kbd> <kbd>↓</kbd> 切换选择
+              {selection?.type === 'directory' && <> <kbd>Enter</kbd> 打开</>}
+              {selection && quickLookEntries.includes(selection) && <> <kbd>空格</kbd> 预览</>}
             </span>}{pagination}</footer> : pagination}
         </section>
         {isDesktop && <aside id={inspectorId} className="nfc-file-workspace-inspector" aria-label="目录详情"
