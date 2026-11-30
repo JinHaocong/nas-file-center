@@ -20,6 +20,16 @@ async function settle() {
   await new Promise(resolve => setTimeout(resolve, 15));
 }
 
+/** Wait for React Query to commit the directory listing after navigation. */
+async function waitForRenderedFile(view: ReactTestRenderer, name: string) {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    if (JSON.stringify(view.toJSON()).includes(name)) return;
+    await act(settle);
+  }
+  assert.fail(`Expected the directory listing to render ${name}`);
+}
+
 test('mobile file details opens a resizable sheet for the selected item', async t => {
   const photo = { name: '海岸公路.jpg', path: root + '/海岸公路.jpg', type: 'file' as const };
   t.mock.method(filesystemApi, 'listDirectory', async () => ({
@@ -177,9 +187,9 @@ test('file workspace opens directories deliberately and Back restores the parent
   const inspector = view.root.findByProps({ 'aria-label': '目录详情', className: 'nfc-file-workspace-inspector' });
   assert.deepEqual(inspector.findByType(MediaThumbnail).props, { path: album, kind: 'directory', size: 'cover' });
 
-  await act(async () => { entry().props.onDoubleClick(); await settle(); });
+  act(() => entry().props.onDoubleClick());
   assert.equal(params().get('directory'), album);
-  assert.ok(JSON.stringify(view.toJSON()).includes('封面.jpg'));
+  await waitForRenderedFile(view, '封面.jpg');
 
   const back = view.root.findAllByType('button').find(button => button.children.join('') === '返回');
   assert.ok(back);
