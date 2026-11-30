@@ -1,5 +1,6 @@
 import { api } from './client';
 import { DirectoryListResponse, FavoritePath, RecentPath, User } from '../types';
+import type { TaskStatus } from '../types/task';
 
 export interface DirectoryOverview {
   images: number;
@@ -7,6 +8,19 @@ export interface DirectoryOverview {
   files: number;
   total_bytes: number;
 }
+
+interface DirectoryTaskSummary {
+  job_id: string;
+  directory: string;
+  name: string;
+  created_at: string;
+  status: TaskStatus | 'partial';
+  pending_count: number | null;
+}
+
+export type DirectoryRecentTask = DirectoryTaskSummary & (
+  { kind: 'media-organizer-batch' } | { kind: 'workflow-quick-run'; revision: number }
+);
 
 /** Directory history belongs to the signed-in account; each recent list also has its own limit. */
 export function directoryHistoryKey(kind: 'favorites' | 'recent', userId: User['id'] | undefined, limit?: number) {
@@ -39,6 +53,12 @@ export const filesystemApi = {
   directoryOverview: (path: string) => {
     const params = new URLSearchParams({ path });
     return api.get<{ overview: DirectoryOverview | null }>(`/api/filesystem/directory-overview?${params}`);
+  },
+
+  /** Fetch the latest execution whose directory is within the inspected directory. */
+  directoryRecentTask: (path: string) => {
+    const params = new URLSearchParams({ path });
+    return api.get<{ task: DirectoryRecentTask | null }>(`/api/filesystem/directory-recent-task?${params}`);
   },
 
   listFavorites: () => {

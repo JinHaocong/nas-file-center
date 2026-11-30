@@ -400,7 +400,27 @@ button.nfc-cloud-file-name:hover:not(:disabled) { color: var(--nfc-tint); }
   font-variant-numeric: tabular-nums;
 }
 .nfc-cloud-transfer-speed { margin-inline-start: auto; color: var(--nfc-tint); font-weight: 650; white-space: nowrap; }
+.nfc-cloud-transfer-directory {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 26px;
+  padding-inline: 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--nfc-tint);
+  font-size: 11px;
+}
+.nfc-cloud-transfer-directory > svg { flex: none; }
+.nfc-cloud-transfer-directory > code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nfc-cloud-transfer-row:focus-within:has(.nfc-cloud-transfer-directory) { background: var(--nfc-tint-soft); }
+.nfc-cloud-transfer-row:focus-within .nfc-cloud-transfer-directory {
+  border-color: var(--nfc-tint-line);
+  background: var(--studio-paper);
+}
 .nfc-cloud-transfer-actions .nfc-console-button { min-height: 30px; }
+.nfc-cloud-transfer-actions .nfc-cloud-open-destination { min-height: 34px; text-decoration: none; }
 .nfc-cloud-transfer-actions button[aria-expanded='true'] .nfc-cloud-transfer-chevron { transform: rotate(90deg); }
 .nfc-cloud-transfer-progress .nfc-progress-motion {
   --nfc-meter-height: 5px;

@@ -127,23 +127,24 @@ def _copy_rows(data: dict, key: str, group: str | None = None) -> list[dict]:
     ]
 
 
-def _local_destination(rows: list[dict]) -> str | None:
+def _local_destination(rows: list[dict]) -> tuple[str | None, bool]:
+    """Keep the common root for receipts and flag an exact native destination."""
     if not rows:
-        return None
+        return None, False
     targets = []
     for row in rows:
         absolute = row.get("dstFs")
         if not isinstance(absolute, str) or not absolute.startswith("/"):
-            return None
+            return None, False
         try:
             path = Path(absolute)
             _validate_destination(path)
         except ValueError:
-            return None
+            return None, False
         if str(path) != absolute:
-            return None
+            return None, False
         targets.append(absolute)
-    return os.path.commonpath(targets)
+    return os.path.commonpath(targets), len(set(targets)) == 1
 
 
 def _source_path(rows: list[dict]) -> str | None:
@@ -230,13 +231,14 @@ def _transfer_view(job_id: str, instance: str, result: dict | None, stats: dict,
     count, total = _quantity(stats.get("bytes")), _quantity(stats.get("totalBytes"))
     live_stats = stats if result is not None else {}
     rows = _copy_rows(live_stats, "transferring") + _copy_rows(history, "transferred")
-    destination = _local_destination(rows)
+    destination, exact_destination = _local_destination(rows)
     files = _file_metrics(live_stats, history)
     name = files[0]["name"] if len(files) == 1 else (Path(destination).name if destination else "")
     progress = _completion(count, total) if result is not None else None
     return {
         "id": job_id, "instance": instance, "name": name or "rclone #" + job_id,
-        "destination": destination, "source_path": _source_path(rows), "status": status,
+        "destination": destination, "destination_is_exact": exact_destination,
+        "source_path": _source_path(rows), "status": status,
         "bytes": count, "total_bytes": total, "history_only": result is None,
         "progress": 100.0 if status == "completed" else progress,
         "speed": _speed_or_eta(stats.get("speed"), None) if status == "running" else None,

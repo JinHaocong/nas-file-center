@@ -299,6 +299,24 @@ def test_expired_native_job_retains_its_own_history_and_can_clear_just_that_grou
     assert len([call for call in calls if call[0] == "core/stats-delete"]) == 1
 
 
+def test_only_identical_native_transfer_roots_confirm_the_exact_directory(rc):
+    _, _, replies, _ = rc
+    replies["job/status"] = _status(finished=True, success=True)
+    replies["core/stats"] = {}
+    replies["core/transferred"] = {"transferred": [
+        _file("job/42", name="a.jpg"),
+        _file("job/42", name="b.jpg"),
+    ]}
+
+    provider = _provider(rc)
+    assert provider.get("42", "daemon-before-restart")["destination_is_exact"] is True
+
+    replies["core/transferred"]["transferred"][1]["dstFs"] = "/landing/另一目录"
+    record = provider.get("42", "daemon-before-restart")
+    assert record["destination"] == "/landing"
+    assert record["destination_is_exact"] is False
+
+
 @pytest.mark.parametrize(("observed", "transfer_count"), [(2, 2), (2, 170)])
 def test_expired_native_job_uses_complete_group_counters_even_when_file_history_is_bounded(rc, observed, transfer_count):
     _, calls, replies, _ = rc

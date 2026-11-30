@@ -797,3 +797,40 @@ test('a large assignment plan ID stays exact through detail, freeze, validate an
   await act(async () => { confirmation.props.onConfirm(); await settle(); });
   assert.deepEqual(writes, [`${endpoint}/freeze`, `${endpoint}/validate`, `${endpoint}/execute`]);
 });
+
+test('a completed result keeps both November folders separate and requests the selected date', async t => {
+  const luolcy = '/data/Else/Luolcy/2611';
+  const other = '/data/Else/2611';
+  const day = other + '/261123';
+  const requests: string[] = [];
+  const reportFixture = {
+    ...report, selection: '/data/Else',
+    organized_months: [
+      { kind: 'luolcy', month: '2611', directory: luolcy, unit_count: 2,
+        days: [{ date: '261120', directory: luolcy + '/261120', unit_count: 2 }] },
+      { kind: 'other', month: '2611', directory: other, unit_count: 1,
+        days: [{ date: '261123', directory: day, unit_count: 1 }] },
+    ],
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(url);
+    const query = new URL(url, 'http://synthetic.local').searchParams;
+    return Response.json(query.get('date_directory') === day
+      ? { ...reportFixture, filtered_total: 1, items: [{ unit: day + '/已整理作品', status: 'success' }] }
+      : reportFixture);
+  });
+  const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
+  t.after(dispose);
+  await waitForRenderedText(view, '本次整理的日期');
+  const months = view.root.findByProps({ 'aria-label': '本次整理的日期' });
+  const otherMonth = months.findAllByType('button').find(button =>
+    button.findAllByType('code').some(code => code.children.join('') === other))!;
+  act(() => otherMonth.props.onClick());
+  const dayButton = months.findAllByType('button').find(button =>
+    button.findAllByType('code').some(code => code.children.join('') === '261123/'))!;
+  await act(async () => { dayButton.props.onClick(); await settle(); });
+  await waitForRenderedText(view, '已整理作品');
+  assert.ok(requests.includes(`/api/media-organizer/batches/${batchId}?page=1&page_size=25&date_directory=${encodeURIComponent(day)}`));
+  assert.equal(dayButton.props['aria-pressed'], true);
+  assert.equal(view.root.findByType('tbody').findAllByType('tr').length, 1);
+});

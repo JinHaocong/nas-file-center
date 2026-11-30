@@ -6,7 +6,18 @@ import {
   TaskLogLevel,
   TaskCapabilities,
 } from '../../types/task';
-import { formatDuration } from '../../utils/format';
+import { formatDateTime, formatDuration } from '../../utils/format';
+
+/** Show local completion time today, yesterday, or a dated fallback. */
+export function taskClockLabel(timestamp: string) {
+  const formatted = formatDateTime(timestamp);
+  const now = dayjs();
+  const date = formatted.slice(0, 10);
+  const time = formatted.slice(11, 16);
+  if (date === now.format('YYYY-MM-DD')) return `今天 ${time}`;
+  if (date === now.subtract(1, 'day').format('YYYY-MM-DD')) return `昨天 ${time}`;
+  return formatted.slice(5, 16) || formatted;
+}
 
 export const TASK_STATUS_CONFIG: Record<
   TaskStatus,

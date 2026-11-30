@@ -11,7 +11,7 @@ describe('Pure White Stage 5E-U controlled Sheet focus recovery', () => {
   test('captures the actual opener before Radix autofocus; retains controlled close and semantics', () => {
     for (const token of [
       'const returnFocusTarget = React.useRef<HTMLElement | null>(null);',
-      'onOpenAutoFocus={() => {', 'const active = document.activeElement;',
+      'onOpenAutoFocus={event => {', 'const active = document.activeElement;',
       'active instanceof HTMLElement && active !== document.body',
       'returnFocusTarget.current = active',
       '<Dialog.Root open={open} onOpenChange={next => { if (!next && !dismissDisabled) onClose(); }}>',

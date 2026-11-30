@@ -1801,3 +1801,84 @@ def test_grouped_batch_uses_sized_buckets_and_then_skips(tmp_path):
     again = _preview(client, settings, unit)
     assert again["summary"]["already_organized_count"] == 1
     assert (again["summary"]["needed_moves"], again["summary"]["renamed_count"]) == (0, 0)
+
+
+def test_completed_batch_reports_changed_dates_by_full_path_and_paginates_them(tmp_path):
+    client, settings, _ = _fixture(tmp_path)
+    root = settings.data_mount / "Else"
+    luolcy = root / "Luolcy"
+    scopes = (luolcy / "2611/261120", luolcy / "2610/261024", root / "2611/261123")
+    for day in scopes:
+        for name in ("作品甲", "作品乙"):
+            unit = day / name
+            unit.mkdir(parents=True)
+            (unit / "封面.jpg").write_bytes(b"photo")
+    skipped = root / "2611/261102/已整理"
+    skipped.mkdir(parents=True)
+    (skipped / "001.jpg").write_bytes(b"skip")
+
+    preview = _preview(client, settings, root)
+    batch_id = _batch(client, preview)
+    assert _run_next(settings, batch_id)
+    url = f"/api/media-organizer/batches/{batch_id}"
+    response = client.get(url, params={"date_directory": str(scopes[2]), "page": 2, "page_size": 1})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["organized_months"] == [
+        {"kind": "luolcy", "month": "2611", "directory": str(scopes[0].parent), "unit_count": 2,
+         "days": [{"date": "261120", "directory": str(scopes[0]), "unit_count": 2}]},
+        {"kind": "luolcy", "month": "2610", "directory": str(scopes[1].parent), "unit_count": 2,
+         "days": [{"date": "261024", "directory": str(scopes[1]), "unit_count": 2}]},
+        {"kind": "other", "month": "2611", "directory": str(scopes[2].parent), "unit_count": 2,
+         "days": [{"date": "261123", "directory": str(scopes[2]), "unit_count": 2}]},
+    ]
+    assert result["filtered_total"] == 2
+    assert len(result["items"]) == 1
+    assert result["items"][0]["unit"].startswith(str(scopes[2]) + "/")
+    assert result["summary"]["success_count"] == 6
+    assert client.get(url, params={"date_directory": str(skipped.parent)}).json()["items"] == []
+
+
+def test_full_rescan_compares_completed_batch_conflicts_to_new_preview(tmp_path):
+    client, settings, _ = _fixture(tmp_path)
+    root = settings.data_mount / "Else/2610"
+    resolved, kept, added = (root / "261015" / name / "V" for name in ("作者甲", "作者乙", "作者丙"))
+    ready = root / "NO.004"
+
+    def occupy_target(unit):
+        (unit / "Video").mkdir(parents=True)
+        (unit / "001.mp4").write_bytes(b"old")
+        (unit / "Video/001.mov").write_bytes(b"original")
+        (unit / "002.MOV").mkdir()
+        (unit / "002.MOV/001.mp4").write_bytes(b"separate")
+
+    for unit in (resolved, kept):
+        occupy_target(unit)
+    ready.mkdir()
+    (ready / "cover.jpg").write_bytes(b"photo")
+    preview = _preview(client, settings, root)
+    batch_id = _batch(client, preview)
+    assert _run_next(settings, batch_id)
+    (resolved / "002.MOV").rename(tmp_path / "retained-separate-directory")
+    occupy_target(added)
+    newest = _preview(client, settings, root)
+    url = f"/api/media-organizer/batches/{batch_id}/rescan"
+    params = {"preview_job_id": newest["job_id"]}
+    comparison = client.get(url, params=params)
+    assert comparison.status_code == 200, comparison.text
+    result = comparison.json()
+    assert result["counts"] == {"resolved": 1, "new": 1, "kept": 1}
+    assert {row["unit"]: row["change"] for row in result["items"]} == {
+        str(resolved): "resolved", str(kept): "kept", str(added): "new",
+    }
+    added_only = client.get(url, params={**params, "change_filter": "new", "page_size": 1}).json()
+    assert added_only["filtered_total"] == 1
+    assert added_only["items"][0]["unit"] == str(added)
+    (added / "002.MOV").rename(tmp_path / "newly-resolved-target")
+    later = _preview(client, settings, root)
+    repeated = client.get(url, params={"preview_job_id": later["job_id"], "previous_preview_job_id": newest["job_id"]})
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["counts"] == {"resolved": 1, "new": 0, "kept": 1}
+    assert repeated.json()["previous_finished_at"] == result["current_finished_at"]
+    wrong_scope = _preview(client, settings, ready)
+    assert client.get(url, params={"preview_job_id": wrong_scope["job_id"]}).status_code == 409

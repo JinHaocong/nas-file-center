@@ -21,11 +21,12 @@ import { ConsoleEmpty } from '../../components/ui/ConsoleEmpty';
 import { ConsoleSelect } from '../../components/ui/ConsoleSelect';
 import { ConsoleSheet } from '../../components/ui/ConsoleSheet';
 import { ConsoleIcon, type ConsoleIconName } from '../../components/ui/ConsoleIcon';
+import { ProgressMotionTrack } from '../../components/ui/ProgressMotionTrack';
 
 import { tasksApi } from '../../api/tasks';
 import { useAuth } from '../../contexts/AuthContext';
 import { fileWorkspaceReturn } from '../../components/layout/navItems';
-import { getReportedTaskSpeed } from '../../components/tasks/task_utils';
+import { computeProgressPercentage, getReportedTaskSpeed, taskClockLabel } from '../../components/tasks/task_utils';
 import { getTaskDeleteAvailability } from '../../components/tasks/task_cleanup';
 import { useTaskRowActions } from '../../components/tasks/useTaskRowActions';
 import { useResponsive } from '../../hooks/useResponsive';
@@ -34,6 +35,7 @@ import { formatDateTime } from '../../utils/format';
 import { sqliteIdText } from '../../utils/sqliteId';
 import { taskTypeLabel } from '../../utils/taskTypeLabel';
 import { useTaskHistoryPosition } from './useTaskHistoryPosition';
+import { useTaskCompletionHandoff } from './useTaskCompletionHandoff';
 
 import type { TaskId, TaskItem } from '../../types/task';
 
@@ -78,6 +80,7 @@ const TASK_ICONS: Record<string, ConsoleIconName> = {
 
 const SEARCH_DELAY_MS = 260;
 const SEARCH_MAX_LENGTH = 200;
+const NO_TASK_ITEMS: TaskItem[] = [];
 
 /** Keep search highlighting literal, with the same ASCII case folding as the history API. */
 function taskMatch(text: string, keyword: string): React.ReactNode {
@@ -94,17 +97,26 @@ function positivePage(value: string | null, fallback: number): number {
   return Number.isSafeInteger(number) && number > 0 ? number : fallback;
 }
 
-/** Return focus to the queue if the detail was opened by a link or its launcher is gone. */
+/** Restore the matching launcher if polling moved it while its detail was open. */
 function taskQueueFocusTarget() {
-  return document.getElementById('nfc-task-queue');
+  const queue = document.getElementById('nfc-task-queue');
+  return queue?.querySelector<HTMLElement>('.nfc-record-selected [data-task-detail]:not(:disabled):not([aria-disabled="true"])')
+    ?? queue;
 }
 
 /** Share status labels between the live shortcuts and the unapplied mobile draft. */
-function TaskStatusTabs({ status, label, onChange }: { status: string; label: string; onChange: (status: string) => void }) {
+function TaskStatusTabs({ status, label, onChange, mobileRunning }: {
+  status: string;
+  label: string;
+  onChange: (status: string) => void;
+  mobileRunning?: number;
+}) {
   return <div className="nfc-record-segments" role="group" aria-label={label}>
-    {QUICK_STATUS_OPTIONS.map(({ label: text, value }) => (
+    {QUICK_STATUS_OPTIONS.filter(option => mobileRunning === undefined || option.value !== 'failed' || status === 'failed')
+      .map(({ label: text, value }) => (
       <button key={value} type="button" data-task-status={value} aria-pressed={status === value}
-        onClick={() => onChange(value)}>{text}</button>
+        onClick={() => onChange(value)}>{mobileRunning !== undefined && value === 'running'
+          ? `运行中${mobileRunning > 0 ? ' ' + mobileRunning : ''}` : text}</button>
     ))}
   </div>;
 }
@@ -236,7 +248,7 @@ function TaskRecordIdentity({ task, selected, keyword, onOpen }: {
         <strong title={description ? title : undefined}>{taskMatch(title, keyword)}</strong>
         <div className="nfc-v2-task-identity-meta">
           <button type="button" className="nfc-table-link nfc-mono nfc-v2-task-id"
-            aria-haspopup="dialog" aria-expanded={selected}
+            aria-haspopup="dialog" aria-expanded={selected} data-task-detail
             onClick={event => onOpen(task.id, event.currentTarget)}>{taskMatch(`#${task.id}`, keyword)}</button>
           {typeCodeMatches && <span className="nfc-task-history-scope">{taskMatch(task.job_type, keyword)}</span>}
           {scope && <span className="nfc-task-history-scope nfc-mono" title={scope}>
@@ -252,47 +264,66 @@ function TaskRecordIdentity({ task, selected, keyword, onOpen }: {
 }
 
 /** Use one detail button for the full mobile row, with independent task actions below it. */
-function MobileTaskRecord({ task, keyword, selected, className, status, updated, progress, feedback, command, onOpen }: {
+function MobileTaskRecord({ task, keyword, selected, finishing, className, status, timestamp, progress, feedback, command, onOpen }: {
   task: TaskItem;
   keyword: string;
   selected: boolean;
+  finishing?: boolean;
   className: string;
   status: React.ReactNode;
-  updated: React.ReactNode;
+  timestamp: string | null;
   progress: React.ReactNode;
   feedback: React.ReactNode;
   command: React.ReactNode;
   onOpen: (taskId: TaskId, trigger: HTMLButtonElement) => void;
 }) {
-  const { title, scope } = taskRecordName(task, keyword);
+  const { label, title, scope, description } = taskRecordName(task, keyword);
   const running = task.status === 'running';
-  const showProgress = running || task.status === 'queued' || task.status === 'paused' || task.status === 'cancel_requested';
+  const live = running || finishing;
+  const showProgress = task.status === 'queued' || task.status === 'paused' || task.status === 'cancel_requested';
   const current = task.progress?.current ?? 0;
-  const hasMeter = running && task.progress?.total > 0;
-  const path = keyword && scope ? scope : running ? scope?.split('/').slice(-2).join(' / ') : null;
+  const total = task.progress?.total ?? 0;
+  const percent = finishing ? 100 : computeProgressPercentage(current, total, task.progress?.percent);
+  const detailLabel = keyword ? title : label;
+  const path = keyword && scope ? scope : scope?.split('/').filter(Boolean).slice(-2).join(' / ');
+  const clock = timestamp && <time dateTime={timestamp} title={formatDateTime(timestamp)}>
+    {task.status === 'completed' && '完成 '}{taskClockLabel(timestamp)}
+  </time>;
+  const speed = getReportedTaskSpeed(task);
 
   return <article className={'nfc-task-mobile-card' + className}
-    data-task-row={String(task.id)} data-task-running={running || undefined}>
+    data-task-row={String(task.id)} data-task-running={running || undefined} data-task-finishing={finishing || undefined}>
     <button type="button" className="nfc-task-mobile-entry" aria-haspopup="dialog" aria-expanded={selected}
       aria-label={`查看详情 #${task.id} · ${title}`} data-task-detail onClick={event => onOpen(task.id, event.currentTarget)}>
-      <span className="nfc-task-row-icon"><ConsoleIcon name={TASK_ICONS[task.job_type] ?? 'list-checks'} size={16} /></span>
+      <span className="nfc-task-row-icon"><ConsoleIcon
+        name={finishing ? 'check-circle' : running ? 'activity'
+          : task.job_type === 'media-organizer-batch' ? 'workflow' : TASK_ICONS[task.job_type] ?? 'list-checks'} size={16} /></span>
       <span className="nfc-task-mobile-entry-copy">
-        <strong title={title}>{taskMatch(title, keyword)}</strong>
+        <strong title={title}>{taskMatch(detailLabel, keyword)}</strong>
         <span title={scope} className="nfc-task-mobile-entry-meta">
-          {path ? taskMatch(path, keyword) : updated}
-          {!running && current > 0 && <> · {current.toLocaleString()} 项</>}
-          <span className="nfc-task-mobile-entry-id"> · #{task.id}</span>
+          {live && description ? <>{taskMatch(description, keyword)} · {task.job_type === 'media-organizer-batch' ? '执行整理' : label}</>
+            : <>{path ? taskMatch(path, keyword) : description && taskMatch(description, keyword)}
+              {(path || description) && clock && ' · '}{clock}</>}
+          <span className={'nfc-task-mobile-entry-id' + (keyword ? '' : ' nfc-task-id-assistive')}> · #{task.id}</span>
         </span>
       </span>
-      {!hasMeter && status}
-      {!running && <ConsoleIcon name="chevron-right" size={13} />}
+      {finishing ? <strong className="nfc-task-mobile-live-value" role="status">已完成</strong>
+        : live && percent !== null ? <strong className="nfc-task-mobile-live-value">{percent}%</strong> : status}
+      {!live && <ConsoleIcon name="chevron-right" size={13} />}
     </button>
-    {showProgress && <div className="nfc-mobile-record-progress">
-      {progress}
-      {hasMeter && !getReportedTaskSpeed(task) && <span className="nfc-task-mobile-progress-state">正在执行</span>}
-    </div>}
-    {feedback}
-    {command && <div className="nfc-mobile-record-actions">{command}</div>}
+    {live ? <div className="nfc-task-mobile-live-progress">
+      {percent !== null && <ProgressMotionTrack value={percent}>
+        <progress className="nfc-v2-native-progress" max={100} value={percent}
+          aria-label="任务完成进度">{percent}%</progress>
+      </ProgressMotionTrack>}
+      <div><span>{total > 0 ? `${current.toLocaleString()} / ${total.toLocaleString()} 项`
+        : current > 0 ? `${current.toLocaleString()} 项` : '进度未知'}{finishing && ' · 归入最近记录'}</span>
+        <span title={!finishing ? speed || task.progress?.message || undefined : undefined}>
+          {finishing ? '100%' : speed || task.progress?.message || '正在执行'}
+        </span></div>
+    </div> : showProgress && <div className="nfc-mobile-record-progress">{progress}</div>}
+    {!finishing && task.status !== 'completed' && feedback}
+    {!finishing && command && <div className="nfc-mobile-record-actions">{command}</div>}
   </article>;
 }
 
@@ -433,25 +464,30 @@ export const TasksPage: React.FC = () => {
   };
 
   const isFiltered = statusFilter !== 'all' || jobTypeFilter !== 'all';
-  const items: TaskItem[] = isError ? [] : data?.items || [];
   const loading = isLoading || isPlaceholderData || searchPending;
+  const items = loading || isError ? NO_TASK_ITEMS : data?.items ?? NO_TASK_ITEMS;
+  const handoffContext = isMobile && !loading && !isError && statusFilter === 'all'
+    ? JSON.stringify([page, pageSize, jobTypeFilter, keyword, user?.id, user?.role]) : null;
+  const handoff = useTaskCompletionHandoff(workspace, handoffContext, items);
   const { listEntryKey, rememberTask, selectedRowId } = useTaskHistoryPosition(workspace, Boolean(data) && !loading && !isError,
     user?.id, selectedTaskId);
   const noItemsTitle = keyword || isFiltered ? '没有匹配的任务' : '暂无任务记录';
   const noItemsDescription = keyword ? '请调整关键词或清除筛选。' : isFiltered
     ? '请尝试切换状态或类型。' : '扫描、索引或执行计划生成的任务会显示在这里。';
 
-  const pagination = !isError && !isLoading && !searchPending && (data?.total || 0) > 0 && (
+  const taskCount = data?.total ?? 0;
+  const showPagination = taskCount > 0 && (!isMobile || page > 1 || taskCount > Math.min(pageSize, 20));
+  const pagination = !isError && !isLoading && !searchPending && showPagination && (
     <ConsolePagination
       page={page}
       pageSize={pageSize}
-      total={data?.total || 0}
+      total={taskCount}
       pageSizes={[20, 50, 100, 200]}
       onChange={changePage}
     />
   );
 
-  const rows = (loading ? [] : items).map(task => {
+  const rows = items.map(task => {
     const id = sqliteIdText(task.id);
     const selected = selectedTaskId !== null && id === selectedTaskId;
     const feedback = id ? feedbackById[id] : undefined;
@@ -462,7 +498,8 @@ export const TasksPage: React.FC = () => {
     const timestamp = task.finished_at ?? task.heartbeat_at ?? task.started_at ?? task.created_at;
     const updated = formatDateTime(timestamp);
     return {
-      task, selected, className: id !== null && id === selectedRowId ? ' nfc-record-selected' : '',
+      task, selected, timestamp,
+      className: id !== null && id === (selectedRowId ?? handoff.lastArrivalId) ? ' nfc-record-selected' : '',
       updated: timestamp ? <time dateTime={timestamp} title={updated}>{updated.slice(5, 16)}</time> : '—',
       identity: <TaskRecordIdentity task={task} selected={selected} keyword={keyword} onOpen={openTaskDetail} />,
       status: <StatusBadge status={task.status} label={task.status === 'running' ? '进行中' : undefined} />,
@@ -475,10 +512,16 @@ export const TasksPage: React.FC = () => {
       feedback: hasFeedback ? <TaskRowFeedback {...rowProps} showOrganizerResult={showOrganizerResult} /> : null,
     };
   });
-  const activeRows = isMobile ? rows.filter(row => row.task.status === 'running') : [];
-  const historyRows = isMobile ? rows.filter(row => row.task.status !== 'running') : [];
+  const mobileRows = new Map(isMobile ? rows.map(row => [String(row.task.id), row]) : []);
+  const activeIds = new Set(handoff.liveIds);
+  const arrivedIds = new Set(handoff.arrivedIds);
+  const activeRows = handoff.liveIds.flatMap(id => mobileRows.get(id) ?? []);
+  const historyRows = [...handoff.arrivedIds.flatMap(id => mobileRows.get(id) ?? []),
+    ...rows.filter(row => isMobile && !activeIds.has(String(row.task.id)) && !arrivedIds.has(String(row.task.id)))];
+  /** Keep the same record key while a running card holds the completed state. */
   const mobileRecord = (row: typeof rows[number]) => (
-    <MobileTaskRecord key={row.task.id} {...row} keyword={keyword} onOpen={openTaskDetail} />
+    <MobileTaskRecord key={row.task.id} {...row} finishing={handoff.finishing.has(String(row.task.id))}
+      keyword={keyword} onOpen={openTaskDetail} />
   );
 
   const bodyStatus = isError ? (
@@ -493,7 +536,7 @@ export const TasksPage: React.FC = () => {
 
   return (
     <div ref={workspace} className="nfc-operations-page nfc-tasks-page nfc-page-layout-ledger nfc-v2-tasks-page nfc-record-workspace">
-      <PageHeader title="任务中心" description={isMobile && activeRows.length > 0 ? `本页有 ${activeRows.length} 项运行中` : undefined}
+      <PageHeader title="任务中心" description={isMobile ? '查看执行进度和历史记录' : undefined}
         actions={<ConsoleButton loading={isFetching} aria-label="刷新" title="刷新任务"
           leadingIcon={<ConsoleIcon name="refresh" size={16} />} onClick={() => refetch()}>{isMobile ? undefined : '刷新'}</ConsoleButton>} />
 
@@ -521,7 +564,7 @@ export const TasksPage: React.FC = () => {
             <div className="nfc-task-queue-tools">
               <div className="nfc-task-search-box" data-active={Boolean(search) || undefined}>
                 <ConsoleIcon name="search" size={15} />
-                <input ref={searchInput} type="search" aria-label="搜索全部任务历史" placeholder={isMobile ? '搜索名称或路径' : '搜索任务'}
+                <input ref={searchInput} type="search" aria-label="搜索全部任务历史" placeholder={isMobile ? '搜索任务名称、路径' : '搜索任务'}
                   maxLength={SEARCH_MAX_LENGTH} value={search}
                   onChange={event => setSearchDraft({ keyword, value: event.currentTarget.value })}
                   onCompositionStart={() => setComposingSearch(true)} onCompositionEnd={() => setComposingSearch(false)}
@@ -556,7 +599,8 @@ export const TasksPage: React.FC = () => {
                 </div>
               </TaskToolbarMore>
             </div>
-            {isMobile && <TaskStatusTabs status={statusFilter} label="任务快捷筛选" onChange={handleStatusFilterChange} />}
+            {isMobile && <TaskStatusTabs status={statusFilter} label="任务快捷筛选" mobileRunning={activeRows.length}
+              onChange={handleStatusFilterChange} />}
           </ActionBar>
           <div className="nfc-task-history-summary" data-mobile-visible={Boolean(keyword || isFiltered || isError) || undefined}>
             <div className="nfc-task-history-filters">
@@ -621,7 +665,7 @@ export const TasksPage: React.FC = () => {
                 {activeRows.map(mobileRecord)}
               </section>}
               {historyRows.length > 0 && <section className="nfc-task-mobile-history" aria-labelledby="nfc-task-history-heading">
-                <header><h2 id="nfc-task-history-heading">最近记录</h2><span>{historyRows.length} 项</span></header>
+                <header data-task-history-heading><h2 id="nfc-task-history-heading">最近记录</h2><span>{historyRows.length} 项</span></header>
                 <div className="nfc-task-mobile-history-rows">{historyRows.map(mobileRecord)}</div>
               </section>}
             </div>

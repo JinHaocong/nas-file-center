@@ -2,8 +2,16 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
 import re
+import stat
+
+from app.batch.directory_compare import _open_directory_absolute, _open_directory_relative
+from app.cloud_copy.handler import _absolute_path, _protected
+from app.config import Settings
+
+from .configuration import CloudConfiguration
 
 
 TERMINAL = frozenset({"completed", "cancelled", "failed"})
@@ -40,24 +48,53 @@ def _openlist_files(record: dict) -> list[dict]:
              "bytes": count, "total_bytes": total, "speed": None}]
 
 
-def local_destination(provider, record, config) -> str | None:
+def _mapped_target(provider: str, record: dict, config: CloudConfiguration) -> Path | None:
     """Translate only destinations below the operation's configured NAS mount."""
     root = config.openlist_root if provider == "openlist" else config.rclone_root
     reported = record.get("destination_path" if provider == "openlist" else "destination")
-    if not (reported and root and config.local_root):
+    if not (isinstance(reported, str) and root and config.local_root):
         return None
-    path = PurePosixPath(reported)
-    if not path.is_absolute() or any(part in (".", "..") for part in path.parts) or not path.is_relative_to(root):
+    try:
+        path = _absolute_path(reported)
+    except ValueError:
         return None
-    # OpenList describes the resulting object while rclone reports its local transfer root.
-    if provider == "openlist":
-        if path == root:
-            return None
-        path = path.parent
-    return str(config.local_root / path.relative_to(root))
+    if not path.is_relative_to(root) or (provider == "openlist" and path == root):
+        return None
+    return config.local_root / path.relative_to(root)
 
 
-def transfer_view(provider, record, config, *, instance=None, destination=None) -> dict | None:
+def _openable_directory(provider: str, record: dict, target: Path, settings: Settings) -> str | None:
+    """Confirm the target still exists under the mapped NAS path, without following links."""
+    if _protected(target, settings):
+        return None
+    try:
+        if provider == "rclone":
+            if record.get("destination_is_exact") is not True:
+                return None
+            os.close(_open_directory_absolute(target))
+            return str(target)
+
+        # OpenList reports the copied object. For a regular file, open its containing directory.
+        parent_fd = _open_directory_absolute(target.parent)
+        try:
+            mode = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False).st_mode
+            is_directory = record.get("is_directory")
+            if is_directory is not False and stat.S_ISDIR(mode):
+                os.close(_open_directory_relative(parent_fd, (target.name,)))
+                return str(target)
+            if is_directory is not True and stat.S_ISREG(mode):
+                return str(target.parent)
+        finally:
+            os.close(parent_fd)
+    except OSError:
+        return None
+    return None
+
+
+def transfer_view(
+    provider: str, record: dict, config: CloudConfiguration, settings: Settings,
+    *, instance: str | None = None, destination: str | None = None,
+) -> dict | None:
     if provider == "rclone":
         instance = instance or record.get("instance")
         if not instance:
@@ -65,7 +102,8 @@ def transfer_view(provider, record, config, *, instance=None, destination=None) 
         task_id = "rclone." + instance + "." + record["id"]
     else:
         task_id = "openlist." + record["id"]
-    mapped = local_destination(provider, record, config)
+    target = _mapped_target(provider, record, config)
+    mapped = str(target.parent if provider == "openlist" else target) if target else None
     if not mapped and destination is None:
         return None
     status = record["status"]
@@ -88,6 +126,10 @@ def transfer_view(provider, record, config, *, instance=None, destination=None) 
             provider == "rclone" and record.get("history_only") is True
         )),
     }
+    if status == "completed" and target and destination is None:
+        directory = _openable_directory(provider, record, target, settings)
+        if directory:
+            result["destination_directory"] = directory
     if (provider == "openlist" and status == "completed" and record.get("is_directory") is True
             and mapped and record.get("source_path")):
         result["verification"] = {

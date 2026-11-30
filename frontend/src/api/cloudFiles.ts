@@ -56,6 +56,8 @@ export interface CloudTransfer extends Omit<NewCloudTransfer, 'remote'> {
   can_cancel: boolean;
   can_delete: boolean;
   completion_statistics?: { files: number; bytes: number };
+  /** Existing NAS directory confirmed from the native receipt and mount mapping. */
+  destination_directory?: string;
   verification?: {
     source_id: string;
     remote_root: string;

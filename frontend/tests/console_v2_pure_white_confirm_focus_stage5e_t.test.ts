@@ -11,7 +11,7 @@ describe('Pure White Stage 5E-T controlled confirm focus return', () => {
   test('capture the real opener before Radix autofocus for dialogs without Dialog.Trigger', () => {
     assert.match(confirm, /returnFocusTarget = React\.useRef<HTMLElement \| null>\(null\)/);
     assert.match(confirm, /onOpenAutoFocus=\{event => \{/);
-    assert.match(confirm, /const active = document\.activeElement;/);
+    assert.match(confirm, /const active = launcher\?\.current \?\? document\.activeElement;/);
     assert.match(confirm, /active instanceof HTMLElement && active !== document\.body/);
     assert.match(confirm, /returnFocusTarget\.current = active/);
     assert.match(confirm, /cancelButton\.current\.focus\(\{ preventScroll: true \}\)/);

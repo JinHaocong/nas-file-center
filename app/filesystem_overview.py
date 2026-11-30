@@ -30,8 +30,8 @@ def _reserved_name(name: str) -> bool:
     return folded in _RESERVED or folded.startswith('.nfc-')
 
 
-def directory_overview(requested: str, settings: Settings) -> dict[str, int] | None:
-    """Count actual regular files, staying on the selected filesystem and within a small budget."""
+def inspection_directory(requested: str, settings: Settings) -> Path:
+    """Resolve a permitted file-space directory without accepting a symlink alias."""
     path = Path(requested)
     if not path.is_absolute() or '\0' in requested or '..' in path.parts or any(map(_reserved_name, path.parts)):
         raise UnsafePathError('Invalid directory overview location')
@@ -39,6 +39,13 @@ def directory_overview(requested: str, settings: Settings) -> dict[str, int] | N
     excluded = (settings.config_dir.resolve(), settings.quarantine_root.resolve())
     if path != canonical or any(path.is_relative_to(root) for root in excluded):
         raise UnsafePathError('Invalid directory overview location')
+    return canonical
+
+
+def directory_overview(requested: str, settings: Settings) -> dict[str, int] | None:
+    """Count actual regular files, staying on the selected filesystem and within a small budget."""
+    path = inspection_directory(requested, settings)
+    excluded = (settings.config_dir.resolve(), settings.quarantine_root.resolve())
     if path in settings.allowed_roots or not _SLOTS.acquire(blocking=False):
         return None
 
@@ -84,9 +91,9 @@ def directory_overview(requested: str, settings: Settings) -> dict[str, int] | N
             raise _OverviewUnavailable
 
     try:
-        fd = _open_directory_nofollow(canonical)
+        fd = _open_directory_nofollow(path)
         try:
-            scan(fd, canonical, os.fstat(fd), 0)
+            scan(fd, path, os.fstat(fd), 0)
         finally:
             os.close(fd)
         return result if monotonic() <= deadline else None

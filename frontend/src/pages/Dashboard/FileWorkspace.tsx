@@ -14,6 +14,7 @@ import { ConsoleSheet } from '../../components/ui/ConsoleSheet';
 import { MediaThumbnail, mediaThumbnailKind, ThumbnailSwitch } from '../../components/ui/MediaThumbnail';
 import { StoragePreview } from '../../components/ui/StoragePreview';
 import { WorkflowQuickRunSheet } from '../../components/workflows/WorkflowQuickRunSheet';
+import { DirectoryRecentTaskCard, directoryRecentTaskKey } from './DirectoryRecentTask';
 import { canQuickLook, WorkspaceEntries, WorkspaceEntriesLoading, workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
 import { WorkspaceQuickLook } from './WorkspaceQuickLook';
 
@@ -79,6 +80,7 @@ interface WorkspaceInspectionProps {
   actionError?: string;
   storageRoot?: boolean;
   overview?: DirectoryOverview | null;
+  recentTask?: React.ReactNode;
   pointerArea?: RefObject<HTMLElement>;
   mobile?: boolean;
 }
@@ -103,7 +105,7 @@ function inspectionType(entry: DirectoryItem | undefined, mobile: boolean) {
 
 /** Keep a readable identity, cover and verified facts in both inspector layouts. */
 function WorkspaceInspection({ current, entry, onClose, titleActions, actions, actionError,
-  storageRoot, overview, pointerArea, mobile = false }: WorkspaceInspectionProps) {
+  storageRoot, overview, recentTask, pointerArea, mobile = false }: WorkspaceInspectionProps) {
   const detailArea = useRef<HTMLDivElement>(null);
   const path = entry?.path ?? current;
   const directory = !entry || entry.type === 'directory';
@@ -155,6 +157,7 @@ function WorkspaceInspection({ current, entry, onClose, titleActions, actions, a
         </dd></div>}
         <div><dt>所在路径</dt><dd><CodePath value={path} copy={Boolean(onClose) || !directory} /></dd></div>
       </dl>
+      {recentTask}
     </div>
     {actions && <footer className="nfc-file-workspace-detail-actions">{actions}</footer>}
   </div>;
@@ -557,6 +560,9 @@ export function FileWorkspace() {
     </button>;
   const inspection = current && <WorkspaceInspection current={current} entry={selection}
     overview={actualOverview} titleActions={inspectorFavorite}
+    recentTask={overviewRequested && ownerId !== null && inspectedPath &&
+      <DirectoryRecentTaskCard key={JSON.stringify([ownerId, inspectedPath])} path={inspectedPath} account={String(ownerId)}
+        fallbackFocus={() => selectedEntry.current ?? headingRef.current} />}
     actionError={isDesktop && favorite.isError && favorite.variables?.path === inspectedPath
       ? getStructuredApiError(favorite.error).message : undefined}
     storageRoot={!selection && roots.includes(current)} actions={isDesktop ? inspectionActions : undefined}
@@ -582,6 +588,9 @@ export function FileWorkspace() {
         if (currentQuery.isFetching) return;
         void currentQuery.refetch();
         if (overviewRequested && !directoryOverview.isFetching) void directoryOverview.refetch();
+        if (overviewRequested && ownerId !== null) {
+          void queryClient.invalidateQueries({ queryKey: directoryRecentTaskKey(String(ownerId), inspectedPath) });
+        }
       }}>
       <ConsoleIcon name="refresh" size={16} />
     </button>
@@ -735,6 +744,9 @@ export function FileWorkspace() {
     <WorkspaceQuickLook entries={quickLookEntries} path={quickLookPath} onSelect={openQuickLook}
       onClose={() => setQuickLook(null)} restoreFocus={restoreQuickLookFocus} />
     <WorkflowQuickRunSheet open={workflowDirectory !== undefined} directory={workflowDirectory}
-      onClose={() => setWorkflowDirectory(undefined)} />
+      onClose={() => {
+        setWorkflowDirectory(undefined);
+        if (ownerId !== null) void queryClient.invalidateQueries({ queryKey: directoryRecentTaskKey(String(ownerId)) });
+      }} />
   </section>;
 }

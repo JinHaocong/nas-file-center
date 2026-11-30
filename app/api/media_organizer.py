@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.auth.dependencies import require_admin_user
 from app.batch import media_organizer_conflicts as conflicts
 from app.batch import media_organizer_jobs as jobs
+from app.batch.media_organizer_rescan import get_rescan
 from app.maintenance.archive_files import HistoryArchiveUnavailable
 from app.media.thumbnails import ThumbnailBusy, ThumbnailUnavailable
 from app.path_safety import UnsafePathError
@@ -133,15 +134,33 @@ def start_batch(request: Request, job_id: int, _approval: BatchConfirmation):
 @router.get("/batches/{job_id}")
 def read_batch(request: Request, job_id: int,
                page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
-               status_filter: Literal["all", "success", "skipped", "conflict", "failed"] = "all"):
+               status_filter: Literal["all", "success", "skipped", "conflict", "failed"] = "all",
+               date_directory: str | None = Query(None, min_length=1, max_length=4096)):
     try:
         service = request.app.state.service
         return jobs.get_batch(service.SessionLocal, service.settings, job_id, page=page, page_size=page_size,
-                              status_filter=status_filter)
+                              status_filter=status_filter, date_directory=date_directory)
     except KeyError as exc:
         raise HTTPException(404, "找不到此整理任务") from exc
     except HistoryArchiveUnavailable as exc:
         raise HTTPException(503, "整理归档暂不可读，请检查配置目录 history-archives 中的归档文件") from exc
+
+
+@router.get("/batches/{job_id}/rescan")
+def read_rescan(request: Request, job_id: int = Path(ge=1, le=2**63 - 1),
+                preview_job_id: int = Query(ge=1, le=2**63 - 1),
+                previous_preview_job_id: int | None = Query(None, ge=1, le=2**63 - 1),
+                page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100),
+                change_filter: Literal["all", "new", "kept", "resolved"] = "all"):
+    try:
+        service = request.app.state.service
+        return get_rescan(service.SessionLocal, service.settings, job_id, preview_job_id, page=page,
+                          page_size=page_size, change_filter=change_filter,
+                          previous_preview_job_id=previous_preview_job_id)
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(404, "找不到整理结果或复扫报告") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/batches/{job_id}/conflict")

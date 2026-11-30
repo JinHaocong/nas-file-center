@@ -19,12 +19,15 @@ interface Props {
   returnFocusFallback?: () => HTMLElement | null;
   mobileDetents?: boolean;
   mobileBackdrop?: React.ReactNode;
+  covered?: boolean;
+  focusSheetOnOpen?: boolean;
 }
 
 /** Right-aligned Radix sheet with controlled close and accessible focus behavior. */
 export const ConsoleSheet: React.FC<Props> = ({
   open, onClose, title, description, children, className = '',
   leadingIcon, titleAside, footer, dismissDisabled = false, returnFocusFallback, mobileDetents = false, mobileBackdrop,
+  covered = false, focusSheetOnOpen = false,
 }) => {
   // Controlled Sheets have no Dialog.Trigger, so remember the active launcher
   // before the portal moves keyboard focus into the inspector.
@@ -43,6 +46,8 @@ export const ConsoleSheet: React.FC<Props> = ({
           ref={mobileDetents ? sheet : undefined}
           className={'nfc-v2-sheet nfc-overlay-drawer ' + className}
           data-sheet-detent={mobileDetents ? (full ? 'full' : 'half') : undefined}
+          {...(covered ? { inert: '' } : {})}
+          aria-hidden={covered || undefined}
           {...(description ? {} : { 'aria-describedby': undefined })}
           aria-busy={dismissDisabled || undefined}
           onEscapeKeyDown={event => {
@@ -50,10 +55,14 @@ export const ConsoleSheet: React.FC<Props> = ({
             if (dismissDisabled || document.activeElement?.closest('.nfc-overflow-actions[data-open]')) event.preventDefault();
           }}
           onPointerDownOutside={event => { if (dismissDisabled) event.preventDefault(); }}
-          onOpenAutoFocus={() => {
+          onOpenAutoFocus={event => {
             const active = document.activeElement;
             returnFocusTarget.current = active instanceof HTMLElement && active !== document.body
               ? active : null;
+            if (focusSheetOnOpen && event.currentTarget instanceof HTMLElement) {
+              event.preventDefault();
+              event.currentTarget.focus({ preventScroll: true });
+            }
           }}
           onCloseAutoFocus={event => {
             const target = returnFocusTarget.current;

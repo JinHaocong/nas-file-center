@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from fastapi.testclient import TestClient
 
@@ -8,7 +10,7 @@ from app.auth.password import hash_password
 from app.config import Settings
 from app.db import create_engine_and_session, init_db
 from app.main import create_app
-from app.models import User
+from app.models import BatchPlan, TaskEvent, User, Workflow, WorkJob
 
 
 def _create_test_app(tmp_path: Path, allow_mutation: bool = True, allowed_roots_raw: str | None = None):
@@ -60,6 +62,96 @@ def _get_auth_client(app: any) -> TestClient:
     )
     assert resp.status_code == 200
     return client
+
+
+def test_directory_recent_task_matches_path_segments_and_returns_exact_batch_id(tmp_path: Path):
+    app, data_dir, _ = _create_test_app(tmp_path, allow_mutation=False)
+    directory = (data_dir / '相册 %_').resolve()
+    child = directory / '当天'
+    child.mkdir(parents=True)
+    alias = data_dir / 'alias'
+    alias.symlink_to(directory, target_is_directory=True)
+    file = directory / '说明.txt'
+    file.touch()
+    base_id = 9_007_199_254_740_993
+
+    with app.state.service.SessionLocal() as session:
+        for offset, path in enumerate((child, f'{directory}备份', directory.parent)):
+            session.add(WorkJob(
+                id=base_id + offset, kind='media-organizer-batch', status='completed',
+                state_json=json.dumps({'organizer_flow': 'recursive-batch-v1', 'selection': str(path), 'preview_job_id': '1'}),
+                created_at=datetime(2026, 11, 24, 3, 42 + offset, tzinfo=timezone.utc),
+                progress_current=2, progress_total=2,
+            ))
+        session.flush()
+        for outcome in ('success', 'conflict'):
+            session.add(TaskEvent(job_id=base_id, event_type='media_organizer_unit_result', message=outcome,
+                                  context_json=json.dumps({'status': outcome})))
+        session.commit()
+
+    client = _get_auth_client(app)
+    endpoint = '/api/filesystem/directory-recent-task'
+    response = client.get(endpoint, params={'path': str(directory)})
+    assert response.status_code == 200
+    assert response.headers['Cache-Control'] == 'private, no-store'
+    assert response.json()['task'] == {
+        'job_id': str(base_id), 'kind': 'media-organizer-batch', 'name': '整理媒体', 'directory': str(child),
+        'status': 'partial', 'pending_count': 1, 'created_at': '2026-11-24T03:42:00+00:00',
+    }
+    assert client.get(endpoint, params={'path': str(alias)}).status_code == 403
+    assert client.get(endpoint, params={'path': str(file)}).status_code == 404
+    assert client.get(endpoint, params={'path': str(data_dir / 'missing')}).status_code == 404
+
+
+def test_directory_recent_task_only_exposes_owned_workflow_and_its_execution(tmp_path: Path):
+    app, data_dir, _ = _create_test_app(tmp_path, allow_mutation=False)
+    directory = (data_dir / '海岸线随拍').resolve()
+    directory.mkdir()
+    with app.state.service.SessionLocal() as session:
+        member = User(username='member', password_hash=hash_password('member_password_123'), role='member')
+        workflow = Workflow(name='媒体归档')
+        session.add_all((member, workflow))
+        session.flush()
+        bound = {'job_id': '41', 'requested_by_user_id': str(member.id), 'request_id': 'member-request-01'}
+        plan = BatchPlan(name='媒体归档', kind='workflow', status='failed',
+                         metadata_json=json.dumps({'workflow_quick_run': bound}))
+        session.add(plan)
+        session.flush()
+        session.add_all((
+            WorkJob(id=41, kind='workflow-quick-run', status='completed', state_json=json.dumps({
+                'directory': str(directory), 'workflow_id': str(workflow.id), 'revision': 2,
+                **{key: bound[key] for key in ('requested_by_user_id', 'request_id')},
+            }), checkpoint_json=json.dumps({'execution_job_id': '42', 'plan_id': str(plan.id)})),
+            WorkJob(id=42, kind='batch-plan-execute', status='failed',
+                    state_json=json.dumps({'plan_id': plan.id, 'workflow_quick_run_job_id': '41'}),
+                    checkpoint_json=json.dumps({'workflow_quick_run_result': {
+                        'moved_count': 2, 'renamed_count': 0, 'other_completed_count': 0,
+                        'skipped_count': 0, 'failed_count': 1, 'unprocessed_count': 2,
+                    }})),
+            WorkJob(id=43, kind='workflow-quick-run', status='running', state_json=json.dumps({
+                'directory': str(directory), 'workflow_id': str(workflow.id), 'revision': 2,
+                'requested_by_user_id': '1',
+            })),
+            WorkJob(id=44, kind='media-organizer-batch', status='running', state_json=json.dumps({
+                'organizer_flow': 'recursive-batch-v1', 'selection': str(directory), 'preview_job_id': 1,
+            })),
+            WorkJob(id=45, kind='workflow-quick-run', status='completed', state_json=json.dumps({
+                'directory': str(directory), 'workflow_id': str(workflow.id), 'revision': 2,
+                'requested_by_user_id': str(member.id),
+            }), checkpoint_json=json.dumps({'execution_job_id': '46', 'plan_id': '8'})),
+        ))
+        session.commit()
+
+    endpoint = '/api/filesystem/directory-recent-task'
+    params = {'path': str(directory)}
+    assert TestClient(app).get(endpoint, params=params).status_code == 401
+    client = TestClient(app, headers={'Origin': 'http://testserver'})
+    assert client.post('/api/auth/login', json={'username': 'member', 'password': 'member_password_123'}).status_code == 200
+    task = client.get(endpoint, params=params).json()['task']
+    assert (task['job_id'], task['name'], task['revision'], task['status'], task['pending_count']) == (
+        '41', '媒体归档', 2, 'partial', 3,
+    )
+    assert _get_auth_client(app).get(endpoint, params=params).json()['task']['job_id'] == '44'
 
 
 def test_list_filesystem_success(tmp_path: Path):

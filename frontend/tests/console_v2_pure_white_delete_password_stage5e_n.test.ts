@@ -33,7 +33,7 @@ describe('Stage 5E-N feature-owned destructive confirmation and auth single-flig
   test('Task Confirm blocks dismissal through the pre-render lock window', () => {
     const source = read('src/components/tasks/TaskDeleteButton.tsx');
     for (const token of [
-      'onOpenChange={next => { if (!deleteMutation.isPending && !deleteInFlight.current) setOpen(next); }}',
+      'onOpenChange={next => { if (!deleteMutation.isPending && !deleteInFlight.current) changeConfirmation(next); }}',
       'onConfirm={() => { void confirmDelete(); }}',
       'busy={deleteMutation.isPending}',
       'disabled={!availability.enabled || deleteMutation.isPending}',

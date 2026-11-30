@@ -44,11 +44,12 @@ def test_rclone_can_be_used_without_an_openlist_remote(cloud_app):
 def test_completed_rclone_accounting_is_explained_in_list_and_detail(cloud_app, monkeypatch):
     from app.cloud_files import router
 
-    client, _, landing = cloud_app
+    client, settings, landing = cloud_app
+    settings.cloud_copy_rclone_local_root = "/nfc-import"
     job_id = "9007199254740994"
     statistics = {"files": 170, "bytes": 10_301_960_190}
     record = {"id": job_id, "instance": "server-instance", "name": "测试资料", "status": "completed",
-              "progress": 100.0, "destination": str(landing / "测试资料"), "history_only": True,
+              "progress": 100.0, "destination": "/nfc-import/测试资料", "destination_is_exact": True, "history_only": True,
               "completion_statistics": statistics, "files": []}
 
     class Provider:
@@ -73,6 +74,59 @@ def test_completed_rclone_accounting_is_explained_in_list_and_detail(cloud_app, 
         assert item["id"] == task_id and item["status"] == "completed" and item["progress"] == 100
         assert item["completion_statistics"] == statistics
         assert item["can_cancel"] is False and item["can_delete"] is True
+        assert item["destination_directory"] == str(landing / "测试资料")
+    assert client.get("/api/filesystem/list", params={"path": summary["destination_directory"]}).status_code == 200
+
+    record["destination_is_exact"] = False
+    assert client.get(f"{endpoint}/{task_id}").json().get("destination_directory") is None
+
+
+def test_openlist_only_links_confirmed_objects_in_the_local_mount(cloud_app, monkeypatch):
+    from app.cloud_files import router
+
+    client, settings, landing = cloud_app
+    settings.cloud_files_openlist_source_id = "1"
+    settings.cloud_files_openlist_nas_path = "/NAS-Download"
+    assert client.post("/api/download-verifications/sources", json={
+        "provider": "openlist", "name": "Fixture OpenList", "base_url": "http://openlist:5244",
+    }).status_code == 201
+    folder = landing / "城市扫街 & 精选"
+    folder.mkdir()
+    (folder / "说明.pdf").write_bytes(b"finished file")
+    (landing / "链接").symlink_to(folder, target_is_directory=True)
+    (landing / ".nfc-private").mkdir()
+    cases = [
+        ("folder", folder.name, "completed", True, folder),
+        ("file", f"{folder.name}/说明.pdf", "completed", False, folder),
+        ("unknown-type", folder.name, "completed", None, folder),
+        ("running", folder.name, "running", True, None),
+        ("gone", "已移走", "completed", True, None),
+        ("symlink", "链接", "completed", True, None),
+        ("protected", ".nfc-private", "completed", True, None),
+    ]
+    records = {task: {"id": task, "name": name.split("/")[-1], "status": status,
+                      "destination_path": f"/NAS-Download/{name}", "is_directory": kind}
+               for task, name, status, kind, _ in cases}
+
+    class Provider:
+        def __init__(self, *_):
+            pass
+
+        def get(self, task_id):
+            return records.get(task_id)
+
+        def list_tasks(self):
+            return list(records.values())
+
+    monkeypatch.setattr(router, "OpenListProvider", Provider)
+    endpoint = "/api/cloud-files/transfers"
+    listed = {item["id"]: item for item in client.get(endpoint).json()["items"]}
+    for task, _, _, _, expected in cases:
+        task_id = "openlist." + task
+        detail = client.get(f"{endpoint}/{task_id}")
+        assert detail.status_code == 200
+        for item in (listed[task_id], detail.json()):
+            assert item.get("destination_directory") == (str(expected) if expected else None), task
 
 
 def start_rclone(client, landing, **updates):

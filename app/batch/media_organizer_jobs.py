@@ -8,6 +8,7 @@ import os
 import stat
 import time
 from contextlib import closing, nullcontext
+from datetime import date, timezone
 from itertools import chain, islice
 from pathlib import Path
 from unicodedata import normalize
@@ -34,7 +35,8 @@ from app.config import Settings
 from app.execution.luolcy_assignment import LUOLCY_ASSIGNMENT_KIND
 from app.filters.excludes import DEFAULT_EXCLUDE_DIR_NAMES
 from app.filters.media_types import get_media_type
-from app.maintenance.organizer import archived_page
+from app.maintenance.archive_files import HistoryArchiveUnavailable
+from app.maintenance.organizer import archived_page, iter_archived_results
 from app.models import TaskEvent, WorkJob, utcnow
 from app.path_safety import validate_mutation_destination
 from app.tasks.context import JobContext
@@ -482,8 +484,58 @@ def enqueue_batch(session_factory, settings: Settings, preview_id: int) -> dict:
         }, units=summary["unit_count"]))
 
 
+def _calendar_directory(unit: str) -> tuple[str, Path] | None:
+    """Find the outer valid YYMM/YYMMDD pair without interpreting work names as dates."""
+    path = Path(unit)
+    for folder in reversed((path, *path.parents)):
+        parent = folder.parent
+        day = folder.name
+        if len(day) != 6 or not day.isascii() or not day.isdecimal() or parent.name != day[:4]:
+            continue
+        try:
+            date(2000 + int(day[:2]), int(day[2:4]), int(day[4:]))
+        except ValueError:
+            continue
+        kind = "luolcy" if any(part.casefold() == "luolcy" for part in parent.parts) else "other"
+        return kind, folder
+    return None
+
+
+def _organized_dates(events, *, date_directory: str | None, page: int, page_size: int) -> dict:
+    """Aggregate completed changes and optionally page the successful units for one exact date."""
+    months: dict[tuple[str, Path], dict[Path, int]] = {}
+    items = []
+    total = 0
+    offset = (page - 1) * page_size
+    for event in events:
+        # This successful cleanup receipt also covers an already absent bucket.
+        # It is valid for recovery, but it does not prove a new change.
+        unit = event.get("unit")
+        if not isinstance(unit, str) or event.get("reason") == "旧空桶已不存在":
+            continue
+        calendar = _calendar_directory(unit)
+        if calendar is None:
+            continue
+        kind, day = calendar
+        days = months.setdefault((kind, day.parent), {})
+        days[day] = days.get(day, 0) + 1
+        if str(day) == date_directory:
+            if offset <= total < offset + page_size:
+                items.append(event)
+            total += 1
+    groups = [
+        {"kind": kind, "month": month.name, "directory": str(month), "unit_count": sum(days.values()),
+         "days": [{"date": day.name, "directory": str(day), "unit_count": days[day]}
+                  for day in sorted(days, reverse=True)]}
+        for (kind, month), days in sorted(
+            months.items(), key=lambda entry: (entry[0][0], -int(entry[0][1].name), str(entry[0][1])),
+        )
+    ]
+    return {"organized_months": groups, **({"items": items, "filtered_total": total} if date_directory else {})}
+
+
 def get_batch(session_factory, settings: Settings, job_id: int, *, page: int, page_size: int,
-              status_filter: str = "all") -> dict:
+              status_filter: str = "all", date_directory: str | None = None) -> dict:
     with session_factory() as session:
         # Hold one read snapshot across the checkpoint and the live event suffix.
         session.execute(text("BEGIN"))
@@ -497,15 +549,30 @@ def get_batch(session_factory, settings: Settings, job_id: int, *, page: int, pa
         metadata = {
             **_receipt(job), "selection": state["selection"], "error": job.error_text,
             "preview_job_id": str(state["preview_job_id"]), "progress": _progress(job),
+            "finished_at": job.finished_at.replace(tzinfo=timezone.utc).isoformat() if job.finished_at else None,
             **({"report_cleanup_status": cleanup_status} if cleanup_status else {}),
             "page": page, "page_size": page_size,
         }
-        cold = archived_page(session, job, settings.history_archives_dir, page=page,
-                             page_size=page_size, status_filter=status_filter)
-        if cold is not None:
-            return {**metadata, **cold}
         where = (TaskEvent.job_id == job_id, TaskEvent.event_type == RESULT_EVENT)
         status = func.json_extract(TaskEvent.context_json, "$.status")
+        cold = archived_page(session, job, settings.history_archives_dir, page=page,
+                             page_size=0 if date_directory else page_size, status_filter=status_filter)
+        dates: dict = {"items": [], "filtered_total": 0} if date_directory else {}
+        if job.status == "completed" and (cold is None or cold.get("results_archived")):
+            tail = session.scalars(select(TaskEvent.context_json).where(*where, status == "success")
+                                   .order_by(TaskEvent.id).execution_options(yield_per=128))
+            try:
+                dates = _organized_dates(
+                    chain(iter_archived_results(job, settings.history_archives_dir, "success"),
+                          (json.loads(event) for event in tail)),
+                    date_directory=date_directory, page=page, page_size=page_size,
+                )
+            except HistoryArchiveUnavailable:
+                # An optional aggregate must not hide an otherwise readable result page.
+                if date_directory:
+                    raise
+        if cold is not None:
+            return {**metadata, **cold, **dates}
         counts = dict(session.execute(select(status, func.count()).where(*where).group_by(status)).all())
         event_query = select(TaskEvent.context_json).where(*where)
         if status_filter != "all":
@@ -517,8 +584,9 @@ def get_batch(session_factory, settings: Settings, job_id: int, *, page: int, pa
         return {
             **metadata,
             "summary": summary or {f"{name}_count": counts.get(name, 0) for name in RESULT_STATUSES},
-            "items": [json.loads(event) for event in events],
+            "items": [] if date_directory else [json.loads(event) for event in events],
             "filtered_total": sum(counts.values()) if status_filter == "all" else counts.get(status_filter, 0),
+            **dates,
         }
 
 

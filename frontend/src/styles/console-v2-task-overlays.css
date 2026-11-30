@@ -395,6 +395,97 @@
   .nfc-v2-task-facts > div.is-wide { grid-column: auto; }
   .nfc-v2-history-body { padding: 17px; }
   .nfc-v2-confirm-actions { padding: 15px 17px 19px; }
+
+  .nfc-v2-sheet.nfc-task-mobile-receipt-sheet[data-sheet-detent] {
+    --nfc-sheet-half: min(var(--nfc-sheet-full), 342px);
+    --nfc-sheet-inset: 15px;
+    background: var(--studio-paper);
+  }
+  .nfc-task-mobile-receipt-sheet[data-sheet-detent] > .nfc-v2-sheet-header { padding-block: 13px 7px; }
+  .nfc-task-mobile-receipt-sheet .nfc-v2-sheet-body { padding-block: 12px; }
+  .nfc-task-mobile-receipt-sheet[data-sheet-detent] > .nfc-v2-sheet-footer {
+    justify-content: space-between;
+    padding-block-start: 11px;
+  }
+  .nfc-task-mobile-receipt-sheet .nfc-v2-sheet-footer > .nfc-console-button {
+    flex: none;
+    min-block-size: 40px;
+  }
+  .nfc-task-mobile-receipt-sheet .nfc-v2-sheet-footer > .nfc-console-button-secondary { min-inline-size: 78px; }
+  .nfc-task-mobile-receipt { display: grid; gap: 9px; min-inline-size: 0; }
+  .nfc-task-receipt-identity { display: flex; align-items: center; gap: 7px; color: var(--studio-ink); font-size: 13px; }
+  .nfc-task-receipt-identity > .nfc-status-badge { margin-inline-start: auto; }
+  .nfc-task-receipt-icon {
+    display: grid;
+    place-items: center;
+    inline-size: 28px;
+    block-size: 28px;
+    border-radius: 6px;
+    color: var(--nfc-tint);
+    background: var(--studio-soft);
+  }
+  .nfc-task-mobile-receipt .nfc-v2-code-path { max-inline-size: 100%; }
+  .nfc-task-mobile-receipt .nfc-path-reading-row {
+    inline-size: 100%;
+    border: 1px solid var(--studio-line);
+    border-radius: 7px;
+    background: var(--studio-soft);
+  }
+  .nfc-task-mobile-receipt .nfc-v2-code-path-value { flex: 1; padding-inline: 8px; }
+  .nfc-task-mobile-receipt .nfc-path-reading-row :is(.nfc-v2-code-path-value, .nfc-v2-code-path-copy) {
+    border: 0;
+    background: transparent;
+  }
+  .nfc-task-receipt-facts { display: grid; margin: 0; font-size: 11px; }
+  .nfc-task-receipt-facts > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding-block: 6px;
+    border-block-end: 1px solid var(--studio-line);
+    color: var(--studio-muted);
+  }
+  .nfc-task-receipt-facts dd { margin: 0; color: var(--studio-ink); font-weight: 740; }
+  .nfc-task-mobile-receipt-sheet .nfc-console-button.nfc-task-delete-record {
+    min-block-size: 40px;
+    padding-inline: 0 8px;
+    color: var(--studio-danger-ink);
+  }
+  .nfc-task-receipt-details { margin-block-start: 13px; }
+  .nfc-task-receipt-details > summary { color: var(--studio-muted); cursor: pointer; font-size: 11px; }
+  .nfc-task-receipt-details[open] > summary { margin-block-end: 12px; }
+
+  .nfc-task-record-confirm.nfc-v2-confirm-dialog.nfc-v2-dialog[data-state] {
+    width: min(430px, calc(100vw - 34px)) !important;
+    max-width: calc(100vw - 34px) !important;
+    padding: 0;
+    border-radius: 12px;
+  }
+  .nfc-task-record-confirm.nfc-v2-confirm-dialog > .nfc-v2-dialog-heading {
+    padding: 8px 12px;
+    gap: 8px;
+    align-items: center;
+    border-block-end: 1px solid var(--studio-line);
+  }
+  .nfc-task-record-confirm.nfc-v2-confirm-dialog .nfc-v2-dialog-heading h2 { font-size: 14px; }
+  .nfc-task-record-confirm .nfc-v2-dialog-icon.is-danger {
+    inline-size: 30px;
+    block-size: 30px;
+    border-radius: 7px;
+    color: var(--studio-danger-ink);
+    background: var(--studio-danger-soft);
+  }
+  .nfc-task-record-confirm > .nfc-v2-confirm-description { padding: 12px; font-size: 12px; }
+  .nfc-task-record-confirm .nfc-v2-confirm-description strong { display: block; margin-block-end: 3px; color: var(--studio-ink); }
+  .nfc-task-record-confirm > .nfc-v2-confirm-actions {
+    gap: 7px;
+    background: var(--nfc-overlay-chrome);
+    padding: 8px 12px;
+  }
+  .nfc-task-record-confirm.nfc-v2-confirm-dialog .nfc-v2-confirm-actions > .nfc-console-button {
+    flex: none;
+    min-block-size: 38px;
+  }
 }
 @media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
   .nfc-v2-sheet[data-sheet-detent]:not([data-sheet-dragging]) { transition: height var(--nfc-motion-normal) var(--nfc-motion-ease); }

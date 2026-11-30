@@ -315,6 +315,10 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
           const source = updated.remote ? providerLabel[updated.provider] + ' · ' + updated.remote : providerLabel[updated.provider];
           const native = updated.native_ids[0];
           const percent = displayPercent(updated.progress);
+          const directory = updated.status === 'completed' ? updated.destination_directory : undefined;
+          const removeAction = updated.can_delete && <ConsoleButton size="sm" variant="ghost"
+            leadingIcon={<ConsoleIcon name="trash" size={14} />}
+            onClick={() => { setError(''); setAction({ kind: 'delete', id: transfer.id }); }}>删除记录</ConsoleButton>;
           return (
             <li className="nfc-cloud-transfer-row" key={transfer.id} data-transfer-id={transfer.id} tabIndex={-1}>
               <div className="nfc-cloud-transfer-heading">
@@ -330,16 +334,22 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
                 </span>}
               </div>}
               <TransferProgress value={percent} label={title + '整笔复制进度'} />
+              {directory && <div className="nfc-cloud-transfer-directory">
+                <ConsoleIcon name="folder" size={14} />
+                <code title={directory}>{directory}</code>
+              </div>}
               {updated.error && <p className="nfc-cloud-files-error">{updated.error}</p>}
               <div className="nfc-cloud-transfer-actions">
+                {directory && <Link className="nfc-console-button nfc-console-button-primary nfc-console-button-sm nfc-cloud-open-destination"
+                  to={'/dashboard?' + new URLSearchParams({ directory })}>
+                  <ConsoleIcon name="folder-open" size={15} />打开目标目录
+                </Link>}
                 <ConsoleButton size="sm" variant="ghost" aria-expanded={expanded} aria-controls={detailId}
                   leadingIcon={<ConsoleIcon className="nfc-cloud-transfer-chevron" name="chevron-right" size={14} />}
                   onClick={() => onOpen(expanded ? null : transfer.id)}>{expanded ? '收起详情' : '查看详情'}</ConsoleButton>
                 {updated.can_cancel && <ConsoleButton size="sm" variant="ghost"
                   onClick={() => { setError(''); setAction({ kind: 'cancel', id: transfer.id }); }}>取消复制</ConsoleButton>}
-                {updated.can_delete && <ConsoleButton size="sm" variant="ghost"
-                  leadingIcon={<ConsoleIcon name="trash" size={14} />}
-                  onClick={() => { setError(''); setAction({ kind: 'delete', id: transfer.id }); }}>删除记录</ConsoleButton>}
+                {!directory && removeAction}
               </div>
               <div id={detailId} hidden={!expanded}>
                 {expanded && <>
@@ -348,6 +358,7 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
                   {detail.isError && !awaitingNative && <p className="nfc-cloud-files-error" role="alert">详情暂不可用。</p>}
                   {observed?.id === transfer.id && <TransferDetails key={transfer.id}
                     transfer={observed} configuration={configuration} />}
+                  {directory && removeAction && <div className="nfc-cloud-transfer-actions">{removeAction}</div>}
                 </>}
               </div>
             </li>

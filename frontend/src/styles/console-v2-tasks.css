@@ -643,13 +643,18 @@
     font-size: 11px;
   }
   .nfc-task-mobile-history > header h2 { margin: 0; color: var(--studio-ink); font-size: 13px; font-weight: 780; }
-  .nfc-studio .nfc-v2-tasks-page .nfc-task-mobile-card[data-task-running] {
-    padding: 0 10px 8px;
+  .nfc-studio .nfc-v2-tasks-page .nfc-task-mobile-card:is([data-task-running], [data-task-finishing]) {
+    padding: 0 10px 10px;
     border: 1px solid var(--nfc-tint-line);
     border-radius: var(--nfc-radius-inner);
-    --nfc-meter-height: 4px;
+    --nfc-meter-height: 5px;
+    --nfc-meter-fill: var(--nfc-tint-fill);
     --nfc-meter-track: var(--nfc-tint-line);
     background: var(--nfc-tint-soft) !important;
+  }
+  .nfc-studio .nfc-v2-tasks-page .nfc-task-mobile-history-rows .nfc-task-mobile-card.nfc-record-selected {
+    background-color: var(--nfc-tint-soft) !important;
+    box-shadow: inset 2px 0 var(--nfc-tint);
   }
   .nfc-task-mobile-entry {
     inline-size: 100%;
@@ -685,6 +690,7 @@
   .nfc-task-mobile-entry-copy > strong { font-size: 12px; font-weight: 760; }
   .nfc-task-mobile-entry-meta { margin-block-start: 2px; color: var(--studio-muted); font-size: 10.5px; }
   .nfc-task-mobile-entry-id { white-space: nowrap; }
+  .nfc-task-id-assistive { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
   .nfc-task-mobile-entry .nfc-status-badge {
     flex: none;
     padding: 0;
@@ -695,30 +701,39 @@
     font-size: 10.5px;
   }
   .nfc-task-mobile-entry .nfc-status-dot { inline-size: 5px; block-size: 5px; }
-  .nfc-task-mobile-card[data-task-running] .nfc-task-mobile-entry { padding-inline: 0 36px; min-block-size: 49px; }
-  .nfc-task-mobile-card[data-task-running] .nfc-task-mobile-entry:has(.nfc-status-badge) { padding-inline-end: 0; }
-  .nfc-task-mobile-card[data-task-running] .nfc-mobile-record-progress { display: grid; margin: 1px 0 0; }
-  .nfc-task-mobile-card[data-task-running] .nfc-task-progress,
-  .nfc-task-mobile-progress-state { grid-area: 1 / 1; }
-  .nfc-task-mobile-card[data-task-running] .nfc-v2-progress-percent {
-    position: absolute;
-    inset-block-start: 11px;
-    inset-inline-end: 10px;
-    pointer-events: none;
+  .nfc-task-mobile-history .nfc-task-mobile-entry .nfc-status-success {
+    padding: 1px 5px;
+    border-color: var(--nfc-tint-line);
+    border-radius: 99px;
     color: var(--nfc-tint);
+    background: var(--nfc-tint-soft);
+  }
+  .nfc-task-mobile-history .nfc-task-mobile-entry .nfc-status-success .nfc-status-dot { display: none; }
+  .nfc-task-mobile-card:is([data-task-running], [data-task-finishing]) .nfc-task-mobile-entry {
+    padding-inline: 0;
+    min-block-size: 49px;
+    color: var(--nfc-tint);
+  }
+  .nfc-task-mobile-card:is([data-task-running], [data-task-finishing]) .nfc-task-row-icon { background: transparent; }
+  .nfc-task-mobile-live-value {
     font-size: 16px;
     font-weight: 790;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
-  .nfc-v2-tasks-page .nfc-task-mobile-card[data-task-running] .nfc-task-progress-meta { color: var(--nfc-tint); margin-block-start: 5px; }
-  .nfc-task-mobile-card[data-task-running] .is-ledger-progress { min-block-size: 0; }
-  .nfc-task-mobile-progress-state {
-    align-self: end;
-    justify-self: end;
+  .nfc-task-mobile-live-progress { display: grid; gap: 6px; }
+  .nfc-task-mobile-live-progress .nfc-progress-motion { inline-size: 100%; }
+  .nfc-task-mobile-live-progress > div {
+    display: flex;
+    min-inline-size: 0;
+    justify-content: space-between;
+    gap: 8px;
     color: var(--nfc-tint);
     font-size: 10px;
-    font-weight: 710;
   }
-  .nfc-task-mobile-card:not([data-task-running]) .nfc-mobile-record-progress { margin: 0 9px 7px 48px; }
+  .nfc-task-mobile-live-progress > div > :first-child { flex: none; }
+  .nfc-task-mobile-live-progress > div > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nfc-task-mobile-card .nfc-mobile-record-progress { margin: 0 9px 7px 48px; }
   .nfc-v2-tasks-page .nfc-task-mobile-card .nfc-task-inline-feedback { margin: 0 8px 7px; }
   .nfc-task-mobile-card[data-task-running] .nfc-mobile-record-actions { margin-block-start: 5px; }
   .nfc-task-toolbar-sheet .nfc-v2-sheet-header { padding-inline: 14px; }

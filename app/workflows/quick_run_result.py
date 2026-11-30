@@ -122,33 +122,80 @@ def _failed_row(item: BatchPlanItem | WorkflowQuickRunFailedItem) -> dict:
             "source": item.source_path, "target": item.target_path, "reason": item.reason}
 
 
+def _bound_execution(session: Session, parent: WorkJob, actor_id: int) -> tuple[WorkJob, BatchPlan] | None:
+    """Check that the preparation, execution and plan still refer to the same approval."""
+    if parent.kind != QUICK_RUN_KIND:
+        raise KeyError(parent.id)
+    request = _object(parent.state_json)
+    if request.get("requested_by_user_id") != str(actor_id):
+        raise KeyError(parent.id)
+    checkpoint = _object(parent.checkpoint_json)
+    child_id, plan_id = checkpoint.get("execution_job_id"), checkpoint.get("plan_id")
+    if not child_id:
+        return None
+    if not _exact_id(child_id) or not _exact_id(plan_id):
+        raise KeyError(parent.id)
+    child, plan = session.get(WorkJob, child_id), session.get(BatchPlan, plan_id)
+    if child is None or child.kind != "batch-plan-execute" or plan is None:
+        raise KeyError(parent.id)
+    child_request = _object(child.state_json)
+    binding = _object(plan.metadata_json).get("workflow_quick_run")
+    if (child_request.get("workflow_quick_run_job_id") != str(parent.id)
+            or str(child_request.get("plan_id")) != str(plan.id)
+            or binding != {"job_id": str(parent.id), "requested_by_user_id": str(actor_id),
+                           "request_id": request.get("request_id")}):
+        raise KeyError(parent.id)
+    return child, plan
+
+
+def _legacy_items_available(session: Session, plan: BatchPlan, child: WorkJob) -> bool:
+    """Older runs may read plan items until another execution can have changed them."""
+    state = case((func.json_valid(WorkJob.state_json) == 1, WorkJob.state_json), else_="{}")
+    return session.scalar(select(WorkJob.id).where(
+        WorkJob.kind == "batch-plan-execute", WorkJob.id > child.id,
+        WorkJob.started_at.is_not(None),
+        func.json_extract(state, "$.plan_id").in_((plan.id, str(plan.id))),
+    ).limit(1)) is None
+
+
+def summarize_workflow_quick_run(session: Session, parent: WorkJob, actor_id: int) -> tuple[str, int | None]:
+    """Read the receipt outcome and outstanding count without loading rows or journal paths."""
+    bound = _bound_execution(session, parent, actor_id)
+    if bound is None:
+        return parent.status, None
+    child, plan = bound
+    if child.status not in TERMINAL:
+        return child.status, max(child.progress_total - child.progress_current, 0) if child.progress_total else None
+    counts = _object(child.checkpoint_json).get(SNAPSHOT_KEY)
+    if counts is None:
+        if not _legacy_items_available(session, plan, child):
+            return child.status, None
+        legacy = dict(session.execute(select(BatchPlanItem.state, func.count()).where(
+            BatchPlanItem.plan_id == plan.id,
+        ).group_by(BatchPlanItem.state)).all())
+        counts = {
+            "moved_count": 0, "renamed_count": 0, "other_completed_count": legacy.get("completed", 0),
+            "skipped_count": legacy.get("skipped", 0), "failed_count": legacy.get("failed", 0),
+            "unprocessed_count": sum(count for state, count in legacy.items() if state not in {"completed", "skipped", "failed"}),
+        }
+    keys = ("moved_count", "renamed_count", "other_completed_count", "skipped_count", "failed_count", "unprocessed_count")
+    if not isinstance(counts, dict) or any(type(counts.get(key)) is not int for key in keys):
+        return child.status, None
+    return _outcome(child.status, counts), counts["failed_count"] + counts["unprocessed_count"]
+
+
 def read_workflow_quick_run_result(
     sessions: sessionmaker, settings: Settings, actor_id: int, job_id: int, page: int,
 ) -> dict | None:
     """Return a bounded result page only for the owner of the linked run."""
     with sessions() as session:
         parent = session.get(WorkJob, job_id)
-        if parent is None or parent.kind != QUICK_RUN_KIND:
+        if parent is None:
             raise KeyError(job_id)
-        request = _object(parent.state_json)
-        if request.get("requested_by_user_id") != str(actor_id):
-            raise KeyError(job_id)
-        checkpoint = _object(parent.checkpoint_json)
-        child_id, plan_id = checkpoint.get("execution_job_id"), checkpoint.get("plan_id")
-        if not child_id:
+        bound = _bound_execution(session, parent, actor_id)
+        if bound is None:
             return None
-        if not _exact_id(child_id) or not _exact_id(plan_id):
-            raise KeyError(job_id)
-        child, plan = session.get(WorkJob, child_id), session.get(BatchPlan, plan_id)
-        if child is None or child.kind != "batch-plan-execute" or plan is None:
-            raise KeyError(job_id)
-        child_request = _object(child.state_json)
-        binding = _object(plan.metadata_json).get("workflow_quick_run")
-        if (child_request.get("workflow_quick_run_job_id") != str(job_id)
-                or str(child_request.get("plan_id")) != str(plan.id)
-                or binding != {"job_id": str(job_id), "requested_by_user_id": str(actor_id),
-                               "request_id": request.get("request_id")}):
-            raise KeyError(job_id)
+        child, plan = bound
         if child.status not in TERMINAL:
             return None
 
@@ -156,13 +203,7 @@ def read_workflow_quick_run_result(
         counts = _object(child.checkpoint_json).get(SNAPSHOT_KEY)
         if counts is None:
             # Older task records may use live plan items until a later execution touches them.
-            state = case((func.json_valid(WorkJob.state_json) == 1, WorkJob.state_json), else_="{}")
-            later = session.scalar(select(WorkJob.id).where(
-                WorkJob.kind == "batch-plan-execute", WorkJob.id > child.id,
-                WorkJob.started_at.is_not(None),
-                func.json_extract(state, "$.plan_id").in_((plan.id, str(plan.id))),
-            ).limit(1))
-            if later is not None:
+            if not _legacy_items_available(session, plan, child):
                 raise KeyError(job_id)
             items = _items(session, plan.id)
             failed = [item for item in items if item.state == "failed"]

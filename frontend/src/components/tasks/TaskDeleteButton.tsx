@@ -1,12 +1,17 @@
 import React, { useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { tasksApi } from '../../api/tasks';
-import type { TaskDetail, TaskItem } from '../../types/task';
-import { formatReportCleanupFeedback, getTaskDeleteAvailability } from './task_cleanup';
+
 import { ConsoleButton } from '../ui/ConsoleButton';
 import { ConsoleConfirmDialog } from '../ui/ConsoleConfirmDialog';
 import { ConsoleIcon } from '../ui/ConsoleIcon';
 import { useConsoleToast } from '../ui/ConsoleToast';
+
+import { tasksApi } from '../../api/tasks';
+import { taskTypeLabel } from '../../utils/taskTypeLabel';
+import { formatReportCleanupFeedback, getTaskDeleteAvailability } from './task_cleanup';
+import { taskClockLabel } from './task_utils';
+
+import type { TaskDetail, TaskItem } from '../../types/task';
 
 interface Props {
   task: TaskItem | TaskDetail;
@@ -15,16 +20,26 @@ interface Props {
   type?: 'link' | 'text' | 'default' | 'primary';
   danger?: boolean;
   iconOnly?: boolean;
+  record?: boolean;
+  onConfirmOpenChange?: (open: boolean) => void;
 }
 
+/** Delete the task and invalidate views that include its references. */
 export const TaskDeleteButton: React.FC<Props> = ({
-  task, onSuccess, size = 'middle', type = 'default', danger = true, iconOnly = false,
+  task, onSuccess, size = 'middle', type = 'default', danger = true, iconOnly = false, record = false, onConfirmOpenChange,
 }) => {
   const queryClient = useQueryClient();
   const toast = useConsoleToast();
   const [open, setOpen] = useState(false);
+  const launcher = useRef<HTMLButtonElement>(null);
   const deleteInFlight = useRef(false);
   const availability = getTaskDeleteAvailability(task);
+
+  /** Keep the containing sheet out of the tab order while confirmation is open. */
+  function changeConfirmation(next: boolean) {
+    setOpen(next);
+    onConfirmOpenChange?.(next);
+  }
 
   const deleteMutation = useMutation({
     mutationFn: () => tasksApi.deleteTask(task.id),
@@ -39,7 +54,7 @@ export const TaskDeleteButton: React.FC<Props> = ({
       ]);
       queryClient.removeQueries({ queryKey: ['taskDetail', String(task.id)] });
       queryClient.removeQueries({ queryKey: ['taskLogs', String(task.id)] });
-      setOpen(false);
+      changeConfirmation(false);
       onSuccess?.();
     },
     onError: async (err: Error) => {
@@ -51,6 +66,7 @@ export const TaskDeleteButton: React.FC<Props> = ({
     },
   });
 
+  /** Lock confirmation synchronously so repeated taps issue only one deletion. */
   const confirmDelete = async () => {
     // Acquire the lock synchronously, before React Query's pending state rerenders.
     if (!getTaskDeleteAvailability(task).enabled || deleteMutation.isPending || deleteInFlight.current) return;
@@ -68,26 +84,40 @@ export const TaskDeleteButton: React.FC<Props> = ({
     <>
       <span title={!availability.enabled ? availability.reason || undefined : iconOnly ? '删除任务' : undefined}>
         <ConsoleButton
+          ref={launcher}
           size={size === 'small' ? 'sm' : 'md'}
-          variant={type === 'link' || type === 'text' ? 'ghost' : danger ? 'danger' : 'secondary'}
-          leadingIcon={<ConsoleIcon name="archive" size={15} />}
+          variant={record || type === 'link' || type === 'text' ? 'ghost' : danger ? 'danger' : 'secondary'}
+          className={record ? 'nfc-task-delete-record' : undefined}
+          leadingIcon={<ConsoleIcon name={record ? 'trash' : 'archive'} size={15} />}
           disabled={!availability.enabled || deleteMutation.isPending}
           loading={deleteMutation.isPending}
-          aria-label={'删除任务 #' + task.id}
-          onClick={() => { if (availability.enabled && !deleteMutation.isPending && !deleteInFlight.current) setOpen(true); }}
-        >{iconOnly ? null : '删除'}</ConsoleButton>
+          aria-label={record ? '删除任务记录' : '删除任务 #' + task.id}
+          onClick={event => {
+            if (!availability.enabled || deleteMutation.isPending || deleteInFlight.current) return;
+            event.currentTarget.focus({ preventScroll: true });
+            changeConfirmation(true);
+          }}
+        >{iconOnly ? null : record ? '删除任务记录' : '删除'}</ConsoleButton>
       </span>
       <ConsoleConfirmDialog
         open={open}
-        onOpenChange={next => { if (!deleteMutation.isPending && !deleteInFlight.current) setOpen(next); }}
-        title={'确认删除任务 #' + task.id + '？'}
-        description={
+        onOpenChange={next => { if (!deleteMutation.isPending && !deleteInFlight.current) changeConfirmation(next); }}
+        launcher={launcher}
+        title={record ? '删除任务记录' : '确认删除任务 #' + task.id + '？'}
+        role={record ? 'alertdialog' : undefined}
+        className={record ? 'nfc-task-record-confirm' : undefined}
+        icon={record ? <ConsoleIcon name="trash" size={17} /> : undefined}
+        confirmIcon={record ? <ConsoleIcon name="trash" size={15} /> : undefined}
+        description={record ? <>
+          <strong>{taskTypeLabel(task.job_type)}{task.finished_at && ' · ' + taskClockLabel(task.finished_at)}</strong>
+          <p>删除这条任务记录和可回收的报告。已整理的文件会保留。</p>
+        </> :
           <dl className="nfc-maintenance-impact nfc-maintenance-impact-list">
             <div><dt>移除任务</dt><dd>任务将从列表移除，可安全回收的智能整理报告会排队清理。</dd></div>
             <div><dt>保留内容</dt><dd>恢复所需资料、NAS 媒体文件和 Audit 审计记录会保留。</dd></div>
           </dl>
         }
-        confirmText="确认删除"
+        confirmText={record ? '删除记录' : '确认删除'}
         onConfirm={() => { void confirmDelete(); }}
         busy={deleteMutation.isPending}
         disabled={!availability.enabled || deleteMutation.isPending}

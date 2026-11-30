@@ -49,7 +49,9 @@ const progressKey = 'workflow-quick-run-task';
 interface ProgressSample { task: TaskDetail; restoredAt: number }
 
 /** Keep the original authenticated task receipt available across workspace routes. */
-export function WorkflowRunActivityProvider({ account, children }: { account: string; children: ReactNode }) {
+export function WorkflowRunActivityProvider({ account, children, enabled = true }: {
+  account: string; children: ReactNode; enabled?: boolean;
+}) {
   const queryClient = useQueryClient();
   const [receipts, setReceipts] = useState<WorkflowRunReceipt[]>([]);
   const [browser, setBrowser] = useState<QuickRunBrowserConnection>(() => ({ online: onlineManager.isOnline(), resumedAt: 0 }));
@@ -59,30 +61,32 @@ export function WorkflowRunActivityProvider({ account, children }: { account: st
       ? previous : [receipt, ...previous]);
   }, []);
   const preparation = useQueries({
-    queries: receipts.map(receipt => progressQuery(account, receipt.jobId, true, focusedAt)),
+    queries: receipts.map(receipt => ({ ...progressQuery(account, receipt.jobId, true, focusedAt), enabled })),
   });
   const executionIds = preparation.map(query => quickRunExecutionId(query.data?.task.checkpoint));
   const trackedExecutions = [...new Set(executionIds.filter((id): id is string => id !== null))];
   const executions = useQueries({
-    queries: trackedExecutions.map(id => progressQuery(account, id, false, focusedAt)),
+    queries: trackedExecutions.map(id => ({ ...progressQuery(account, id, false, focusedAt), enabled })),
   });
   const execution = executionIds.map(id => executions[trackedExecutions.indexOf(id ?? '')]);
   const sources = receipts.map((_, index) => execution[index] ?? preparation[index]);
-  const hasQueued = sources.some(source => source.data?.task.status === 'queued');
+  const hasQueued = enabled && sources.some(source => source.data?.task.status === 'queued');
   const worker = useQuery({
     queryKey: ['workerStatus'], queryFn: tasksApi.getWorkerStatus,
     enabled: hasQueued, refetchInterval: hasQueued ? 5000 : false, refetchOnWindowFocus: true, retry: false,
   });
   const results = useQueries({
-    queries: receipts.map((receipt, index) => workflowRunResultQuery(
-      account, receipt.jobId, settled(execution[index]?.data?.task.status) ? executionIds[index] : null,
-    )),
+    queries: receipts.map((receipt, index) => {
+      const id = settled(execution[index]?.data?.task.status) ? executionIds[index] : null;
+      return { ...workflowRunResultQuery(account, receipt.jobId, id), enabled: enabled && id !== null };
+    }),
   });
 
   useEffect(() => onlineManager.subscribe(online => {
     setBrowser(previous => ({ ...previous, online, resumedAt: online && !previous.online ? Date.now() : previous.resumedAt }));
   }), []);
   useEffect(() => {
+    if (!enabled) return;
     // Record the visibility boundary before starting a read, even if the browser stayed online.
     function onFocus() {
       if (document.visibilityState === 'hidden' || !onlineManager.isOnline()) return;
@@ -101,7 +105,7 @@ export function WorkflowRunActivityProvider({ account, children }: { account: st
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };
-  }, [account, queryClient]);
+  }, [account, enabled, queryClient]);
 
   const runs = receipts.map((receipt, index) => {
     const source = sources[index];

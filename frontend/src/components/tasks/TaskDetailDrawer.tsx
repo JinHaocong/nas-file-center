@@ -16,13 +16,14 @@ import { ConsoleSheet } from '../ui/ConsoleSheet';
 import { StatusBadge } from '../ui/StatusBadge';
 
 import { tasksApi } from '../../api/tasks';
+import { useResponsive } from '../../hooks/useResponsive';
 import { formatDateTime, formatElapsed } from '../../utils/format';
 import { sanitizeContext } from '../../utils/sanitize';
 import { sqliteIdText } from '../../utils/sqliteId';
 import { taskTypeLabel } from '../../utils/taskTypeLabel';
 import { taskSourceLink } from './taskRecordLinks';
 import { getTaskDeleteAvailability } from './task_cleanup';
-import { getReportedTaskSpeed } from './task_utils';
+import { getReportedTaskSpeed, taskClockLabel } from './task_utils';
 import type { TaskDetail, TaskId } from '../../types/task';
 
 const LONG_ERROR_THRESHOLD = 240;
@@ -94,7 +95,39 @@ function revealTaskLogs(target: HTMLElement | null) {
   sheetBody.scrollTo({ top, behavior: reducedMotion ? 'instant' : 'smooth' });
 }
 
+/** Show the organizer receipt fields supplied by the completed task. */
+function MobileOrganizerReceipt({ task, directory, onDeleted, onConfirmOpenChange }: {
+  task: TaskDetail;
+  directory?: string;
+  onDeleted: () => void;
+  onConfirmOpenChange: (open: boolean) => void;
+}) {
+  const current = task.progress?.current ?? 0;
+  const total = task.progress?.total ?? 0;
+  return <section className="nfc-task-mobile-receipt">
+    <div className="nfc-task-receipt-identity">
+      <span className="nfc-task-receipt-icon"><ConsoleIcon name="workflow" size={16} /></span>
+      <strong>{taskTypeLabel(task.job_type)}</strong>
+      <StatusBadge status={task.status} />
+    </div>
+    {directory && <CodePath value={directory} />}
+    <dl className="nfc-task-receipt-facts">
+      <div><dt>处理结果</dt><dd>{total > 0 ? `${current.toLocaleString()} / ${total.toLocaleString()} 项`
+        : current > 0 ? `${current.toLocaleString()} 项` : '—'}</dd></div>
+      <div><dt>完成时间</dt><dd>{task.finished_at
+        ? <time dateTime={task.finished_at} title={formatDateTime(task.finished_at)}>{taskClockLabel(task.finished_at)}</time>
+        : '—'}</dd></div>
+    </dl>
+    {getTaskDeleteAvailability(task).enabled &&
+      <TaskDeleteButton key={task.id} task={task} size="small" onSuccess={onDeleted} record
+        onConfirmOpenChange={onConfirmOpenChange} />}
+  </section>;
+}
+
+/** Read task details, with a compact receipt for completed mobile organizer jobs. */
 export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPending, onClose, onViewTask, returnFocusFallback, returnToFiles }) => {
+  const { isMobile } = useResponsive();
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const logs = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const lastTaskId = useRef<TaskId | null>(null);
@@ -130,23 +163,37 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
     ? task.payload?.selection : undefined;
   const taskPath = importedDirectory ?? organizerDirectory;
   const canOrganizeCopy = cloudCopy?.status === 'completed' && typeof importedDirectory === 'string';
-  const hasRelatedActions = sourceLink || canOrganizeCopy || (originalTaskId && onViewTask);
+  const mobileReceipt = isMobile && !isError && task?.status === 'completed' &&
+    task.job_type === 'media-organizer-batch' && Boolean(sourceLink);
+  useLayoutEffect(() => {
+    if (!open || !mobileReceipt) setConfirmOpen(false);
+  }, [open, mobileReceipt, task?.id]);
+  const hasRelatedActions = (mobileReceipt ? returnToFiles : sourceLink) || canOrganizeCopy || (originalTaskId && onViewTask);
+  const DetailSections = mobileReceipt ? 'details' : 'div';
 
   return (
     <ConsoleSheet open={open} onClose={onClose}
       title="任务详情"
       returnFocusFallback={returnFocusFallback}
-      description={task ? taskTypeLabel(task.job_type) : undefined}
-      className={'nfc-task-detail-drawer nfc-reading-sheet' + (returnToFiles ? ' nfc-task-workspace-return' : '')}
+      description={task && !mobileReceipt ? taskTypeLabel(task.job_type) : undefined}
+      className={'nfc-task-detail-drawer nfc-reading-sheet' + (returnToFiles ? ' nfc-task-workspace-return' : '') +
+        (mobileReceipt ? ' nfc-task-mobile-receipt-sheet' : '')}
+      mobileDetents={mobileReceipt}
+      covered={mobileReceipt && confirmOpen}
+      focusSheetOnOpen={isMobile}
       footer={<>
-        {returnToFiles ? <Link className="nfc-console-button nfc-console-button-secondary"
+        {returnToFiles && !mobileReceipt ? <Link className="nfc-console-button nfc-console-button-secondary"
           to={returnToFiles} state={{ restoreFileWorkspace: true }}>
           <ConsoleIcon name="arrow-left" size={16} />返回文件空间
         </Link> : <ConsoleButton onClick={onClose}>关闭</ConsoleButton>}
-        {task && !isError && <ConsoleButton variant="primary" leadingIcon={<ConsoleIcon name="file-text" size={16} />}
+        {mobileReceipt && sourceLink && <Link className="nfc-console-button nfc-console-button-primary" to={sourceLink.href}
+          state={returnToFiles ? { fileWorkspaceReturn: returnToFiles } : undefined}>
+          <ConsoleIcon name="arrow-right" size={16} />查看整理结果
+        </Link>}
+        {task && !isError && !mobileReceipt && <ConsoleButton variant="primary" leadingIcon={<ConsoleIcon name="file-text" size={16} />}
           onClick={() => revealTaskLogs(logs.current)}>查看任务日志</ConsoleButton>}
         {hasRelatedActions && <ConsoleOverflowActions key={task?.id}>{close => <>
-          {sourceLink && <Link className="nfc-console-button nfc-console-button-ghost" to={sourceLink.href}
+          {!mobileReceipt && sourceLink && <Link className="nfc-console-button nfc-console-button-ghost" to={sourceLink.href}
             state={returnToFiles ? { fileWorkspaceReturn: returnToFiles } : undefined}
             onClick={() => close()}>{sourceLink.label}</Link>}
           {canOrganizeCopy && <Link className="nfc-console-button nfc-console-button-ghost"
@@ -156,9 +203,11 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
             close(true);
             onViewTask(originalTaskId);
           }}>原任务 #{originalTaskId}</ConsoleButton>}
+          {mobileReceipt && returnToFiles && <Link className="nfc-console-button nfc-console-button-ghost"
+            to={returnToFiles} state={{ restoreFileWorkspace: true }} onClick={() => close()}>返回文件空间</Link>}
         </>}</ConsoleOverflowActions>}
       </>}
-      titleAside={task ? (
+      titleAside={mobileReceipt ? null : task ? (
         <><span className="nfc-v2-task-id">#{task.id}</span><StatusBadge status={task.status} /></>
       ) : visibleTaskId ? <span className="nfc-v2-task-id">#{visibleTaskId}</span> : null}
     >
@@ -171,7 +220,13 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
         </div>
       )}
       {!isError && task && (
-        <div ref={content} className="nfc-overlay-stack nfc-v2-task-inspector">
+        <div ref={content}>
+          {mobileReceipt && <MobileOrganizerReceipt task={task}
+            directory={typeof organizerDirectory === 'string' ? organizerDirectory : undefined} onDeleted={onClose}
+            onConfirmOpenChange={setConfirmOpen} />}
+          <DetailSections key={task.id} className={mobileReceipt ? 'nfc-task-receipt-details' : undefined}>
+            {mobileReceipt && <summary>执行详情与日志</summary>}
+            <div className="nfc-overlay-stack nfc-v2-task-inspector">
           {(task.error || task.error_code) && (
             <div className="nfc-v2-task-inline-alert nfc-overlay-alert" role="alert">
               <strong>{task.error_code ? '错误 [' + task.error_code + ']' : '任务执行失败 / 异常'}</strong>
@@ -201,7 +256,7 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
             <TaskActionBar key={task.id} task={task} onViewTask={onViewTask} listActionPending={listActionPending} />
             <div className="nfc-task-evidence-links">
               {originalTaskId && !onViewTask && <span>原任务 #{originalTaskId}</span>}
-              {getTaskDeleteAvailability(task).enabled &&
+              {!mobileReceipt && getTaskDeleteAvailability(task).enabled &&
                 !(task.job_type === 'media_package-package-execute' && task.status === 'failed') && (
                   <TaskDeleteButton key={task.id} task={task} size="small" type="default"
                     danger onSuccess={onClose} />
@@ -209,7 +264,7 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
             </div>
           </section>
 
-          {typeof taskPath === 'string' && taskPath && (
+          {!mobileReceipt && typeof taskPath === 'string' && taskPath && (
             <section className="nfc-overlay-section">
               <header className="nfc-overlay-section-header"><h3>任务路径</h3></header>
               <dl className="nfc-v2-task-facts nfc-v2-task-paths">
@@ -261,6 +316,8 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
           <section ref={logs} tabIndex={-1} aria-label="任务日志" className="nfc-overlay-section nfc-overlay-section-flush nfc-task-log-target">
             <TaskLogTable key={task.id} taskId={task.id} />
           </section>
+            </div>
+          </DetailSections>
         </div>
       )}
     </ConsoleSheet>

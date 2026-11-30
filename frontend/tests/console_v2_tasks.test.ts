@@ -51,7 +51,7 @@ describe('Console v2 Task Center native UI migration', () => {
     assert.doesNotMatch(source, /setInterval\(/);
     assert.match(source, /pageSizes=\{\[20, 50, 100, 200\]\}/);
     assert.match(source, /onSuccess=\{\(\) => handleDeleted\(task.id\)\}/);
-    assert.match(source, /isError \? \[\] : data\?\.items \|\| \[\]/);
+    assert.match(source, /loading \|\| isError \? NO_TASK_ITEMS : data\?\.items \?\? NO_TASK_ITEMS/);
   });
 
   test('progress uses native semantic control and retains unknown-progress fail closed', () => {

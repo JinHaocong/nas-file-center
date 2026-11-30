@@ -171,7 +171,7 @@ def _task(task_id, config, settings):
     try:
         adapter = _adapter(provider, config, settings)
         record = _lookup(adapter, provider, native_id, instance)
-        view = transfer_view(provider, record, config, instance=instance) if record else None
+        view = transfer_view(provider, record, config, settings, instance=instance) if record else None
     except _UPSTREAM_ERRORS:
         raise _upstream() from None
     if view is None:
@@ -281,7 +281,7 @@ def start_transfer(request: Request, payload: NewTransfer):
     confirmed = _confirmed_copy_names(payload.provider, parts, pending, target, records)
     if not message and len(confirmed) < len(pending):
         message = "部分提交结果未确认，请查看对应服务的传输列表。"
-    view = transfer_view(payload.provider, records[0], config, destination=str(destination))
+    view = transfer_view(payload.provider, records[0], config, settings, destination=str(destination))
     view.update(native_ids=[record["id"] for record in records],
                 names=confirmed or view["names"], error=message, submitted_count=len(confirmed), skipped_names=skipped)
     return view
@@ -297,7 +297,7 @@ def list_transfers(request: Request):
         try:
             adapter = _adapter(provider, config, settings)
             records = adapter.list_tasks() if provider == "openlist" else adapter.list_transfers()
-            items.extend(view for record in records if (view := transfer_view(provider, record, config)) is not None)
+            items.extend(view for record in records if (view := transfer_view(provider, record, config, settings)) is not None)
         except _UPSTREAM_ERRORS:
             errors[provider] = "暂时无法读取原生任务列表。"
     items.sort(key=lambda item: (not item["can_delete"], item["created_at"]), reverse=True)

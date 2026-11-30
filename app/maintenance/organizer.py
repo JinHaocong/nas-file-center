@@ -145,6 +145,21 @@ def archived_page(session, job, archive_dir, *, page, page_size, status_filter):
     total = sum(summary.values()) if all_rows else summary.get(f"{status_filter}_count", 0)
     return {"summary": summary, "items": items, "filtered_total": total, "results_archived": True}
 
+
+def iter_archived_results(job, archive_dir, status_filter):
+    """Stream the archived prefix for an aggregate that spans all result pages."""
+    checkpoint = organizer_checkpoint(job)
+    if PURGE_THROUGH in checkpoint:
+        return
+    for chunk in checkpoint.get(CHUNKS, ()):
+        if not chunk["counts"].get(status_filter):
+            continue
+        for row in read_history_archive(archive_dir, STREAM, chunk["file"]):
+            context = json.loads(row["context_json"])
+            if context["status"] == status_filter:
+                yield context
+
+
 def _closed_report(job, settings):
     checkpoint = organizer_checkpoint(job)
     marker = report_state(job)

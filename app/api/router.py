@@ -45,6 +45,7 @@ from app.storage_optimization.capability import (
     probe_storage_optimization_between,
     probe_storage_optimization_capabilities,
 )
+from app.tasks.directory_recent import read_directory_recent_task
 from app.service import StateConflictError
 from app.planning.dedupe_preview import (
     DedupeEmptyPlanError,
@@ -575,6 +576,21 @@ def get_directory_overview(request: Request, response: Response, path: str = Que
         return {"overview": directory_overview(path, request.app.state.settings)}
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(403, "无权预览此目录") from exc
+
+
+@router.get("/filesystem/directory-recent-task")
+def get_directory_recent_task(
+    request: Request, response: Response, path: str = Query(min_length=1, max_length=8192),
+    current_user: User = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    service = request.app.state.service
+    try:
+        return {"task": read_directory_recent_task(service.SessionLocal, service.settings, current_user, path)}
+    except (ValueError, RuntimeError, PermissionError) as exc:
+        raise HTTPException(403, "无权查看此目录的任务") from exc
+    except OSError as exc:
+        raise HTTPException(404, "目录不可用") from exc
 
 
 @router.get("/filesystem/favorites")

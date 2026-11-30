@@ -125,10 +125,45 @@ interface MediaLooseAssignmentDraft {
 
 export interface MediaBatchResult extends OrganizerJob, OrganizerReportPage {
   results_archived?: boolean;
+  finished_at?: string | null;
   preview_job_id: OrganizerJobId;
   report_cleanup_status?: 'pending' | 'released' | 'missing';
   summary: Record<`${MediaBatchOutcome}_count`, number>;
+  organized_months?: MediaOrganizedMonth[];
   items: MediaBatchResultItem[];
+}
+
+export interface MediaOrganizedDay {
+  date: string;
+  directory: string;
+  unit_count: number;
+}
+
+export interface MediaOrganizedMonth {
+  kind: 'luolcy' | 'other';
+  month: string;
+  directory: string;
+  unit_count: number;
+  days: MediaOrganizedDay[];
+}
+
+export type MediaRescanChange = 'new' | 'kept' | 'resolved';
+export type MediaRescanFilter = 'all' | MediaRescanChange;
+
+export interface MediaRescanItem {
+  unit: string;
+  change: MediaRescanChange;
+  reason: string | null;
+  source_path?: string;
+  target_path?: string;
+}
+
+export interface MediaRescanReport extends OrganizerReportPage {
+  selection: string;
+  previous_finished_at: string;
+  current_finished_at: string;
+  counts: Record<MediaRescanChange, number>;
+  items: MediaRescanItem[];
 }
 
 export interface MediaBatchResultItem {
@@ -235,10 +270,21 @@ export const mediaOrganizerBatchApi = {
   startBatch: (previewId: OrganizerJobId) =>
     api.post<OrganizerJobReceipt>(`${base}/previews/${previewId}/batches`, {}),
   /** Read the durable progress and paginated outcomes of one batch. */
-  getBatch: (id: OrganizerJobId, page: number, pageSize: number, status: MediaBatchResultFilter = 'all') => {
+  getBatch: (id: OrganizerJobId, page: number, pageSize: number,
+    status: MediaBatchResultFilter = 'all', dateDirectory?: string) => {
     const query = pagination(page, pageSize);
     if (status !== 'all') query.set('status_filter', status);
+    if (dateDirectory) query.set('date_directory', dateDirectory);
     return api.get<MediaBatchResult>(`${base}/batches/${id}?${query}`);
+  },
+  /** Compare the original execution with a newer preview of the same directory. */
+  getRescan: (batch: OrganizerJobId, preview: OrganizerJobId, filter: MediaRescanFilter, page: number,
+    pageSize: number, previousPreview?: OrganizerJobId) => {
+    const query = pagination(page, pageSize);
+    query.set('preview_job_id', preview);
+    if (previousPreview) query.set('previous_preview_job_id', previousPreview);
+    if (filter !== 'all') query.set('change_filter', filter);
+    return api.get<MediaRescanReport>(`${base}/batches/${batch}/rescan?${query}`);
   },
   /** Compare one recorded conflict with the current files in its unit. */
   getConflict: (id: OrganizerJobId, unit: string) =>

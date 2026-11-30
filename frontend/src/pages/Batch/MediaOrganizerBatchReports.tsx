@@ -16,6 +16,7 @@ import { ResponsiveDataView } from '../../components/ui/ResponsiveDataView';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { OrganizerCurrentStructure } from './OrganizerCurrentStructure';
 import { OrganizerConflictCompare } from './OrganizerConflictCompare';
+import { OrganizerResultDates } from './OrganizerResultDates';
 import { OrganizerStructure } from './OrganizerStructure';
 
 import { getStructuredApiError } from '../../api/errors';
@@ -541,13 +542,16 @@ function ResultConflictDetails({ job, row, detail, loading, checked, error }: {
 }
 
 /** Display the current result page without moving the entire screen when a conflict is found. */
-export function MediaOrganizerResultReport({ report, children, conflictsOnly, onResultFilter, onRescan, pending }: {
+export function MediaOrganizerResultReport({ report, children, conflictsOnly, onResultFilter, onRescan, pending,
+  dateDirectory, onSelectDate }: {
   report: MediaBatchResult;
   children: React.ReactNode;
   conflictsOnly: boolean;
   onResultFilter: (filter: 'all' | 'conflict', page?: number) => void;
   onRescan?: () => void;
   pending: boolean;
+  dateDirectory?: string;
+  onSelectDate?: (directory?: string) => void;
 }) {
   const { isMobile } = useResponsive();
   const [selection, setSelection] = useState<{ job: string; unit: string } | null>(() => {
@@ -574,6 +578,9 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
   };
   const canLocate = report.summary.conflict_count > 0 && !['released', 'missing'].includes(report.report_cleanup_status ?? '');
   const completedWithConflicts = report.status === 'completed' && canLocate && !report.report_cleanup_status;
+  const dates = report.status === 'completed' && report.organized_months?.length && onSelectDate
+    ? <OrganizerResultDates key={report.job_id} months={report.organized_months} dateDirectory={dateDirectory}
+      onSelectDate={onSelectDate} /> : null;
   const reviewUnits = reviews?.job === report.job_id ? reviews.units : undefined;
   const checked = selected && reviewUnits?.[selected.unit];
   const conflictKey = (job: string, unit?: string) => ['mediaOrganizerConflict', job, unit] as const;
@@ -640,7 +647,7 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
 
   /** Return to the unfiltered report and keep focus on the filter control. */
   function showAllResults() {
-    if (!conflictsOnly) return;
+    if (!conflictsOnly && !dateDirectory) return;
     setJump(null);
     setSelection(null);
     setPulse(false);
@@ -673,25 +680,27 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
 
   /** Use the same recognizable directory title and status on the table and mobile list. */
   function resultName(row: MediaBatchResultItem) {
+    const label = dates ? row.unit : unitName(row.unit);
     return row.status === 'conflict' ? <button type="button" className="nfc-organizer-result-trigger" title={row.unit}
       aria-expanded={selected?.unit === row.unit} aria-haspopup={isMobile ? 'dialog' : undefined}
       data-result-unit={row.unit} onClick={event => reveal(row, event.currentTarget)}>
-      <ConsoleIcon name="folder" size={15} /> <span>{unitName(row.unit)}</span>
+      <ConsoleIcon name="folder" size={15} /> <span>{label}</span>
     </button> : <div className="nfc-organizer-result-name"><ConsoleIcon name="folder" size={15} />
-      <strong title={row.unit}>{unitName(row.unit)}</strong>
+      <strong title={row.unit}>{label}</strong>
     </div>;
   }
 
   /** Display the live recheck badge while keeping the batch outcome available in its totals. */
   function resultBadge(row: MediaBatchResultItem, state = recheckPresentation(reviewUnits?.[row.unit])) {
-    const label = row.status === 'conflict' && conflictsOnly ? '待处理' : outcomes[row.status].label;
+    const label = row.status === 'conflict' && conflictsOnly ? '待处理'
+      : row.status === 'success' && dates ? '已整理' : outcomes[row.status].label;
     return <StatusBadge status={state?.tone ?? outcomes[row.status].tone} label={state?.label ?? label} />;
   }
 
-  const filters = canLocate && <div className="nfc-organizer-result-filters" role="group" aria-label="整理结果筛选">
-    <button type="button" aria-pressed={!conflictsOnly} disabled={pending} onClick={showAllResults}>全部结果</button>
-    <button type="button" ref={locator} aria-pressed={conflictsOnly} disabled={pending}
-      onClick={locateConflict}>仅看冲突</button>
+  const filters = (canLocate || Boolean(dates)) && <div className="nfc-organizer-result-filters" role="group" aria-label="整理结果筛选">
+    <button type="button" aria-pressed={!conflictsOnly && !dateDirectory} disabled={pending} onClick={showAllResults}>全部结果</button>
+    {canLocate && <button type="button" ref={locator} aria-pressed={conflictsOnly} disabled={pending}
+      onClick={locateConflict}>仅看冲突</button>}
   </div>;
   const detailNavigation = selected && <div className="nfc-organizer-conflict-navigation">
     <ConsoleButton variant="ghost" size="sm" aria-label="上一处冲突" disabled={pending || !previousUnit}
@@ -729,17 +738,21 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
         <div className={`nfc-organizer-result-workbench${selected && !isMobile ? ' has-conflict-detail' : ''}`}
           data-pulse={pulse || undefined}>
           <div className="nfc-organizer-result-list">
-            <header><h3>{conflictsOnly ? '冲突列表' : '执行结果'}</h3><span>{report.filtered_total.toLocaleString()}{conflictsOnly ? ' 处冲突' : ' 个整理单元'}</span></header>
+            <header className={dates ? 'nfc-organizer-dated-ledger-header' : undefined}><h3>{conflictsOnly ? '冲突列表' : '执行结果'}</h3>
+              <span className={dateDirectory ? 'nfc-organizer-date-filter' : undefined} title={dateDirectory}>
+                {dateDirectory && `${dateDirectory} · `}{report.filtered_total.toLocaleString()}{conflictsOnly ? ' 处冲突' : ' 个整理单元'}
+              </span>{dates && filters}</header>
             <div ref={scrollArea} className="nfc-organizer-result-scroll">
               {pending ? <p className="nfc-file-workspace-loading" role="status">正在读取结果…</p> : <ResponsiveDataView
                 desktop={<div className="nfc-v2-batch-media-scroll nfc-organizer-result-table-wrap">
                   <table className="nfc-v2-batch-media-table">
                     <caption className="nfc-v2-batch-media-sr-only">各整理单元结果</caption>
-                    <thead><tr><th scope="col">整理单元</th><th scope="col">状态</th><th scope="col">原因</th></tr></thead>
+                    <thead><tr><th scope="col">整理单元</th><th scope="col">状态</th><th scope="col">{dates ? '结果' : '原因'}</th></tr></thead>
                     <tbody>{report.items.map(row => {
                       const state = recheckPresentation(reviewUnits?.[row.unit]);
                       return <tr key={row.unit} data-selected={selected?.unit === row.unit || undefined}>
-                        <td>{resultName(row)}</td><td>{resultBadge(row, state)}</td><td>{state?.note || row.reason || '—'}</td>
+                        <td>{resultName(row)}</td><td>{resultBadge(row, state)}</td>
+                        <td>{state?.note || row.reason || (dates && row.status === 'success' ? '已完成整理' : '—')}</td>
                       </tr>;
                     })}</tbody>
                   </table>
@@ -768,7 +781,8 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
             {detailActions}
           </aside>}
         </div>
-      ) : conflictsOnly && !report.report_cleanup_status && <ConsoleEmpty title="没有可查看的冲突结果" />}
+      ) : dateDirectory ? <ConsoleEmpty title="这个日期没有可查看的整理结果" />
+        : conflictsOnly && !report.report_cleanup_status && <ConsoleEmpty title="没有可查看的冲突结果" />}
       {isMobile && <ConsoleSheet open={Boolean(selected)} onClose={closeDetail} title="冲突详情" mobileDetents
         className="nfc-organizer-result-sheet" footer={detailActions}
         returnFocusFallback={() => closeAnchor.current?.isConnected ? closeAnchor.current : locator.current}>
@@ -776,14 +790,19 @@ export function MediaOrganizerResultReport({ report, children, conflictsOnly, on
           loading={detailQuery.isFetching} checked={checked} error={detailError} /></>}
       </ConsoleSheet>}
   </>;
-  return completedWithConflicts ? <section className="nfc-organizer-result-report is-reviewing" aria-label="整理结果">
+  return (completedWithConflicts || dates) ? <section className="nfc-organizer-result-report is-reviewing" aria-label="整理结果">
     <div className="nfc-organizer-result-summary">
       <div className="nfc-organizer-result-scope"><ConsoleIcon name="folder" size={16} />
         <strong title={report.selection}>{report.selection}</strong>
-        <StatusBadge status="completed" label="原任务已结束" />
+        <StatusBadge status="completed" label={dates ? '任务已结束' : '原任务已结束'} />
       </div>
-      <div className="nfc-organizer-result-summary-controls">{totals}{filters}</div>
+      <div className="nfc-organizer-result-summary-controls">{totals}
+        {dates ? report.finished_at && <time className="nfc-organizer-result-timestamp" dateTime={report.finished_at}>
+          完成于 {new Date(report.finished_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+        </time> : filters}
+      </div>
     </div>
+    {dates}
     {content}
   </section> : <DataPanel title="整理结果" variant="dense" className={`${panelClass} nfc-organizer-result-report`} action={filters}>
     <TaskProgress status={report.status} progress={{ ...report.progress, percent: null }} />

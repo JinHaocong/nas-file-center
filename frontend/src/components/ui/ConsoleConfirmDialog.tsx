@@ -13,12 +13,17 @@ interface Props {
   busy?: boolean;
   disabled?: boolean;
   danger?: boolean;
+  className?: string;
+  icon?: React.ReactNode;
+  confirmIcon?: React.ReactNode;
+  role?: 'alertdialog';
+  launcher?: React.RefObject<HTMLElement>;
 }
 
 /** Explicit destructive confirmation. Never dismiss an in-flight request. */
 export const ConsoleConfirmDialog: React.FC<Props> = ({
   open, onOpenChange, title, description, confirmText, onConfirm,
-  busy = false, disabled = false, danger = true,
+  busy = false, disabled = false, danger = true, className = '', icon, confirmIcon, role, launcher,
 }) => {
   // Controlled dialogs have no Dialog.Trigger: remember the actual keyboard
   // opener before Radix moves focus into the confirmation portal.
@@ -38,10 +43,12 @@ export const ConsoleConfirmDialog: React.FC<Props> = ({
       <Dialog.Portal>
         <Dialog.Overlay className="nfc-v2-dialog-overlay nfc-v2-confirm-overlay" />
         <Dialog.Content
-          className="nfc-v2-dialog nfc-v2-confirm-dialog nfc-overlay-modal"
+          className={`nfc-v2-dialog nfc-v2-confirm-dialog nfc-overlay-modal ${className}`.trimEnd()}
+          role={role ?? 'dialog'}
+          aria-modal={role === 'alertdialog' || undefined}
           aria-busy={busy || undefined}
           onOpenAutoFocus={event => {
-            const active = document.activeElement;
+            const active = launcher?.current ?? document.activeElement;
             returnFocusTarget.current = active instanceof HTMLElement && active !== document.body
               ? active : null;
             // Open at the safe action so pressing Enter can't confirm by surprise.
@@ -73,7 +80,7 @@ export const ConsoleConfirmDialog: React.FC<Props> = ({
         >
           <header className="nfc-v2-dialog-heading">
             <span className={'nfc-v2-dialog-icon' + (copy.danger ? ' is-danger' : '')}>
-              <ConsoleIcon name="shield-check" size={20} />
+              {icon ?? <ConsoleIcon name="shield-check" size={20} />}
             </span>
             <div>
               <Dialog.Title>{copy.title}</Dialog.Title>
@@ -91,6 +98,7 @@ export const ConsoleConfirmDialog: React.FC<Props> = ({
             <ConsoleButton ref={cancelButton} disabled={busy} onClick={() => { if (!busy) onOpenChange(false); }}>取消</ConsoleButton>
             <ConsoleButton variant={copy.danger ? 'danger' : 'primary'}
               disabled={busy || disabled} loading={busy}
+              leadingIcon={confirmIcon}
               onClick={() => { if (!busy && !disabled) onConfirm(); }}>
               {copy.confirmText}
             </ConsoleButton>
