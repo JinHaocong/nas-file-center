@@ -11,7 +11,7 @@ import { WorkflowRunReceiptBody, WorkflowRunReceiptFooter, WorkflowRunReceiptIco
 import { MediaOrganizerResultReport } from '../Batch/MediaOrganizerBatchReports';
 
 import { filesystemApi, type DirectoryRecentTask } from '../../api/filesystem';
-import { mediaOrganizerBatchApi } from '../../api/mediaOrganizerBatch';
+import { mediaOrganizerBatchApi, type MediaBatchResultFilter } from '../../api/mediaOrganizerBatch';
 
 import dayjs from 'dayjs';
 
@@ -48,7 +48,9 @@ function WorkflowReceipt({ task, open, onClose, returnFocusFallback }: ReceiptPr
 
 /** Read the existing paginated organizer report inside the directory's receipt. */
 function OrganizerReceipt({ account, id, open, onClose, returnFocusFallback }: ReceiptProps & { account: string; id: string }) {
-  const [view, setView] = useState({ filter: 'all' as 'all' | 'conflict', page: 1, size: 25 });
+  const [view, setView] = useState<{ filter: MediaBatchResultFilter; page: number; size: number }>({
+    filter: 'all', page: 1, size: 25,
+  });
   const query = useQuery({
     queryKey: ['directoryOrganizerReceipt', account, id, view.filter, view.page, view.size],
     queryFn: () => mediaOrganizerBatchApi.getBatch(id, view.page, view.size, view.filter),
@@ -64,7 +66,7 @@ function OrganizerReceipt({ account, id, open, onClose, returnFocusFallback }: R
     footer={<ConsoleButton onClick={onClose}>关闭回执</ConsoleButton>}>
     {query.isError ? <div className="nfc-overlay-alert" role="alert">
       <p>暂时无法读取执行回执。</p><ConsoleButton size="sm" onClick={() => { void query.refetch(); }}>重新读取</ConsoleButton>
-    </div> : report ? <MediaOrganizerResultReport report={report} conflictsOnly={view.filter === 'conflict'} pending={query.isPlaceholderData}
+    </div> : report ? <MediaOrganizerResultReport report={report} resultFilter={view.filter} pending={query.isPlaceholderData}
         onResultFilter={(filter, page = 1) => setView(current => ({ ...current, filter, page }))}>
         {!query.isPlaceholderData && report.filtered_total > 0 && <ConsolePagination page={view.page} pageSize={view.size}
           total={report.filtered_total} pageSizes={[25, 50, 100]}

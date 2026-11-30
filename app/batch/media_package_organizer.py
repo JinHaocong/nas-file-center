@@ -319,6 +319,7 @@ def iter_media_package_discovery(
     allowed_roots: list[Path], quarantine_root: Path | None = None,
     isolate_conflicts: bool = False, excluded_names: frozenset[str] = frozenset(),
     check_cancelled: Callable[[], None] | None = None, include_author_files: bool = False,
+    on_directory: Callable[[Path], None] | None = None,
 ) -> Iterator[MediaPackageScopeEntry]:
     """Stream package paths and optional author inventories from the fixed hierarchy.
 
@@ -336,6 +337,8 @@ def iter_media_package_discovery(
     discovered = 0
     while pending:
         directory, depth = pending.pop()
+        if on_directory is not None:
+            on_directory(directory)
         if check_cancelled is not None:
             check_cancelled()
         if depth == 4:

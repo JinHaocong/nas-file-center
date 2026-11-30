@@ -60,8 +60,23 @@ export interface MediaBatchPreviewUnit {
   conflicts: MediaPreviewConflict[];
 }
 
+export interface MediaBatchScanProgress {
+  phase: 'preparing' | 'attachments' | 'semantic' | 'luolcy' | 'writing';
+  directory?: string;
+  directories_scanned: number;
+  files_count: number;
+  ready_count: number;
+  blocked_count: number;
+  needs_assignment_count: number;
+  already_organized_count: number;
+  recycle_count: number;
+}
+
 export interface MediaBatchPreview extends OrganizerJob, OrganizerReportPage {
   batch_job_id?: OrganizerJobId | null;
+  started_at?: string | null;
+  heartbeat_at?: string | null;
+  scan_progress?: MediaBatchScanProgress | null;
   execution_enabled: boolean;
   units: MediaBatchPreviewUnit[];
   summary: {

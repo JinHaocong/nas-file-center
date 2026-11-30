@@ -129,7 +129,8 @@ def cleanup_empty_recycle_buckets(selection: Path, settings: Settings, buckets: 
         )
 
 
-def iter_recycle_candidates(selection: Path, settings: Settings, checkpoint: Callable[[], None]) -> Iterator[dict]:
+def iter_recycle_candidates(selection: Path, settings: Settings, checkpoint: Callable[[], None], *,
+                            on_directory: Callable[[Path], None] | None = None) -> Iterator[dict]:
     """Visit literal ordinary files on this mount, skipping recycle and system trees."""
     from app.batch.media_package_organizer import MAX_DEPTH, MAX_PACKAGE_FILES, MAX_SCOPE_ENTRIES_PER_DIRECTORY
 
@@ -144,6 +145,8 @@ def iter_recycle_candidates(selection: Path, settings: Settings, checkpoint: Cal
     candidates = 0
     while pending:
         folder, depth = pending.pop()
+        if on_directory is not None:
+            on_directory(folder)
         checkpoint()
         if depth > MAX_DEPTH:
             raise ValueError("附带文件回收扫描超过目录深度限制")

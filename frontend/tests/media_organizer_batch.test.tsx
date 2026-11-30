@@ -218,8 +218,48 @@ async function openBatch(location: string, page = <BatchPage />,
     </MemoryRouter>, { createNodeMock });
     await settle();
   });
-  return { view, dispose: () => { view.unmount(); client.clear(); } };
+  return { view, client, dispose: () => { view.unmount(); client.clear(); } };
 }
+
+test('scan panel shows the active stage and cumulative work as the preview updates', async t => {
+  const pending = { ...preview, units: [], summary: null, filtered_total: 0 };
+  let response = Response.json({ ...pending, status: 'queued', progress: { current: 0, total: 0, message: '等待扫描' } });
+  t.mock.method(globalThis, 'fetch', async () => response.clone());
+  const { view, client, dispose } = await openBatch(`/batch?operation=media-organize&preview=${previewId}`);
+  t.after(() => act(dispose));
+  await waitForRenderedText(view, '等待扫描');
+
+  response = Response.json({
+    ...pending, status: 'running', started_at: new Date().toISOString(), heartbeat_at: '2026-11-30T07:13:00Z',
+    progress: { current: 34, total: 0, message: '等待扫描' },
+    scan_progress: {
+      phase: 'luolcy', directory: selection + '/author/package', directories_scanned: 47, files_count: 128,
+      ready_count: 28, blocked_count: 2, needs_assignment_count: 4, already_organized_count: 0, recycle_count: 0,
+    },
+  });
+  await act(async () => { await client.refetchQueries({ queryKey: ['mediaOrganizerPreview'] }); });
+  await waitForRenderedText(view, '扫描 Luolcy 目录');
+  const output = JSON.stringify(view.toJSON());
+  assert.doesNotMatch(output, /等待扫描|扫描附带文件|进度未知|ETA/);
+  assert.equal(view.root.findByProps({ title: selection + '/author/package' }).children.join(''), 'author/package');
+  assert.deepEqual(view.root.findAllByType('dd').map(node => node.children.join('')), ['34', '47', '128', '28', '2', '4']);
+  assert.match(output, /已用时/);
+  assert.match(output, /最近更新/);
+});
+
+test('scan panel reports scanned units for running previews without detailed scan progress', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    ...preview, status: 'running', units: [], summary: null, filtered_total: 0,
+    progress: { current: 3750, total: 0, message: '等待扫描' },
+  }));
+  const { view, dispose } = await openBatch(`/batch?operation=media-organize&preview=${previewId}`);
+  t.after(() => act(dispose));
+  await waitForRenderedText(view, '正在扫描目录');
+  const output = JSON.stringify(view.toJSON());
+  assert.match(output, /已扫描单元/);
+  assert.match(output, /3,750/);
+  assert.doesNotMatch(output, /等待扫描|进度未知|ETA|已用时/);
+});
 
 test('one selected directory previews automatically and repeated confirmation starts only one batch', async t => {
   const requests: Array<{ url: string; body: unknown }> = [];
@@ -320,7 +360,7 @@ test('opening the batch result URL preserves the exact string job ID and loads t
   const openResult = view.root.findAllByType('button').find(node =>
     node.findAllByType('span').some(span => span.children.join('') === '查看整理结果'))!;
   await act(async () => { openResult.props.onClick(); await settle(); });
-  await waitForRenderedText(view, '仅看冲突');
+  await waitForRenderedText(view, '全部结果');
 });
 
 test('switching to conflicts selects the first row and displays the full recorded target', async t => {
@@ -333,7 +373,7 @@ test('switching to conflicts selects the first row and displays the full recorde
   });
   const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
   t.after(dispose);
-  const button = view.root.findAllByType('button').find(node => node.children.join('') === '仅看冲突')!;
+  const button = view.root.findAllByType('button').find(node => node.props['data-outcome'] === 'conflict')!;
   await act(async () => { button.props.onClick({ currentTarget: { focus() {} } }); await settle(); });
   assert.ok(requests.includes(`/api/media-organizer/batches/${batchId}?page=1&page_size=25&status_filter=conflict`));
   await waitForRenderedText(view, '本次拟移入');
@@ -389,7 +429,8 @@ test('locating an off-page conflict requests its first filtered page and can res
   const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
   t.after(dispose);
   const button = (name: string) => view.root.findAllByType('button').find(node => node.children.join('') === name)!;
-  await act(async () => { button('仅看冲突').props.onClick(); await settle(); });
+  const conflict = view.root.findAllByType('button').find(node => node.props['data-outcome'] === 'conflict')!;
+  await act(async () => { conflict.props.onClick(); await settle(); });
   assert.ok(requests.some(url => url === `/api/media-organizer/batches/${batchId}?page=1&page_size=25&status_filter=conflict`));
   const results = view.root.findByType('table').findAllByType('tbody')[0];
   assert.equal(results.findAllByType('tr').length, 1);
@@ -822,6 +863,7 @@ test('a completed result keeps both November folders separate and requests the s
   const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
   t.after(dispose);
   await waitForRenderedText(view, '本次整理的日期');
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /正在读取目录预览/);
   const months = view.root.findByProps({ 'aria-label': '本次整理的日期' });
   const otherMonth = months.findAllByType('button').find(button =>
     button.findAllByType('code').some(code => code.children.join('') === other))!;
@@ -832,5 +874,43 @@ test('a completed result keeps both November folders separate and requests the s
   await waitForRenderedText(view, '已整理作品');
   assert.ok(requests.includes(`/api/media-organizer/batches/${batchId}?page=1&page_size=25&date_directory=${encodeURIComponent(day)}`));
   assert.equal(dayButton.props['aria-pressed'], true);
+  assert.equal(view.root.findByType('tbody').findAllByType('tr').length, 1);
+});
+
+test('the failure total filters the complete batch and preserves full error paths', async t => {
+  const failed = [
+    { unit: selection + '/作品/旧目录/P [67 172.7MiB]', status: 'failed', reason: '找不到原父目录' },
+    { unit: selection + '/作品/旧目录/V [5 224.7MiB]', status: 'failed', reason: '找不到原父目录' },
+  ];
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (!url.includes('/batches/')) return Response.json(preview);
+    requests.push(url);
+    const query = new URL(url, 'http://synthetic.local').searchParams;
+    const summary = { success_count: 17, skipped_count: 17276, conflict_count: 0, failed_count: 2 };
+    const directory = selection + '/Luolcy/2611';
+    const organized_months = [{ kind: 'luolcy', month: '2611', directory, unit_count: 6,
+      days: [{ date: '261130', directory: directory + '/261130', unit_count: 6 }] }];
+    const filtered = query.get('status_filter') === 'failed';
+    return Response.json({ ...report, summary, organized_months, filtered_total: filtered ? 2 : 17295,
+      items: filtered ? failed : [report.items[0]] });
+  });
+  const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
+  t.after(() => act(dispose));
+  const failure = view.root.findAllByType('button').find(node => node.props['data-outcome'] === 'failed');
+  assert.ok(failure);
+  await act(async () => { failure.props.onClick(); await settle(); });
+  await waitForRenderedText(view, '找不到原父目录');
+  assert.ok(requests.includes(`/api/media-organizer/batches/${batchId}?page=1&page_size=25&status_filter=failed`));
+  assert.equal(failure.props['aria-pressed'], true);
+  const dateSummary = view.root.findByProps({ 'aria-label': '本次整理的日期' });
+  assert.ok(dateSummary.findAllByType('code').some(node => node.children.join('') === '261130/'));
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /正在读取目录预览/);
+  assert.deepEqual(view.root.findByType('tbody').findAllByType('strong').map(node => node.children.join('')),
+    failed.map(row => row.unit));
+
+  const all = view.root.findAllByType('button').find(node => node.children.join('') === '全部结果');
+  assert.ok(all);
+  await act(async () => { all.props.onClick(); await settle(); });
   assert.equal(view.root.findByType('tbody').findAllByType('tr').length, 1);
 });

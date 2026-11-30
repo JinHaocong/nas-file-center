@@ -1882,3 +1882,74 @@ def test_full_rescan_compares_completed_batch_conflicts_to_new_preview(tmp_path)
     assert repeated.json()["previous_finished_at"] == result["current_finished_at"]
     wrong_scope = _preview(client, settings, ready)
     assert client.get(url, params={"preview_job_id": wrong_scope["job_id"]}).status_code == 409
+
+
+def test_running_preview_reports_real_scan_stage_directory_and_counts(tmp_path, monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+
+    from app.batch import media_organizer_jobs as jobs
+    from app.batch import media_organizer_planner as planner
+
+    client, settings, luolcy = _fixture(tmp_path)
+    scope = settings.data_mount / "Else"
+    ordinary = scope / "2611/261129/风景作品"
+    package = luolcy / "2611/261129/作者/8G"
+    for directory in (ordinary, package):
+        directory.mkdir(parents=True)
+        (directory / "封面.jpg").write_bytes(b"photo")
+    queued = client.post("/api/media-organizer/previews", json={"selection": str(scope), "batch_flow": True})
+    assert queued.status_code == 200, queued.text
+    job_id = queued.json()["job_id"]
+    url = f"/api/media-organizer/previews/{job_id}"
+    assert client.get(url).json()["status"] == "queued"
+
+    snapshots = {}
+    heartbeat_clock = count()
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(monotonic=lambda: next(heartbeat_clock)))
+    real_entries, real_row, real_report_file = planner._entries, jobs._preview_row, jobs._report_file
+
+    def read_preview(phase):
+        if phase not in snapshots:
+            response = client.get(url)
+            assert response.status_code == 200, response.text
+            snapshots[phase] = response.json()
+
+    def observe_entries(path, device):
+        if path == scope:
+            read_preview("semantic")
+        return real_entries(path, device)
+
+    def observe_row(record, report):
+        if record["unit"] == str(package):
+            read_preview("luolcy")
+        return real_row(record, report)
+
+    def observe_writing(path):
+        if path.name == "summary.json":
+            read_preview("writing")
+        return real_report_file(path)
+
+    monkeypatch.setattr(planner, "_entries", observe_entries)
+    monkeypatch.setattr(jobs, "_preview_row", observe_row)
+    monkeypatch.setattr(jobs, "_report_file", observe_writing)
+    assert _run_next(settings, job_id)
+
+    semantic, packages = snapshots["semantic"], snapshots["luolcy"]
+    assert semantic["status"] == packages["status"] == "running"
+    assert semantic["started_at"] and semantic["heartbeat_at"]
+    assert semantic["progress"]["total"] == packages["progress"]["total"] == 0
+    assert semantic["scan_progress"]["phase"] == "semantic"
+    assert semantic["scan_progress"]["directory"] == str(scope)
+    assert semantic["scan_progress"]["directories_scanned"] == 1
+    assert packages["scan_progress"]["phase"] == "luolcy"
+    assert packages["scan_progress"]["directory"] == str(package)
+    assert packages["scan_progress"]["files_count"] >= 1
+    assert packages["progress"]["current"] >= 1
+    assert "等待" not in packages["progress"]["message"]
+    assert snapshots["writing"]["scan_progress"]["phase"] == "writing"
+    assert snapshots["writing"]["progress"]["total"] == 0
+
+    completed = client.get(url).json()
+    assert completed["status"] == "completed"
+    assert completed["progress"]["current"] == completed["progress"]["total"] == completed["summary"]["unit_count"]

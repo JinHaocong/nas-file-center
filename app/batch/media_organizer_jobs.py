@@ -30,7 +30,9 @@ from app.batch.media_organizer_recycle import (
 from app.batch.media_organizer_recycle_rules import matches_reviewed_candidate
 from app.batch.media_package_organizer import APPEND_MEDIA_OPERATIONS, MAX_FILES_PER_GROUP, MAX_SCOPE_ENTRIES_PER_DIRECTORY, _validate_scope
 from app.batch.media_package_report_lifecycle import next_media_package_job_id
-from app.batch.organizer_report_cleanup import archived_result, preview_unavailable, report_missing, report_reclaimed, report_state
+from app.batch.organizer_report_cleanup import (
+    archived_result, organizer_checkpoint, preview_unavailable, report_missing, report_reclaimed, report_state,
+)
 from app.config import Settings
 from app.execution.luolcy_assignment import LUOLCY_ASSIGNMENT_KIND
 from app.filters.excludes import DEFAULT_EXCLUDE_DIR_NAMES
@@ -50,6 +52,15 @@ FLOW = "recursive-batch-v1"
 RESULT_EVENT = "media_organizer_unit_result"
 ACTIVE = ("queued", "running", "paused", "cancel_requested")
 PREVIEW_STATUSES = ("ready", "blocked", "already_organized", "skipped", "needs_assignment")
+PREVIEW_PROGRESS_KEY = "organizer_preview_scan"
+PREVIEW_PROGRESS_INTERVAL = 0.8
+PREVIEW_PHASE_LABELS = {
+    "preparing": "正在准备目录扫描",
+    "attachments": "正在检查可回收附带文件",
+    "semantic": "正在扫描非 Luolcy 目录",
+    "luolcy": "正在扫描 Luolcy 目录",
+    "writing": "正在保存预览报告",
+}
 RESULT_STATUSES = ("success", "skipped", "conflict", "failed")
 RESULT_COMMIT_SIZE = 100
 RESULT_COMMIT_INTERVAL = 0.8
@@ -191,9 +202,17 @@ def get_preview(session_factory, settings: Settings, job_id: int, *,
     with session_factory() as session:
         job, state = _job(session, PREVIEW_KIND, job_id)
         batch = _batch_for_preview(session, job_id)
+        scan = organizer_checkpoint(job).get(PREVIEW_PROGRESS_KEY)
+        progress = _progress(job)
+        if job.status == "running" and progress["message"] in (None, "", "等待扫描"):
+            # A preview started before this upgrade may still report its queue message.
+            progress["message"] = "正在扫描目录"
         result = {
             **_receipt(job), "selection": state["selection"], "error": job.error_text,
-            "progress": _progress(job), "batch_job_id": str(batch.id) if batch else None,
+            "progress": progress, "batch_job_id": str(batch.id) if batch else None,
+            "started_at": job.started_at.replace(tzinfo=timezone.utc).isoformat() if job.started_at else None,
+            "heartbeat_at": job.heartbeat_at.replace(tzinfo=timezone.utc).isoformat() if job.heartbeat_at else None,
+            "scan_progress": scan if isinstance(scan, dict) and job.status in ACTIVE else None,
             "execution_enabled": settings.allow_mutation and settings.allow_delete,
             "summary": None, "units": [], "filtered_total": 0, "read_only": True,
             "page": page, "page_size": page_size,
@@ -654,24 +673,55 @@ class MediaOrganizerPreviewHandler(TaskHandler):
         if state.get("organizer_flow") != FLOW:
             raise ValueError("历史预览需重新扫描")
         selection = _selection(state["selection"], settings)
-        report = _report_dir(settings, job.id)
-        report.parent.mkdir(mode=0o750, exist_ok=True)
-        report.mkdir(mode=0o750)
         summary = dict.fromkeys([f"{status}_count" for status in PREVIEW_STATUSES], 0)
         summary.update(unit_count=0, file_count=0, needed_moves=0, renamed_count=0,
                        total_bytes=0, wrapper_cleanup_count=0, read_only=True,
                        totals={"P": 0, "V": 0, "Other": 0})
+        scan = {"phase": "preparing", "directory": str(selection), "directories_scanned": 0, "recycle_count": 0}
+        checkpoint = organizer_checkpoint(job)
         last_check = time.monotonic()
 
-        def check_cancelled() -> None:
+        def publish_progress(*, force: bool = False) -> None:
+            """Publish counters alongside the existing, throttled lease checkpoint."""
             nonlocal last_check
             now = time.monotonic()
-            if now - last_check >= 0.8:
-                context.checkpoint()
-                last_check = now
+            if not force and now - last_check < PREVIEW_PROGRESS_INTERVAL:
+                return
+            data = {
+                **scan, "directory": sanitize_text(str(scan["directory"])),
+                "files_count": summary["file_count"],
+                **{key: summary[key] for key in (
+                    "ready_count", "blocked_count", "needs_assignment_count", "already_organized_count",
+                )},
+            }
+            context.checkpoint(
+                progress_current=summary["unit_count"],
+                progress_message=PREVIEW_PHASE_LABELS[scan["phase"]],
+                checkpoint_data={**checkpoint, "schema_version": 1, PREVIEW_PROGRESS_KEY: data},
+            )
+            last_check = now
 
+        def begin_phase(phase: str, path: Path) -> None:
+            scan.update(phase=phase, directory=str(path), directories_scanned=0)
+            publish_progress(force=True)
+
+        def visit_directory(path: Path) -> None:
+            scan["directory"] = str(path)
+            scan["directories_scanned"] += 1
+            publish_progress()
+
+        publish_progress(force=True)
+        report = _report_dir(settings, job.id)
+        report.parent.mkdir(mode=0o750, exist_ok=True)
+        report.mkdir(mode=0o750)
         client = zspace_client(settings)
-        extras = list(iter_recycle_candidates(selection, settings, check_cancelled)) if client else []
+        extras = []
+        if client:
+            begin_phase("attachments", selection)
+            for candidate in iter_recycle_candidates(selection, settings, publish_progress, on_directory=visit_directory):
+                extras.append(candidate)
+                scan["recycle_count"] = len(extras)
+                publish_progress()
         if extras:
             summary.update(recycle_count=len(extras), recycle_binding=client.binding_id())
         omissions = frozenset(Path(row["unit"]) for row in extras)
@@ -681,8 +731,8 @@ class MediaOrganizerPreviewHandler(TaskHandler):
         with omit_recycle_files(omissions), _report_file(report / "units.jsonl") as stream:
             media = iter_organizing_previews(
                 selection, allowed_roots=settings.allowed_roots, quarantine_root=settings.quarantine_root,
-                media_package_root=settings.media_package_root, check_cancelled=check_cancelled,
-                include_mapping=True,
+                media_package_root=settings.media_package_root, check_cancelled=publish_progress,
+                include_mapping=True, on_phase=begin_phase, on_directory=visit_directory,
             )
             for record in chain(extras, media):
                 row = _preview_row(record, report)
@@ -694,8 +744,8 @@ class MediaOrganizerPreviewHandler(TaskHandler):
                     summary[key] += row[key]
                 for kind in summary["totals"]:
                     summary["totals"][kind] += row["totals"].get(kind, 0)
-                if summary["unit_count"] % 25 == 0:
-                    context.checkpoint(progress_current=summary["unit_count"])
+                publish_progress()
+            begin_phase("writing", selection)
             _persist(stream)
         with _report_file(report / "summary.json") as stream:
             _write_json(stream, summary)

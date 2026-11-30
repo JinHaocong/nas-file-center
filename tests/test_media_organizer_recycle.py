@@ -289,3 +289,40 @@ def test_stale_recycle_binding_requires_a_fresh_preview(tmp_path, monkeypatch, c
     assert rejected.status_code == 409
     assert "请重新扫描" in rejected.json()["detail"]
     assert source.is_file() and not list(trash.iterdir())
+
+
+def test_attachment_scan_shows_candidates_before_media_plans_are_generated(tmp_path, monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+
+    client, settings, _, trash = _configured_fixture(tmp_path, monkeypatch)
+    selection = settings.data_mount / "作品"
+    selection.mkdir()
+    for filename in ("说明.txt", "入口.url", "原图.jpg"):
+        (selection / filename).write_bytes(b"sample")
+    queued = client.post("/api/media-organizer/previews", json={"selection": str(selection), "batch_flow": True})
+    assert queued.status_code == 200, queued.text
+    job_id = queued.json()["job_id"]
+    url = f"/api/media-organizer/previews/{job_id}"
+
+    snapshots = []
+    original = media_organizer_jobs.iter_recycle_candidates
+    clock = count()
+    monkeypatch.setattr(media_organizer_jobs, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+
+    def observe_candidates(*args, **kwargs):
+        for candidate in original(*args, **kwargs):
+            yield candidate
+            snapshots.append(client.get(url).json())
+
+    monkeypatch.setattr(media_organizer_jobs, "iter_recycle_candidates", observe_candidates)
+    assert _run_next(settings, job_id)
+    assert [row["scan_progress"]["recycle_count"] for row in snapshots] == [1, 2]
+    for row in snapshots:
+        assert row["status"] == "running"
+        assert row["scan_progress"]["phase"] == "attachments"
+        assert row["scan_progress"]["directories_scanned"] == 1
+        assert row["scan_progress"]["directory"] == str(selection)
+        assert row["progress"]["current"] == row["progress"]["total"] == 0
+    assert not list(trash.iterdir())
+    assert client.get(url).json()["summary"]["recycle_count"] == 2

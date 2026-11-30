@@ -2492,12 +2492,15 @@ def _empty_bucket_cleanup_row(bucket: Path, mode: str, identity: list[int], *, a
 def _semantic_previews(
     selection: Path, protected_roots: tuple[Path, ...], preview: Callable[..., dict],
     check_cancelled: Callable[[], None] | None,
+    on_directory: Callable[[Path], None] | None,
 ) -> Iterator[dict]:
     device = os.lstat(selection).st_dev
     pending: list[tuple[Path, int, str | None]] = [(selection, 0, None)]
     visited = 0
     while pending:
         unit, depth, hold_reason = pending.pop()
+        if on_directory is not None and hold_reason != _FINISH_REPEATED_ARCHIVE:
+            on_directory(unit)
         if check_cancelled is not None:
             check_cancelled()
         if hold_reason == _FINISH_REPEATED_ARCHIVE:
@@ -2659,6 +2662,8 @@ def iter_organizing_previews(
     media_package_root: Path | None = None,
     check_cancelled: Callable[[], None] | None = None,
     max_rows: int = 10, include_mapping: bool = False,
+    on_phase: Callable[[str, Path], None] | None = None,
+    on_directory: Callable[[Path], None] | None = None,
 ) -> Iterator[dict]:
     """Yield read-only previews from the selected scope."""
     selection = _checked_scope(selection, allowed_roots, quarantine_root)
@@ -2692,8 +2697,10 @@ def iter_organizing_previews(
                                             after=row["unit"] if row["status"] == "ready" else None)
 
     if package_root is None or not selection.is_relative_to(package_root):
+        if on_phase is not None:
+            on_phase("semantic", selection)
         inventory = _PreviewDirectoryInventory()
-        semantic = _semantic_previews(selection, protected, preview, check_cancelled)
+        semantic = _semantic_previews(selection, protected, preview, check_cancelled, on_directory)
         while True:
             token = _preview_inventory.set(inventory)
             try:
@@ -2709,6 +2716,8 @@ def iter_organizing_previews(
         selection.is_relative_to(package_root) or package_root.is_relative_to(selection)
     ):
         package_selection = selection if selection.is_relative_to(package_root) else package_root
+        if on_phase is not None:
+            on_phase("luolcy", package_selection)
         merged_children: set[Path] = set()
         held_authors: set[Path] = set()
         try:
@@ -2717,6 +2726,7 @@ def iter_organizing_previews(
                 package_selection, media_package_root=package_root,
                 allowed_roots=allowed_roots, quarantine_root=quarantine_root,
                 isolate_conflicts=True, check_cancelled=check_cancelled, include_author_files=True,
+                on_directory=on_directory,
             ):
                 unit = entry.path
                 if unit in merged_children:

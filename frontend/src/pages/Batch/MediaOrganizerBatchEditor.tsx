@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
 import { DirectoryPicker } from '../../components/DirectoryPicker';
-import { TaskProgress } from '../../components/tasks/TaskProgress';
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleConfirmDialog } from '../../components/ui/ConsoleConfirmDialog';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
@@ -15,6 +14,7 @@ import {
   MediaOrganizerMappingReport, MediaOrganizerPreviewReport, MediaOrganizerResultReport,
 } from './MediaOrganizerBatchReports';
 import { MediaOrganizerLooseFilesReport } from './MediaOrganizerLooseFilesReport';
+import { MediaOrganizerScanProgress } from './MediaOrganizerScanProgress';
 import { OrganizerRescanReport } from './OrganizerRescanReport';
 
 import { getStructuredApiError } from '../../api/errors';
@@ -26,6 +26,7 @@ import type { TaskStatus } from '../../types/task';
 
 const panelClass = 'nfc-v2-batch-media-panel';
 const pageSizes = [10, 25, 50, 100];
+const resultFilters: readonly MediaBatchResultFilter[] = ['all', 'success', 'skipped', 'conflict', 'failed'];
 const previewFilters: readonly [MediaPreviewFilter, string][] = [
   ['all', '全部'], ['ready', '待处理'], ['blocked', '冲突'], ['already_organized', '已整理'],
   ['skipped', '跳过'], ['needs_assignment', '待确认归属'],
@@ -124,7 +125,7 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   const [resultView, setResultView] = useState<{
     id: OrganizerJobId; page: number; size: number; filter: MediaBatchResultFilter; dateDirectory?: string;
   }>();
-  const linkedResultFilter = batchId && params.get('result') === 'conflict' ? 'conflict' : 'all';
+  const linkedResultFilter = resultFilters.find(value => batchId && params.get('result') === value) ?? 'all';
   const dateDirectory = linkedResultFilter === 'all' && batchId ? params.get('result_date') || undefined : undefined;
   const resultPage: { page: number; size: number; filter: MediaBatchResultFilter; dateDirectory?: string } =
     resultView?.id === batchId && resultView.filter === linkedResultFilter && resultView.dateDirectory === dateDirectory
@@ -155,7 +156,7 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   const reviewingConflicts = result?.status === 'completed' && result.summary.conflict_count > 0 &&
     !result.report_cleanup_status && selectedPath === null && !viewingLinkedPreview;
   const showingFinishedResult = reviewingConflicts || Boolean(result?.status === 'completed' &&
-    result.organized_months?.length && selectedPath === null && !viewingLinkedPreview);
+    (result.summary.failed_count > 0 || result.organized_months?.length) && selectedPath === null && !viewingLinkedPreview);
   // The batch determines whether its historical preview can still be read.
   const previewId = batchId && (!result || result.report_cleanup_status)
     ? null : savedPreviewId ?? result?.preview_job_id ?? null;
@@ -183,7 +184,7 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   const suggestedValid = suggested.startsWith('/') && !suggested.startsWith('//') && !suggested.includes('\0') &&
     !suggested.split('/').some(part => part === '..' || part === '.');
   const selection = selectedPath ?? result?.selection ?? preview?.selection ?? (suggestedValid ? suggested : '');
-  const scanning = !reviewingConflicts && ((previewId !== null && previewQuery.isPending) || isActive(preview?.status));
+  const scanning = !showingFinishedResult && ((previewId !== null && previewQuery.isPending) || isActive(preview?.status));
   const organizing = (batchId !== null && resultQuery.isPending) || isActive(result?.status);
   const busy = action !== null || scanning || organizing || assignmentBusy;
   const invalidLink = (params.has('preview') && !savedPreviewId) || (params.has('batch') && !batchId);
@@ -232,13 +233,13 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   }
 
   /** Keep the visible result filter shareable and reopen it on browser Back. */
-  function changeResultFilter(filter: 'all' | 'conflict', page = 1) {
+  function changeResultFilter(filter: MediaBatchResultFilter, page = 1) {
     if (!batchId) return;
     setResultView({ id: batchId, page, size: resultPage.size, filter });
     setParams(current => {
       const next = new URLSearchParams(current);
       next.delete('result_date');
-      if (filter === 'conflict') next.set('result', 'conflict');
+      if (filter !== 'all') next.set('result', filter);
       else next.delete('result');
       return next;
     }, { replace: true, state: routeState });
@@ -440,8 +441,8 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
       {comparing && <OrganizerRescanReport key={previewId!} batchId={compareBatchId!} previewId={previewId!}
         previousPreviewId={previousRescanId ?? undefined} />}
 
-      {!reviewingConflicts && (action === 'preview' || scanning || previewQuery.isError ||
-        currentPreview?.status === 'failed' || currentPreview?.status === 'cancelled') && (
+      {(action === 'preview' || (!showingFinishedResult && (scanning || previewQuery.isError ||
+        currentPreview?.status === 'failed' || currentPreview?.status === 'cancelled'))) && (
         <DataPanel title="目录扫描" variant="dense" className={panelClass}>
           {previewQuery.isError ? (
             <p role="alert">{getStructuredApiError(previewQuery.error).message || '无法读取预览'}</p>
@@ -450,13 +451,13 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
           ) : currentPreview?.status === 'cancelled' ? (
             <p role="status">目录扫描已取消</p>
           ) : currentPreview ? (
-            <TaskProgress status={currentPreview.status} progress={{ ...currentPreview.progress, percent: null }} />
+            <MediaOrganizerScanProgress preview={currentPreview} />
           ) : <p role="status">正在读取目录预览…</p>}
         </DataPanel>
       )}
 
       {currentResult ? (
-        <MediaOrganizerResultReport report={currentResult} conflictsOnly={resultPage.filter === 'conflict'}
+        <MediaOrganizerResultReport report={currentResult} resultFilter={resultPage.filter}
           pending={resultQuery.isPlaceholderData}
           onRescan={selection && !busy ? rescanResult : undefined}
           onResultFilter={changeResultFilter} dateDirectory={dateDirectory} onSelectDate={selectResultDate}>
