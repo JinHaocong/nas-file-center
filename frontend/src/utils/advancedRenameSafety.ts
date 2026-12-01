@@ -1,5 +1,27 @@
 import type { RenameProposal } from '../types';
 
+export interface WorkspaceRenameSelection {
+  directory: string;
+  paths: string[];
+}
+
+/** Accept the complete sibling-file selection, preserving spaces and punctuation in NAS filenames. */
+export function workspaceRenameSelection(state: unknown): WorkspaceRenameSelection | undefined {
+  if (!state || typeof state !== 'object' || !('workspaceRename' in state)) return;
+  const selection = state.workspaceRename;
+  if (!selection || typeof selection !== 'object' || !('directory' in selection) || !('paths' in selection)) return;
+  const { directory, paths } = selection;
+  if (typeof directory !== 'string' || !directory.startsWith('/') || directory.includes('\0') ||
+    (directory !== '/' && directory.slice(1).split('/').some(part => !part || part === '.' || part === '..'))) return;
+  const prefix = directory === '/' ? '/' : directory + '/';
+  if (!Array.isArray(paths) || !paths.length || paths.some(path => {
+    if (typeof path !== 'string' || !path.startsWith(prefix)) return true;
+    const name = path.slice(prefix.length);
+    return !name || name === '.' || name === '..' || name.includes('/') || name.includes('\0');
+  }) || new Set(paths).size !== paths.length) return;
+  return { directory, paths };
+}
+
 export interface AdvancedRenameDraft {
   paths: string[];
   regex_pattern: string;

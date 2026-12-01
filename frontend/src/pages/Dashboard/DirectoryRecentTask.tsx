@@ -10,8 +10,9 @@ import { useWorkflowRunActivity, WorkflowRunActivityProvider, type WorkflowRunRe
 import { WorkflowRunReceiptBody, WorkflowRunReceiptFooter, WorkflowRunReceiptIcon } from '../../components/workflows/WorkflowRunReceipt';
 import { MediaOrganizerResultReport } from '../Batch/MediaOrganizerBatchReports';
 
+import { getStructuredApiError } from '../../api/errors';
 import { filesystemApi, type DirectoryRecentTask } from '../../api/filesystem';
-import { mediaOrganizerBatchApi, type MediaBatchResultFilter } from '../../api/mediaOrganizerBatch';
+import { mediaOrganizerBatchApi, type MediaBatchResult, type MediaBatchResultFilter } from '../../api/mediaOrganizerBatch';
 
 import dayjs from 'dayjs';
 
@@ -51,25 +52,38 @@ function OrganizerReceipt({ account, id, open, onClose, returnFocusFallback }: R
   const [view, setView] = useState<{ filter: MediaBatchResultFilter; page: number; size: number }>({
     filter: 'all', page: 1, size: 25,
   });
+  const [snapshot, setSnapshot] = useState<{ account: string; report: MediaBatchResult }>();
   const query = useQuery({
     queryKey: ['directoryOrganizerReceipt', account, id, view.filter, view.page, view.size],
     queryFn: () => mediaOrganizerBatchApi.getBatch(id, view.page, view.size, view.filter),
-    enabled: open, retry: false, placeholderData: previous => previous,
+    enabled: open, retry: false,
+    placeholderData: (previous, request) =>
+      request?.queryKey[1] === account && request.queryKey[2] === id ? previous : undefined,
     refetchInterval: current => activeTask(current.state.data?.status) ? 2500 : false,
   });
-  const report = query.data;
+  const freshReport = query.isPlaceholderData ? undefined : query.data;
+  useEffect(() => {
+    if (freshReport) setSnapshot({ account, report: freshReport });
+  }, [account, freshReport]);
+  const loadError = query.isError ? getStructuredApiError(query.error) : undefined;
+  const unavailable = loadError && (loadError.status === 401 || loadError.status === 403 || loadError.status === 404);
+  const report = unavailable ? undefined : query.data ??
+    (snapshot?.account === account && snapshot.report.job_id === id ? snapshot.report : undefined);
   const loading = <p className="nfc-overlay-loading" role="status">正在读取执行回执…</p>;
 
   return <ConsoleSheet open={open} onClose={onClose} title="执行回执" mobileDetents
     leadingIcon={<WorkflowRunReceiptIcon />} description="媒体整理"
     className="nfc-v2-batch nfc-file-organizer-receipt" returnFocusFallback={returnFocusFallback}
     footer={<ConsoleButton onClick={onClose}>关闭回执</ConsoleButton>}>
-    {query.isError ? <div className="nfc-overlay-alert" role="alert">
+    {query.isError && !report ? <div className="nfc-overlay-alert" role="alert">
       <p>暂时无法读取执行回执。</p><ConsoleButton size="sm" onClick={() => { void query.refetch(); }}>重新读取</ConsoleButton>
-    </div> : report ? <MediaOrganizerResultReport report={report} resultFilter={view.filter} pending={query.isPlaceholderData}
+    </div> : report ? <MediaOrganizerResultReport report={report} resultFilter={view.filter}
+        page={view.page} pageSize={view.size}
+        pending={query.isPlaceholderData || (query.isFetching && (!query.data || !!loadError))}
+        loadError={loadError?.message} onRetry={() => void query.refetch()}
         onResultFilter={(filter, page = 1) => setView(current => ({ ...current, filter, page }))}>
-        {!query.isPlaceholderData && report.filtered_total > 0 && <ConsolePagination page={view.page} pageSize={view.size}
-          total={report.filtered_total} pageSizes={[25, 50, 100]}
+        {report.filtered_total > 0 && <ConsolePagination page={view.page} pageSize={view.size}
+          total={!query.isPlaceholderData && !loadError ? report.filtered_total : 0} pageSizes={[25, 50, 100]}
           onChange={(page, size) => setView(current => ({ ...current, page, size }))} />}
       </MediaOrganizerResultReport> : loading}
   </ConsoleSheet>;

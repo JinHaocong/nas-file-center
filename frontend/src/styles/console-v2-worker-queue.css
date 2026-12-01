@@ -1,0 +1,198 @@
+.nfc-worker-queue { display: flex; flex: 0 0 auto; }
+
+.nfc-v2-header .nfc-worker-queue-trigger {
+  min-height: 32px;
+  padding-inline: 9px;
+  border-radius: var(--nfc-radius-control);
+  cursor: pointer;
+  transition: background-color var(--nfc-motion-fast) var(--nfc-motion-ease),
+    border-color var(--nfc-motion-fast) var(--nfc-motion-ease);
+}
+
+.nfc-v2-header .nfc-worker-queue-trigger:is(.is-processing, [aria-expanded='true'], :hover):not(.is-warning) {
+  color: var(--nfc-tint) !important;
+  background: var(--nfc-tint-soft) !important;
+  border-color: var(--nfc-tint-line) !important;
+}
+
+.nfc-v2-header .nfc-worker-queue-trigger:focus-visible,
+.nfc-worker-queue-close:focus-visible {
+  outline: 2px solid var(--nfc-tint);
+  outline-offset: 2px;
+}
+
+.nfc-worker-queue-popover {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: var(--nfc-worker-queue-inset, var(--studio-gutter));
+  display: flex;
+  flex-direction: column;
+  width: min(356px, calc(100vw - 28px));
+  max-height: min(420px, calc(100dvh - 84px));
+  overflow: hidden;
+  background: var(--studio-paper);
+  border: 1px solid var(--studio-line);
+  border-radius: var(--nfc-panel-radius);
+  box-shadow: var(--nfc-shadow-overlay);
+  color: var(--studio-ink);
+  transform-origin: top right;
+}
+
+@media (min-width: 768px) {
+  .nfc-v2-header .nfc-header-status:has(.nfc-worker-queue) { overflow: visible; }
+}
+
+@media (min-width: 1200px) {
+  .nfc-worker-queue-popover { --nfc-worker-queue-inset: 16px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nfc-worker-queue-popover { animation: nfc-queue-enter var(--nfc-motion-normal) var(--nfc-motion-ease) both; }
+  @keyframes nfc-queue-enter {
+    from { opacity: 0; transform: translateY(-5px) scale(.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+}
+
+.nfc-worker-queue-head,
+.nfc-worker-queue-sheet > .nfc-v2-sheet-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 41px;
+  padding-inline: 11px;
+  border-block-end: 1px solid var(--studio-line);
+  background: color-mix(in srgb, var(--studio-paper) 62%, var(--studio-soft));
+}
+
+.nfc-worker-queue-head { flex: 0 0 auto; justify-content: space-between; }
+.nfc-worker-queue-head > span { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; }
+
+.nfc-worker-queue-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--nfc-radius-inner);
+  background: transparent;
+  color: var(--studio-muted);
+  cursor: pointer;
+}
+
+.nfc-worker-queue-close:hover { background: var(--nfc-tint-soft); color: var(--nfc-tint); }
+
+.nfc-worker-queue-body,
+.nfc-worker-queue-sheet > .nfc-v2-sheet-body {
+  min-height: 0;
+  padding: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.nfc-worker-queue-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+
+.nfc-worker-queue-item {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--nfc-radius-inner);
+  background: color-mix(in srgb, var(--studio-paper) 80%, var(--studio-ground));
+  color: var(--studio-ink);
+}
+
+.nfc-worker-queue-item[data-active] {
+  border-color: var(--nfc-tint-line);
+  background: color-mix(in srgb, var(--nfc-tint-soft) 66%, var(--studio-paper));
+}
+
+.nfc-worker-queue-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.nfc-worker-queue-item-head > strong { min-width: 0; overflow-wrap: anywhere; }
+
+.nfc-worker-queue-item-head .nfc-status-badge {
+  flex-shrink: 0;
+  min-height: 20px;
+  padding: 1px 7px;
+  gap: 5px;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--nfc-radius-pill);
+  background: var(--studio-ground);
+  color: var(--studio-muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.nfc-worker-queue-item-head .nfc-status-badge.nfc-status-live {
+  border-color: var(--nfc-tint-line);
+  background: var(--nfc-tint-soft);
+  color: var(--nfc-tint);
+}
+
+.nfc-worker-queue-item > code {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--studio-muted);
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.nfc-worker-queue-progress {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  color: var(--nfc-tint);
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.nfc-worker-queue-progress > svg { flex-shrink: 0; align-self: center; }
+.nfc-worker-queue-progress strong { margin-inline: 3px; }
+
+.nfc-worker-queue-item > .nfc-console-button {
+  justify-self: start;
+  min-height: 32px;
+  padding-inline: 9px;
+  border-radius: var(--nfc-radius-inner);
+  text-decoration: none;
+  font-size: 11px;
+}
+
+.nfc-worker-queue-feedback { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.nfc-worker-queue-feedback + .nfc-worker-queue-list { margin-block-start: 8px; }
+.nfc-worker-queue-feedback,
+.nfc-worker-queue-message { padding: 5px 3px; margin: 0; color: var(--studio-muted); font-size: 12px; }
+.nfc-worker-queue-foot { display: flex; justify-content: end; padding-block-start: 5px; }
+.nfc-worker-queue-foot > a { text-decoration: none; }
+
+@media (max-width: 767px) {
+  .nfc-v2-sheet.nfc-overlay-drawer.nfc-worker-queue-sheet {
+    height: auto;
+    max-height: min(68dvh, calc(100dvh - env(safe-area-inset-top) - 16px));
+    background: var(--studio-paper);
+    border-color: var(--studio-line);
+    color: var(--studio-ink);
+  }
+
+  .nfc-worker-queue-sheet > .nfc-v2-sheet-header { min-height: 49px; padding-block: 11px 0; }
+  .nfc-worker-queue-sheet .nfc-v2-sheet-heading { flex: 1; }
+  .nfc-worker-queue-sheet .nfc-v2-sheet-title-row h2 { font-size: 13px; }
+  .nfc-worker-queue-sheet .nfc-v2-dialog-close > svg { width: 15px; height: 15px; }
+  .nfc-worker-queue-sheet > .nfc-v2-sheet-body { padding-block-end: max(10px, env(safe-area-inset-bottom)); }
+}

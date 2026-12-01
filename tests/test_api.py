@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -80,6 +81,61 @@ def test_plan_freeze_and_mutation_guard(tmp_path):
     plan_after = client.get(f"/api/plans/{plan_id}").json()
     assert plan_after["status"] == "partial"
     assert plan_after["items"][0]["state"] == "skipped"
+
+
+def test_selected_file_rename_refuses_to_expand_or_follow_a_replaced_entry(tmp_path):
+    client, data = make_client(tmp_path)
+    chosen = data / "海岸照片.jpg"
+    chosen.mkdir()
+    child = chosen / "保留.jpg"
+    child.write_bytes(b"keep")
+    alias = data / "链接.jpg"
+    alias.symlink_to(child)
+    for path in [chosen, alias]:
+        response = client.post("/api/rename/preview", json={
+            "paths": [str(path)], "prefix": "旅行-", "selected_files_only": True,
+        })
+        assert response.status_code == 400, response.text
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_selected_file_rename_binds_plan_to_the_previewed_file(tmp_path, replaced):
+    client, data = make_client(tmp_path, allow_mutation=True)
+    selected = data / "海岸照片.jpg"
+    selected.write_bytes(b"original")
+    sibling = data / "其他照片.jpg"
+    sibling.write_bytes(b"untouched")
+    response = client.post("/api/rename/preview", json={
+        "paths": [str(selected)], "prefix": "旅行-", "selected_files_only": True,
+    })
+    assert response.status_code == 200, response.text
+    proposal, = response.json()["items"]
+    assert proposal["source"] == str(selected)
+    assert proposal["target"] == str(data / "旅行-海岸照片.jpg")
+    plan = {"name": "所选文件重命名", "kind": "rename", "items": [{
+        "operation": "rename", "source": proposal["source"], "target": proposal["target"],
+        "selected_file_revision": proposal["selected_file_revision"],
+    }]}
+    created = client.post("/api/plans", json=plan)
+    assert created.status_code == 200, created.text
+    route = f"/api/plans/{created.json()['id']}"
+    if replaced:
+        selected.rename(data / "原件.jpg")
+        selected.mkdir()
+        assert client.post("/api/plans", json=plan).status_code == 400
+        assert client.post(f"{route}/freeze").status_code in (400, 409)
+        assert selected.is_dir()
+    else:
+        from app.worker import process_work_job
+
+        assert client.post(f"{route}/freeze").status_code == 200
+        assert client.post(f"{route}/validate").status_code == 200
+        queued = client.post(f"{route}/execute")
+        assert queued.status_code == 200, queued.text
+        assert process_work_job(client.app.state.settings, queued.json()["work_job_id"])
+        assert not selected.exists()
+        assert (data / "旅行-海岸照片.jpg").read_bytes() == b"original"
+    assert sibling.read_bytes() == b"untouched"
 
 
 def test_quarantine_plan_executes_when_mutation_enabled(tmp_path):

@@ -140,6 +140,19 @@
   display:flex;flex-wrap:wrap;gap:3px 13px;color:var(--studio-muted);font-size:12px;white-space:nowrap;
 }
 .nfc-organizer-scan-timing :is(strong,time) { margin-inline-start:3px;color:var(--studio-ink);font-variant-numeric:tabular-nums; }
+.nfc-organizer-scan-connection {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 9px;min-height:32px;
+  padding:5px 9px;border:1px solid var(--studio-line);border-radius:7px;background:var(--studio-ground);
+  color:var(--studio-muted);font-size:11px;transition:background-color 160ms,border-color 160ms,color 160ms;
+}
+.nfc-organizer-scan-connection > span:first-child { display:inline-flex;align-items:center;gap:6px; }
+.nfc-organizer-scan-connection time { font-variant-numeric:tabular-nums; }
+.nfc-organizer-scan-connection[data-connection='reconnecting'] {
+  color:var(--studio-warn-ink);background:var(--studio-warn-soft);border-color:currentColor;
+}
+.nfc-organizer-scan-connection[data-connection='recovered'] {
+  color:var(--nfc-tint);background:var(--nfc-tint-soft);border-color:var(--nfc-tint-line);
+}
 .nfc-organizer-scan-path {
   display:flex;gap:8px;align-items:baseline;min-width:0;padding:8px 10px;border:1px solid var(--studio-line);
   border-radius:7px;background:var(--studio-paper);color:var(--studio-muted);font-size:12px;
@@ -158,6 +171,34 @@
 @media (prefers-reduced-motion: no-preference) {
   .nfc-organizer-scan[data-status="running"] .nfc-organizer-scan-icon svg { animation:nfc-organizer-scan-pulse 2.4s ease-in-out infinite; }
   @keyframes nfc-organizer-scan-pulse { 50% { opacity:.55; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nfc-organizer-scan-connection { transition:none; }
+}
+
+.nfc-organizer-submit .nfc-organizer-batch-confirmation-path > span {
+  display:flex;align-items:center;gap:8px;min-width:0;padding:7px 9px;
+  border:1px solid var(--studio-line);border-radius:7px;background:var(--studio-ground);color:var(--nfc-tint);
+}
+.nfc-organizer-submit .nfc-organizer-batch-confirmation-counts { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.nfc-organizer-submit .nfc-organizer-batch-confirmation-counts:has(> div:nth-child(4):last-child) {
+  grid-template-columns:repeat(2,minmax(0,1fr));
+}
+.nfc-organizer-submit .nfc-v2-confirm-actions {
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(110px,max-content);
+  gap:6px 8px;background:var(--studio-ground);
+}
+.nfc-organizer-submit-feedback {
+  grid-column:1 / -1;display:flex;align-items:center;gap:6px;min-height:26px;
+  font-size:12px;line-height:1.45;color:var(--studio-muted);overflow-wrap:anywhere;
+}
+.nfc-organizer-submit-feedback > svg { flex:none; }
+.nfc-organizer-submit .nfc-v2-confirm-actions > :nth-child(2) { justify-self:end; }
+.nfc-organizer-submit .nfc-v2-confirm-actions > :last-child { inline-size:110px; }
+.nfc-organizer-submit-failed .nfc-organizer-submit-feedback { color:var(--studio-danger-ink); }
+.nfc-organizer-submit-accepted .nfc-organizer-submit-feedback { color:var(--nfc-tint); }
+.nfc-organizer-submit-accepted .nfc-v2-confirm-actions > .nfc-console-button-primary:disabled {
+  opacity:1;color:var(--nfc-tint);background:var(--nfc-tint-soft);border-color:var(--nfc-tint-line);
 }
 
 .nfc-organizer-structure { display: grid; gap: 7px; min-width: 0; margin-block-start: 11px; }
@@ -461,13 +502,40 @@
 }
 .nfc-organizer-result-list h3 { margin: 0; font-size: 13px; }
 .nfc-organizer-result-list > header > span { color: var(--studio-muted); font-size: 11px; }
-.nfc-organizer-result-list > .nfc-console-pagination { margin-block-start: auto; }
-.is-reviewing .nfc-organizer-result-list > .nfc-console-pagination { border-block-start: 1px solid var(--studio-line); }
 .nfc-organizer-result-scroll { max-height: min(52dvh, 490px); min-width: 0; overflow-y: auto; overscroll-behavior: contain; scroll-margin-block-end: 82px; }
+.nfc-organizer-result-list .nfc-organizer-result-scroll {
+  block-size: min(38dvh, 224px); scrollbar-gutter: stable;
+}
+.nfc-organizer-result-footer { position: relative; min-block-size: 68px; margin-block-start: auto; }
+.nfc-v2-shell .nfc-organizer-result-footer .nfc-console-pagination { background: var(--studio-ground); }
+.nfc-organizer-result-footer .nfc-console-page-buttons:not(:has(button:enabled)) { display: none; }
+.nfc-organizer-result-pagination[inert] { visibility: hidden; }
+.nfc-organizer-result-footer-placeholder {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between;
+  border-block-start: 1px solid var(--studio-line); padding: 10px 16px; color: var(--studio-muted);
+  background: var(--studio-ground); font-size: 11px;
+}
+.nfc-organizer-result-scroll .nfc-organizer-result-table-wrap { overflow: visible; }
 .nfc-organizer-result-table-wrap .nfc-v2-batch-media-table { table-layout: fixed; }
+.nfc-organizer-result-table-wrap .nfc-v2-batch-media-table th {
+  position: sticky; inset-block-start: 0; z-index: 1; background: var(--studio-soft);
+}
 .nfc-organizer-result-table-wrap .nfc-v2-batch-media-table :is(th, td) { min-width: 0; white-space: normal; overflow-wrap: anywhere; padding: 8px 10px; }
-.nfc-organizer-result-table-wrap .nfc-v2-batch-media-table :is(th, td):nth-child(2) { width: clamp(82px, 11vw, 155px); }
+.nfc-organizer-result-table-wrap .nfc-v2-batch-media-table :is(th, td):nth-child(2):not([colspan]) { width: clamp(82px, 11vw, 155px); }
 .nfc-organizer-result-table-wrap .nfc-v2-batch-media-table :is(th, td):nth-child(3) { width: 36%; }
+.nfc-organizer-result-table-wrap .nfc-v2-batch-media-table tbody[data-result-content='rows'] td { block-size: 44px; }
+.nfc-organizer-result-skeleton > td { block-size: 44px; }
+.nfc-organizer-result-skeleton td > span,
+.nfc-v2-batch-organizer-records > .nfc-organizer-result-skeleton > span {
+  display: block; block-size: 7px; inline-size: 85%; border-radius: 9px; background: var(--studio-soft);
+}
+.nfc-organizer-result-skeleton td:nth-child(2) > span { inline-size: 60%; max-inline-size: 42px; }
+.nfc-organizer-result-skeleton td > span + span,
+.nfc-v2-batch-organizer-records > .nfc-organizer-result-skeleton > span + span {
+  inline-size: 52%; margin-block-start: 6px; opacity: .75;
+}
+.nfc-organizer-result-load-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px; }
+.nfc-organizer-result-load-error p { margin: 0; color: var(--studio-danger-ink); }
 .nfc-organizer-result-detail { display: flex; flex-direction: column; min-width: 0; border-inline-start: 1px solid var(--studio-line); background: var(--studio-ground); }
 .nfc-organizer-result-detail > header { min-height: 58px; color: var(--studio-ink); font-size: 12px; }
 .nfc-organizer-result-detail-content { display: grid; gap: 10px; min-width: 0; }
@@ -539,6 +607,11 @@
 .nfc-organizer-conflict-actions > :first-child { margin-inline-end: auto; }
 @media (prefers-reduced-motion: no-preference) {
   .nfc-organizer-result-conflict-note { transition: background-color 180ms var(--nfc-motion-ease), color 180ms var(--nfc-motion-ease); }
+  .nfc-organizer-result-list [data-result-content='rows'] { animation: nfc-organizer-result-appear 160ms var(--nfc-motion-ease); }
+  .nfc-v2-batch-media-stats[data-result-filters] > button {
+    transition: background-color 140ms var(--nfc-motion-ease), border-color 140ms var(--nfc-motion-ease);
+  }
+  @keyframes nfc-organizer-result-appear { from { opacity: .55; } }
 }
 @media (max-width: 767px) {
   .nfc-organizer-result-summary { gap: 8px; padding: 12px; }
@@ -550,6 +623,12 @@
   .nfc-organizer-result-trigger, .nfc-organizer-current-trigger { min-height: 44px; }
   .nfc-organizer-result-workbench .nfc-v2-batch-organizer-records { margin: 0; border: 0; border-radius: 0; }
   .nfc-organizer-result-workbench .nfc-v2-batch-organizer-records > li { padding: 7px 10px; gap: 5px; }
+  .nfc-organizer-result-list { scroll-margin-block: 66px 88px; }
+  .nfc-organizer-result-report .nfc-organizer-result-list .nfc-organizer-result-scroll {
+    block-size: min(52dvh, 360px); max-height: none;
+  }
+  .nfc-organizer-result-footer { min-block-size: 104px; }
+  .nfc-v2-batch-organizer-records > .nfc-organizer-result-skeleton { min-block-size: 76px; }
   .nfc-organizer-workspace-sheet .nfc-organizer-structure-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .nfc-organizer-workspace-sheet .nfc-organizer-structure-side ul { padding-inline: 4px; }
   .nfc-organizer-workspace-sheet .nfc-organizer-structure-side li { grid-template-columns: 11px minmax(0, 1fr); gap: 3px; padding-inline-start: 5px; min-height: 21px; }
@@ -606,10 +685,8 @@
 .nfc-organizer-date-days p { margin-block-start: auto; padding-block-start: 4px; }
 .nfc-organizer-date-filter { max-width: min(36vw, 520px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nfc-organizer-result-timestamp { color: var(--studio-muted); font-size: 11px; }
-.nfc-organizer-result-list > .nfc-organizer-dated-ledger-header { justify-content: start; }
 .nfc-organizer-dated-ledger-header h3 { flex: none; }
-.nfc-organizer-result-report:has(.nfc-organizer-result-dates) .nfc-organizer-result-scroll { max-height: min(38dvh, 184px); }
-.nfc-organizer-result-report:has(.nfc-organizer-result-dates) .nfc-organizer-result-table-wrap :is(th, td):nth-child(2) { width: 96px; }
+.nfc-organizer-result-report:has(.nfc-organizer-result-dates) .nfc-organizer-result-table-wrap :is(th, td):nth-child(2):not([colspan]) { width: 96px; }
 .nfc-organizer-result-report:has(.nfc-organizer-result-dates) .nfc-organizer-result-table-wrap :is(th, td):nth-child(3) { width: 230px; }
 @media (max-width: 720px) {
   .nfc-organizer-date-grid { grid-template-columns: minmax(0, 1fr); }
@@ -618,8 +695,10 @@
   .nfc-organizer-date-count { max-width: 99px; text-align: end; }
   .nfc-organizer-date-filter { max-width: 52vw; }
   .nfc-organizer-result-list > .nfc-organizer-dated-ledger-header { flex-wrap: wrap; padding-inline: 10px; }
-  .nfc-organizer-result-report:has(.nfc-organizer-result-dates) [data-result-filter='failed'] .nfc-organizer-result-scroll {
-    max-height: min(58dvh, 460px); scroll-margin-block: 66px 88px;
+}
+@media (min-width: 768px) {
+  .nfc-organizer-result-report:has(.nfc-organizer-result-dates) .nfc-organizer-result-list .nfc-organizer-result-scroll {
+    block-size: min(38dvh, 184px);
   }
 }
 

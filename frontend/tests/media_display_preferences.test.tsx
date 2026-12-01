@@ -145,6 +145,74 @@ test('one unavailable cover falls back locally and a neighboring JPEG is release
   assert.equal(revoke.mock.callCount(), 1);
 });
 
+test('the inspector keeps its cover placeholder and decodes only the last quickly selected file', async t => {
+  class Visible {
+    constructor(private callback: (items: Array<{ isIntersecting: boolean }>) => void) {}
+    observe() { this.callback([{ isIntersecting: true }]); }
+    disconnect() {}
+  }
+  const completeDecodes: Array<() => void> = [];
+  class DecodingCover {
+    /** Hold the browser decode so the inspector can be checked before it paints. */
+    decode() {
+      return new Promise<void>(resolve => { completeDecodes.push(resolve); });
+    }
+  }
+  Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: Visible });
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: DecodingCover });
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(new URL(url, 'http://localhost').searchParams.get('path')!);
+    return new Response(new Blob(['jpeg'], { type: 'image/jpeg' }), { headers: { 'Content-Type': 'image/jpeg' } });
+  });
+  let urlCount = 0;
+  t.mock.method(URL, 'createObjectURL', () => 'blob:inspector-test-' + ++urlCount);
+  const revoke = t.mock.method(URL, 'revokeObjectURL', () => {});
+  const render = (name: string) => <MediaThumbnail path={'/data/' + name} kind="file" size="cover" inspectorCover />;
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view.unmount());
+    Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+    Reflect.deleteProperty(globalThis, 'Image');
+  });
+
+  act(() => { view = TestRenderer.create(render('photo-a.jpg'), { createNodeMock: () => ({}) }); });
+  act(() => view.update(render('photo-b.jpg')));
+  act(() => view.update(render('photo-c.jpg')));
+  assert.deepEqual(requests, [], 'superseded selections must not start thumbnail fetches');
+  const placeholder = () => view.root.findAllByType('span').find(node => node.children.includes('封面加载中'));
+  assert.ok(placeholder());
+
+  /** Wait for the delayed cover request to reach the controlled decode. */
+  async function waitForDecodes(count: number) {
+    const deadline = Date.now() + 2000;
+    while (completeDecodes.length < count && Date.now() < deadline) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    }
+    assert.equal(completeDecodes.length, count);
+  }
+  await waitForDecodes(1);
+  assert.deepEqual(requests, ['/data/photo-c.jpg']);
+  assert.ok(placeholder());
+  assert.equal(view.root.findAllByType('img').length, 0);
+
+  await act(async () => { completeDecodes[0](); });
+  assert.equal(view.root.findByType('img').props.src, 'blob:inspector-test-1');
+  assert.equal(placeholder(), undefined);
+  act(() => view.update(render('photo-d.jpg')));
+  assert.equal(revoke.mock.callCount(), 1);
+  await waitForDecodes(2);
+
+  act(() => view.update(render('photo-e.jpg')));
+  await waitForDecodes(3);
+  await act(async () => { completeDecodes[1](); });
+  assert.ok(placeholder());
+  assert.equal(view.root.findAllByType('img').length, 0);
+  assert.equal(revoke.mock.callCount(), 2);
+  await act(async () => { completeDecodes[2](); });
+  assert.equal(view.root.findByType('img').props.src, 'blob:inspector-test-3');
+});
+
 test('the directory shelf hides previous-account paths while the new history is loading', async t => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   let currentUser = { id: 1, username: 'first', role: 'admin' };

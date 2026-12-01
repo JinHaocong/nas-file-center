@@ -235,6 +235,84 @@ test('reading another page keeps pagination mounted without enabling old entries
   assert.equal(view.root.findByProps({ title: root + '/第二页.jpg', type: 'button' }).props.disabled, false);
 });
 
+for (const action of ['上一级', '浏览器后退', '读取子目录时后退'] as const) {
+  test(`${action} restores the filtered parent page, focus and scroll after entering a folder by keyboard`, async t => {
+    const file = { name: '原图.jpg', path: album + '/原图.jpg', type: 'file' as const };
+    const folder = { name: '照片 & 旅行 ', path: album, type: 'directory' as const };
+    let finishChild!: () => void;
+    const pendingChild = new Promise<void>(resolve => { finishChild = resolve; });
+    t.mock.method(filesystemApi, 'listDirectory', async (path?: string, _only?: boolean, page = 1, size = 50, filter = '') => {
+      if (path === album && action === '读取子目录时后退') await pendingChild;
+      return {
+        path: path ?? root, parent: path === album ? root : null,
+        items: path === album ? [file] : page === 2 && filter === '照片' ? [folder] : [],
+        page, page_size: size, total: path === album ? 1 : 26, has_more: false, allowed_roots: [root],
+      };
+    });
+    t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+    t.mock.method(filesystemApi, 'listRecent', async () => ({ items: [] }));
+    t.mock.method(filesystemApi, 'directoryOverview', async () => ({
+      overview: { images: 1, videos: 0, files: 1, total_bytes: 1 },
+    }));
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 1440 }) });
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const scroller = { scrollTop: 0 };
+    let focus = '';
+    let view!: ReactTestRenderer;
+    function History() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return <><output>{location.search}</output><button onClick={() => navigate(-1)}>浏览器后退</button></>;
+    }
+    t.after(() => {
+      finishChild();
+      act(() => view?.unmount());
+      query.clear();
+      Reflect.deleteProperty(globalThis, 'document');
+      Reflect.deleteProperty(globalThis, 'window');
+    });
+    await act(async () => {
+      view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard?search=照片&page=2&size=25']}>
+        <QueryClientProvider client={query}><DashboardPage /><History /></QueryClientProvider>
+      </MemoryRouter>, { createNodeMock: element => {
+        if (element.props['aria-label'] === '文件列表') return scroller;
+        if (element.props['data-workspace-entry']) return {
+          focus: () => { focus = element.props['data-workspace-entry']; }, scrollIntoView() {},
+        };
+        return null;
+      } });
+      await settle();
+    });
+    await waitForRenderedFile(view, '照片 & 旅行 ');
+    scroller.scrollTop = 215;
+    act(() => view.root.findByProps({ title: album, type: 'button' }).props.onKeyDown({
+      key: 'Enter', preventDefault() {},
+    }));
+    if (action === '读取子目录时后退') {
+      assert.equal(view.root.findByProps({ 'aria-label': '文件列表' }).props['aria-busy'], true);
+    } else await waitForRenderedFile(view, file.name);
+    if (action === '上一级') {
+      const tools = view.root.findByProps({ 'aria-label': '文件空间工具' });
+      act(() => tools.findByProps({ 'aria-label': '返回上一级', type: 'button' }).props.onClick());
+    } else {
+      act(() => view.root.findAllByType('button').find(node => node.children.join('') === '浏览器后退')!.props.onClick());
+    }
+    await act(settle);
+    const params = new URLSearchParams(view.root.findByType('output').children.join(''));
+    assert.equal(params.get('search'), '照片');
+    assert.equal(params.get('page'), '2');
+    assert.equal(params.get('size'), '25');
+    const row = view.root.findByProps({ title: album, type: 'button' });
+    assert.equal(row.props['aria-pressed'], true);
+    const preview = view.root.findAllByType(Link).find(link => link.props.className === 'nfc-file-workspace-action');
+    assert.equal(new URL(preview?.props.state.fileWorkspaceReturn, 'https://example.test').searchParams.get('selected'), album);
+    assert.equal(focus, album);
+    assert.equal(scroller.scrollTop, 215);
+    assert.match(JSON.stringify(view.toJSON()), /已定位到/);
+  });
+}
+
 test('returning from organizer restores the exact file workspace and its independent list position', async t => {
   const origin = '/dashboard?' + new URLSearchParams({ directory: root, search: '照片', selected: album });
   t.mock.method(filesystemApi, 'listDirectory', async () => ({
@@ -383,8 +461,13 @@ test('closing the desktop inspector leaves the list anchored and immediately hid
   assert.equal(inspection(), initialInspector);
   assert.equal(inspection()?.props.inert, undefined);
   const header = close();
+  const detail = inspection()?.findByProps({ className: 'nfc-file-workspace-detail-body' });
+  const cover = inspection()?.findByProps({ className: 'nfc-file-workspace-detail-cover' });
   act(() => row(second.path).props.onClick());
   assert.equal(close(), header);
+  assert.equal(inspection()?.findByProps({ className: 'nfc-file-workspace-detail-body' }), detail);
+  assert.equal(inspection()?.findByProps({ className: 'nfc-file-workspace-detail-cover' }), cover);
+  assert.equal(row(second.path).props['aria-pressed'], true);
   assert.equal(inspection()?.findByType('h2').children.join(''), second.name);
   assert.equal(view.root.findByProps({ 'aria-label': '文件空间工具' }), toolbar);
   assert.equal(view.root.findByProps({ 'aria-label': '文件列表' }), list);
@@ -398,4 +481,105 @@ test('closing the desktop inspector leaves the list anchored and immediately hid
   assert.equal(close(), undefined);
   assert.equal(row(second.path).props['aria-pressed'], true);
   assert.deepEqual(focusHistory, [first.path, second.path]);
+});
+
+test('file multi-select carries only checked regular files into rename and updates the selected byte count', async t => {
+  const files = ['A.JPG', 'B.JPG', ' C & D.JPG '].map((name, index) => ({
+    name, path: `${root}/${name}`, type: 'file' as const, size: (index + 1) * 1024,
+  }));
+  t.mock.method(filesystemApi, 'listDirectory', async () => ({
+    path: root, items: [{ name: '子目录', path: `${root}/子目录`, type: 'directory' as const }, ...files],
+    page: 1, page_size: 50, total: 4, has_more: false, allowed_roots: [root],
+  }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 390 }) });
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    query.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard']}>
+      <QueryClientProvider client={query}><DashboardPage /></QueryClientProvider>
+    </MemoryRouter>);
+    await settle();
+  });
+  await act(settle);
+  const toggleMode = (label: string) => view.root.findByProps({ type: 'button', 'aria-label': label });
+  act(() => toggleMode('多选文件').props.onClick());
+  const check = (name: string, shiftKey = false) => {
+    const input = view.root.findByProps({ type: 'checkbox', 'aria-label': '选择 ' + name });
+    act(() => input.props.onChange({ currentTarget: { checked: !input.props.checked }, nativeEvent: { shiftKey } }));
+  };
+  const rename = () => view.root.findByProps({ to: '/rename?mode=selected' });
+  check(files[0].name);
+  check(files[2].name, true);
+  assert.equal(view.root.findAllByProps({ 'aria-label': '选择 子目录' }).length, 0);
+  assert.deepEqual(rename().props.state.workspaceRename, { directory: root, paths: files.map(file => file.path) });
+  assert.match(JSON.stringify(view.toJSON()), /6.00 KB/);
+  check(files[1].name);
+  assert.deepEqual(rename().props.state.workspaceRename.paths, [files[0].path, files[2].path]);
+  assert.match(JSON.stringify(view.toJSON()), /4.00 KB/);
+  const all = () => view.root.findByProps({ type: 'checkbox', 'aria-label': '全选本页文件' });
+  act(() => all().props.onChange({ currentTarget: { checked: true } }));
+  assert.equal(rename().props.state.workspaceRename.paths.length, 3);
+  act(() => all().props.onChange({ currentTarget: { checked: false } }));
+  assert.equal(view.root.findAllByProps({ to: '/rename?mode=selected' }).length, 0);
+  act(() => toggleMode('退出多选').props.onClick());
+  assert.ok(toggleMode('多选文件'));
+});
+
+test('checked files survive pagination and an explicit rename return, and a changed type drops out on refresh', async t => {
+  const first = { name: '第一页.jpg', path: `${root}/第一页.jpg`, type: 'file' as const, size: 1024 };
+  const second = { name: '第二页.jpg', path: `${root}/第二页.jpg`, type: 'file' as const, size: 2048 };
+  let replaced = false;
+  t.mock.method(filesystemApi, 'listDirectory', async (_path?: string, _directories?: boolean, page = 1) => ({
+    path: root, items: [page === 1 ? first : replaced ? { ...second, type: 'directory' as const } : second],
+    page, page_size: 50, total: 51, has_more: page === 1, allowed_roots: [root],
+  }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 390 }) });
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    query.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  function ReturnFromRename() {
+    const { state } = useLocation();
+    return <Link to={state.fileWorkspaceReturn} state={{ restoreFileWorkspace: true }}>返回文件空间</Link>;
+  }
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard?directory=' + encodeURIComponent(root)]}>
+      <QueryClientProvider client={query}><Routes><Route path="dashboard" element={<DashboardPage />} />
+        <Route path="rename" element={<ReturnFromRename />} /></Routes></QueryClientProvider>
+    </MemoryRouter>);
+    await settle();
+  });
+  await act(settle);
+  act(() => view.root.findByProps({ type: 'button', 'aria-label': '多选文件' }).props.onClick());
+  const check = (file: typeof first) => view.root.findByProps({ type: 'checkbox', 'aria-label': '选择 ' + file.name }).props
+    .onChange({ currentTarget: { checked: true }, nativeEvent: {} });
+  act(() => check(first));
+  act(() => view.root.findByProps({ type: 'button', 'aria-label': '下一页' }).props.onClick());
+  await waitForRenderedFile(view, second.name);
+  act(() => check(second));
+  const rename = () => view.root.findByProps({ to: '/rename?mode=selected' });
+  assert.deepEqual(rename().props.state.workspaceRename.paths, [first.path, second.path]);
+  const click = (href: string) => view.root.findByProps({ href }).props.onClick({ button: 0, defaultPrevented: false, preventDefault() {} });
+  act(() => click('/rename?mode=selected'));
+  const back = view.root.findByType('a').props.href;
+  act(() => click(back));
+  await waitForRenderedFile(view, second.name);
+  assert.deepEqual(rename().props.state.workspaceRename.paths, [first.path, second.path]);
+  replaced = true;
+  await act(async () => { await query.invalidateQueries({ queryKey: ['filesystem', 'workspace'] }); await settle(); });
+  assert.deepEqual(rename().props.state.workspaceRename.paths, [first.path]);
 });

@@ -541,15 +541,20 @@ function ResultConflictDetails({ job, row, detail, loading, checked, error }: {
   </div>;
 }
 
-/** Display the current result page without moving the entire screen when a conflict is found. */
+/** Keep the report layout mounted while a new result page replaces its rows. */
 export function MediaOrganizerResultReport({ report, children, resultFilter, onResultFilter, onRescan, pending,
-  dateDirectory, onSelectDate }: {
+  page = report.page, pageSize = report.page_size,
+  loadError, onRetry, dateDirectory, onSelectDate }: {
   report: MediaBatchResult;
   children: React.ReactNode;
   resultFilter: MediaBatchResultFilter;
+  page?: number;
+  pageSize?: number;
   onResultFilter: (filter: MediaBatchResultFilter, page?: number) => void;
   onRescan?: () => void;
   pending: boolean;
+  loadError?: string;
+  onRetry?: () => void;
   dateDirectory?: string;
   onSelectDate?: (directory?: string) => void;
 }) {
@@ -563,6 +568,7 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
   const [jump, setJump] = useState<{ job: string; unit?: string } | null>(null);
   const [reviews, setReviews] = useState<{ job: string; units: Record<string, MediaBatchConflictRecheck> }>();
   const queryClient = useQueryClient();
+  const resultList = useRef<HTMLDivElement>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
   const locator = useRef<HTMLButtonElement>(null);
   const closeAnchor = useRef<HTMLButtonElement | null>(null);
@@ -572,7 +578,7 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
   const visibleConflict = conflictRows[0];
   const activeUnit = (!pending && jump?.job === report.job_id ? jump.unit : undefined) ??
     (selection?.job === report.job_id ? selection.unit : undefined);
-  const selected = conflictRows.find(row => row.unit === activeUnit);
+  const selected = !loadError ? conflictRows.find(row => row.unit === activeUnit) : undefined;
   const cleanupMessage = {
     pending: '报告明细已排队回收，整理结果会保留。',
     released: '报告文件已回收，整理结果已保留。',
@@ -613,19 +619,21 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
     if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current);
   }, []);
 
-  /** Bring the newly filtered list into view while leaving keyboard focus on its filter. */
+  /** Reveal the heading and first failure together without changing the filter's keyboard focus. */
   useEffect(() => {
     if (pending || !revealFailures.current || resultFilter !== 'failed') return;
+    if (loadError) return;
     revealFailures.current = false;
-    const list = scrollArea.current;
-    if (!list) return;
-    list.scrollTop = 0;
-    const bounds = list.getBoundingClientRect();
-    if (bounds.bottom > window.innerHeight - 72) {
+    const list = resultList.current;
+    const area = scrollArea.current;
+    if (!list || !area) return;
+    area.scrollTop = 0;
+    const first = area.querySelector('[data-result-row]');
+    if (first && (list.getBoundingClientRect().top < 66 || first.getBoundingClientRect().bottom > window.innerHeight - 88)) {
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       list.scrollIntoView({ block: isMobile ? 'start' : 'nearest', behavior: reduced ? 'instant' : 'smooth' });
     }
-  }, [isMobile, pending, resultFilter]);
+  }, [isMobile, loadError, pending, resultFilter]);
 
   /** Once the requested page arrives, select the conflict, focus it and scroll its own list. */
   useEffect(() => {
@@ -665,6 +673,11 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
     setPulse(false);
     onResultFilter(filter);
   }
+
+  /** Start each filtered page at its table header, including when cached rows arrive immediately. */
+  useEffect(() => {
+    if (scrollArea.current) scrollArea.current.scrollTop = 0;
+  }, [dateDirectory, report.job_id, report.page, resultFilter]);
 
   /** Remember the row as the return target for the mobile disclosure. */
   function reveal(row: MediaBatchResultItem, opener: HTMLButtonElement) {
@@ -740,48 +753,71 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
       </button>
     ))}
   </div>;
+  const resultTitle = conflictsOnly ? '冲突列表' : resultFilter === 'all' ? '执行结果' : `${outcomes[resultFilter].label}记录`;
+  const loadingText = resultFilter === 'all' ? '正在读取结果…' : `正在读取${outcomes[resultFilter].label}记录…`;
+  const skeletonCount = resultFilter === 'all' ? report.items.length : report.summary[`${resultFilter}_count`];
+  const skeletonRows = [0, 1, 2].slice(0, Math.min(3, Math.max(1, skeletonCount)));
+  const displayState = pending ? 'loading' : loadError ? 'error' : report.items.length ? 'rows' : 'empty';
+  const emptyTitle = dateDirectory ? '这个日期没有可查看的整理结果'
+    : resultFilter !== 'all' ? `没有可查看的${outcomes[resultFilter].label}记录` : '没有可查看的整理结果';
+  const notice = loadError ? <div className="nfc-organizer-result-load-error" role="alert">
+    <p>{loadError}</p>{onRetry && <ConsoleButton size="sm" onClick={onRetry}>重新读取</ConsoleButton>}
+  </div> : <ConsoleEmpty title={emptyTitle} />;
   const content = <>
       {report.error && <p className="nfc-v2-batch-error" role="alert">{report.error}</p>}
       {report.report_cleanup_status && <p className="nfc-form-note" role="status">
         {cleanupMessage[report.report_cleanup_status]}
       </p>}
       {report.results_archived && <p className="nfc-form-note">整理明细已归档，可继续分页查看。</p>}
-      {pending || report.items.length > 0 ? (
+      {(pending || loadError || report.items.length > 0 || dateDirectory || resultFilter !== 'all') && (
         <div className={`nfc-organizer-result-workbench${selected && !isMobile ? ' has-conflict-detail' : ''}`}
           data-pulse={pulse || undefined}>
-          <div className="nfc-organizer-result-list" data-result-filter={resultFilter}>
+          <div ref={resultList} className="nfc-organizer-result-list" data-result-filter={resultFilter}>
             <header className={hasDates ? 'nfc-organizer-dated-ledger-header' : undefined}>
-              <h3>{conflictsOnly ? '冲突列表' : resultFilter === 'all' ? '执行结果' : `${outcomes[resultFilter].label}记录`}</h3>
-              <span className={dateDirectory ? 'nfc-organizer-date-filter' : undefined} title={dateDirectory}>
-                {dateDirectory && `${dateDirectory} · `}{report.filtered_total.toLocaleString()}{conflictsOnly ? ' 处冲突' : ' 个整理单元'}
+              <h3>{resultTitle}</h3>
+              <span role="status" className={dateDirectory ? 'nfc-organizer-date-filter' : undefined} title={dateDirectory}>
+                {pending ? loadingText : loadError ? '读取失败'
+                  : `${dateDirectory ? `${dateDirectory} · ` : ''}${report.filtered_total.toLocaleString()}${conflictsOnly ? ' 处冲突' : ' 个整理单元'}`}
               </span></header>
-            <div ref={scrollArea} className="nfc-organizer-result-scroll">
-              {pending ? <p className="nfc-file-workspace-loading" role="status">正在读取结果…</p> : <ResponsiveDataView
+            <div ref={scrollArea} className="nfc-organizer-result-scroll" aria-busy={pending || undefined}>
+              <ResponsiveDataView
                 desktop={<div className="nfc-v2-batch-media-scroll nfc-organizer-result-table-wrap">
                   <table className="nfc-v2-batch-media-table">
                     <caption className="nfc-v2-batch-media-sr-only">各整理单元结果</caption>
-                    <thead><tr><th scope="col">整理单元</th><th scope="col">状态</th><th scope="col">{dates ? '结果' : '原因'}</th></tr></thead>
-                    <tbody>{report.items.map(row => {
+                    <thead><tr><th scope="col">整理单元</th><th scope="col">状态</th><th scope="col">
+                      {dates && resultFilter !== 'failed' ? '结果' : '原因'}</th></tr></thead>
+                    <tbody data-result-content={displayState}>
+                      {pending ? skeletonRows.map(index => <tr className="nfc-organizer-result-skeleton" key={index} aria-hidden={true}>
+                        <td><span /><span /></td><td><span /></td><td><span /><span /></td>
+                      </tr>) : displayState !== 'rows' ? <tr><td colSpan={3}>{notice}</td></tr> : report.items.map(row => {
                       const state = recheckPresentation(reviewUnits?.[row.unit]);
-                      return <tr key={row.unit} data-selected={selected?.unit === row.unit || undefined}>
+                      return <tr key={row.unit} data-result-row="" data-selected={selected?.unit === row.unit || undefined}>
                         <td>{resultName(row)}</td><td>{resultBadge(row, state)}</td>
                         <td>{state?.note || row.reason || (dates && row.status === 'success' ? '已完成整理' : '—')}</td>
                       </tr>;
                     })}</tbody>
                   </table>
                 </div>}
-                mobile={<ul className="nfc-v2-batch-organizer-records" role="list" aria-label="各整理单元结果">
-                  {report.items.map(row => {
+                mobile={<ul className="nfc-v2-batch-organizer-records" role="list" aria-label="各整理单元结果" data-result-content={displayState}>
+                  {pending ? skeletonRows.map(index => <li className="nfc-organizer-result-skeleton" key={index} aria-hidden={true}>
+                    <span /><span /><span />
+                  </li>) : displayState !== 'rows' ? <li>{notice}</li> : report.items.map(row => {
                     const state = recheckPresentation(reviewUnits?.[row.unit]);
-                    return <li key={row.unit} data-selected={selected?.unit === row.unit || undefined}>
+                    return <li key={row.unit} data-result-row="" data-selected={selected?.unit === row.unit || undefined}>
                       <div>{resultBadge(row, state)}</div>{resultName(row)}
                       {(state?.note || row.reason) && <p>{state?.note || row.reason}</p>}
                     </li>;
                   })}
                 </ul>}
-              />}
+              />
             </div>
-            {children}
+            <footer className="nfc-organizer-result-footer">
+              <div hidden={Boolean(loadError && !pending)} className="nfc-organizer-result-pagination"
+                {...(pending ? { inert: '', 'aria-hidden': true } : {})}>{children}</div>
+              {pending && <div className="nfc-organizer-result-footer-placeholder" aria-hidden="true">
+                <span>第 {page} 页</span><span>每页 {pageSize} 条</span>
+              </div>}
+            </footer>
           </div>
           {!isMobile && selected && <aside className="nfc-organizer-result-detail" aria-label="冲突详情">
             <header><strong>冲突详情</strong><div className="nfc-organizer-conflict-navigation">
@@ -794,8 +830,7 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
             {detailActions}
           </aside>}
         </div>
-      ) : dateDirectory ? <ConsoleEmpty title="这个日期没有可查看的整理结果" />
-        : resultFilter !== 'all' && <ConsoleEmpty title={`没有可查看的${outcomes[resultFilter].label}记录`} />}
+      )}
       {isMobile && <ConsoleSheet open={Boolean(selected)} onClose={closeDetail} title="冲突详情" mobileDetents
         className="nfc-organizer-result-sheet" footer={detailActions}
         returnFocusFallback={() => closeAnchor.current?.isConnected ? closeAnchor.current : locator.current}>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 
@@ -23,7 +23,11 @@ export function OrganizerResultDates({ months, dateDirectory, onSelectDate }: {
   onSelectDate: (directory?: string) => void;
 }) {
   const [monthPath, setMonthPath] = useState<string>();
-  const month = months.find(item => item.days.some(day => day.directory === dateDirectory))
+  const monthForDate = months.find(item => item.days.some(day => day.directory === dateDirectory))?.directory;
+  useEffect(() => {
+    if (monthForDate) setMonthPath(monthForDate);
+  }, [monthForDate]);
+  const month = months.find(item => item.directory === monthForDate)
     ?? months.find(item => item.directory === monthPath) ?? months[0];
   if (!month) return null;
   const label = month.kind === 'luolcy' ? 'Luolcy' : '非 Luolcy';

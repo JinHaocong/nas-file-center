@@ -4,13 +4,26 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { RenameProposal } from '../src/types';
 import {
-  DEFAULT_ADVANCED_RENAME_DRAFT, buildAdvancedRenameRequest, canGenerateAdvancedRenamePlan,
+  DEFAULT_ADVANCED_RENAME_DRAFT, buildAdvancedRenameRequest, canGenerateAdvancedRenamePlan, workspaceRenameSelection,
 } from '../src/utils/advancedRenameSafety';
 const read = (p: string) => readFileSync(resolve(process.cwd(),p), 'utf8');
 const draft = { ...DEFAULT_ADVANCED_RENAME_DRAFT, paths: ['/nas/pics'] };
 const safe: RenameProposal = { source: '/nas/pics/a.webp', target: '/nas/pics/a.jpg', conflict: false };
 
 describe('Console v2 Advanced Regex Rename native UI', () => {
+  test('file-space handoff keeps exact direct filenames and rejects a partial or ambiguous selection', () => {
+    const directory = '/data/拍摄资料';
+    const paths = [`${directory}/#001 . JPG`, `${directory}/ 相册.jpg `];
+    const handoff = (entries: unknown) => workspaceRenameSelection({ workspaceRename: { directory, paths: entries } });
+    assert.deepEqual(handoff(paths), { directory, paths });
+    assert.deepEqual(workspaceRenameSelection({ workspaceRename: { directory: '/', paths: ['/file'] } }),
+      { directory: '/', paths: ['/file'] });
+    for (const invalid of [[], [paths[0], ''], [paths[0], '/data/其他.jpg'], [paths[0], paths[0]],
+      [`${directory}/子目录/另一张.jpg`], [`${directory}/..`]]) {
+      assert.equal(handoff(invalid), undefined);
+    }
+    assert.equal(workspaceRenameSelection(null), undefined);
+  });
   test('legacy preview payload preserves regex, extension, prefix, suffix and parent defaults', () => {
     assert.deepEqual(buildAdvancedRenameRequest(draft), {
       paths: ['/nas/pics'], regex_pattern: null, regex_replacement: '',

@@ -74,7 +74,7 @@ export const Header: React.FC<Props> = ({ isMobile, navigationOpen, onOpenNaviga
       <div className="nfc-header-command-cluster">
         {!isMobile && <WorkflowRunActivityButton />}
         <div className="nfc-header-status" aria-label="系统安全与任务状态">
-          <SafeModeBadge /><WorkerStatusBadge />
+          <SafeModeBadge /><WorkerStatusBadge isMobile={isMobile} blocked={navigationOpen} />
         </div>
         <button type="button" className="nfc-v2-icon-button nfc-header-nav-toggle" onClick={onOpenNavigation}
           aria-label="打开导航菜单" aria-haspopup="dialog" aria-expanded={navigationOpen} aria-keyshortcuts="Control+K Meta+K" title="所有工具">

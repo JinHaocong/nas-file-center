@@ -15,6 +15,7 @@ import { MediaThumbnail, mediaThumbnailKind, ThumbnailSwitch } from '../../compo
 import { StoragePreview } from '../../components/ui/StoragePreview';
 import { WorkflowQuickRunSheet } from '../../components/workflows/WorkflowQuickRunSheet';
 import { DirectoryRecentTaskCard, directoryRecentTaskKey } from './DirectoryRecentTask';
+import { useWorkspaceFileSelection, WorkspaceSelectionActions, WorkspaceSelectionList } from './WorkspaceFileSelection';
 import { canQuickLook, WorkspaceEntries, WorkspaceEntriesLoading, workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
 import { WorkspaceQuickLook } from './WorkspaceQuickLook';
 
@@ -92,10 +93,10 @@ function overviewContents(overview: DirectoryOverview, desktop = false) {
   return media.join(' · ') || `${overview.files.toLocaleString()} 个文件`;
 }
 
-/** Label recognized image types from their filename, keeping the generic label for other entries. */
-function inspectionType(entry: DirectoryItem | undefined, mobile: boolean) {
+/** Label recognized image formats from their filename on either inspector layout. */
+function inspectionType(entry: DirectoryItem | undefined) {
   const kind = entry?.type ?? 'directory';
-  if (!mobile || !entry || kind !== 'file' || mediaThumbnailKind(entry.path) !== 'image') {
+  if (!entry || kind !== 'file' || mediaThumbnailKind(entry.path) !== 'image') {
     return workspaceEntryTypes[kind];
   }
   const extension = entry.path.slice(entry.path.lastIndexOf('.') + 1).toUpperCase();
@@ -109,14 +110,15 @@ function WorkspaceInspection({ current, entry, onClose, titleActions, actions, a
   const detailArea = useRef<HTMLDivElement>(null);
   const path = entry?.path ?? current;
   const directory = !entry || entry.type === 'directory';
+  const coverKind = entry?.type === 'file' ? mediaThumbnailKind(path) : undefined;
   const modified = workspaceEntryModified(entry?.mtime_ns);
   const cover = entry && entry.type !== 'symlink' && <div className="nfc-file-workspace-detail-cover">
-    <MediaThumbnail path={path} kind={directory ? 'directory' : 'file'} size="cover" />
+    <MediaThumbnail path={path} kind={directory ? 'directory' : 'file'} size="cover"
+      {...(coverKind && { inspectorCover: true })} />
     {onClose && directory && <span className="nfc-file-workspace-cover-caption">
       <ConsoleIcon name="image" size={12} />目录预览
     </span>}
   </div>;
-  const image = mobile && entry?.type === 'file' && mediaThumbnailKind(path) === 'image';
   return <div ref={detailArea} className="nfc-file-workspace-detail">
     {onClose && <header className="nfc-file-workspace-inspector-bar">
       <span>{directory ? '目录详情' : '文件详情'}</span>
@@ -127,11 +129,11 @@ function WorkspaceInspection({ current, entry, onClose, titleActions, actions, a
         </button>
       </div>
     </header>}
-    <div key={path} className="nfc-file-workspace-detail-body">
+    <div key={coverKind ? 'media' : path} className="nfc-file-workspace-detail-body" data-previewing-media={coverKind || undefined}>
       {!mobile && cover}
       <div className="nfc-file-workspace-detail-identity">
-        <span className="nfc-file-workspace-detail-icon"><ConsoleIcon name={directory ? 'folder' : image ? 'image' : 'file-text'} size={20} /></span>
-        <div><h2>{entry?.name ?? pathName(current)}</h2><span>{inspectionType(entry, mobile)}</span></div>
+        <span className="nfc-file-workspace-detail-icon"><ConsoleIcon name={directory ? 'folder' : coverKind === 'image' ? 'image' : 'file-text'} size={20} /></span>
+        <div><h2>{entry?.name ?? pathName(current)}</h2><span>{inspectionType(entry)}</span></div>
       </div>
       {mobile && cover}
       {storageRoot && <StoragePreview label={pathName(current)} pointerArea={pointerArea ?? detailArea} />}
@@ -151,7 +153,9 @@ function WorkspaceInspection({ current, entry, onClose, titleActions, actions, a
             <dt>总大小</dt><dd>{formatBytes(overview.total_bytes)}</dd>
           </div>
         </>}
-        {!directory && entry?.size != null && <div className="nfc-file-workspace-detail-fact"><dt>大小</dt><dd>{formatBytes(entry.size)}</dd></div>}
+        {!directory && entry?.size != null && <div className="nfc-file-workspace-detail-fact">
+          <dt>{coverKind ? '文件大小' : '大小'}</dt><dd>{formatBytes(entry.size)}</dd>
+        </div>}
         {modified && <div className="nfc-file-workspace-detail-fact"><dt>修改时间</dt><dd>
           <time dateTime={modified.iso} title={modified.label}>{onClose ? modified.label.slice(0, 16) : modified.label}</time>
         </dd></div>}
@@ -240,7 +244,6 @@ export function FileWorkspace() {
   const page = Math.max(1, Math.min(100_000, Number.parseInt(params.get('page') ?? '1', 10) || 1));
   const sizeParam = Number(params.get('size'));
   const pageSize = pageSizes.includes(sizeParam) ? sizeParam : 50;
-  const selectedPath = params.get('selected');
   const overview = new URLSearchParams(params);
   overview.set('view', 'overview');
   const { isMobile, isDesktop } = useResponsive();
@@ -260,8 +263,10 @@ export function FileWorkspace() {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedEntry = useRef<HTMLButtonElement>(null);
   const scrollList = useRef<HTMLDivElement>(null);
+  const multiToggleRef = useRef<HTMLButtonElement>(null);
+  const focusAfterMultiToggle = useRef(false);
   const breadcrumbRef = useRef<HTMLDivElement>(null);
-  const focusNewLocation = useRef(false);
+  const parentControl = useRef<HTMLButtonElement>(null);
   const favoritesKey = directoryHistoryKey('favorites', user?.id);
   const recentKey = directoryHistoryKey('recent', user?.id);
   const ownerId = user?.id ?? null;
@@ -294,9 +299,19 @@ export function FileWorkspace() {
     (lastListing.current?.owner === ownerId ? lastListing.current?.roots : undefined) ?? [];
   const awaitingListing = currentQuery.isPending || currentQuery.isPlaceholderData;
   const destination = directory ?? displayedRoots[0];
+  const multi = useWorkspaceFileSelection(JSON.stringify([ownerId, destination, filter]),
+    currentQuery.isSuccess && !currentQuery.isPlaceholderData ? currentQuery.data.items : undefined,
+    page === 1 && currentQuery.data?.total === currentQuery.data?.items.length && currentQuery.data?.has_more === false);
+  const selectingFiles = multi.files !== null;
+  useLayoutEffect(() => {
+    if (!focusAfterMultiToggle.current) return;
+    focusAfterMultiToggle.current = false;
+    const selectAll = scrollList.current?.querySelector<HTMLInputElement>('.nfc-file-check-head input');
+    (selectingFiles && selectAll ? selectAll : multiToggleRef.current)?.focus({ preventScroll: true });
+  }, [selectingFiles]);
   const pendingBranch = currentQuery.isPending && destination ? buildDirectoryBreadcrumb(destination, displayedRoots) : null;
   const shownDirectory = current ?? (pendingBranch ? destination : undefined);
-  const showDesktopInspector = isDesktop && inspectorState === 'open';
+  const showDesktopInspector = !selectingFiles && isDesktop && inspectorState === 'open';
   const keepDesktopInspection = showDesktopInspector || (isDesktop && motionEnabled && inspectorState === 'closing');
   const currentBranch = current ? buildDirectoryBreadcrumb(current, roots) : pendingBranch;
   const currentRoot = currentBranch?.baseRoot;
@@ -304,7 +319,12 @@ export function FileWorkspace() {
   const parent = reportedParent && buildDirectoryBreadcrumb(reportedParent, roots) ? reportedParent
     : pendingBranch?.segments.length ? pendingBranch.segments.at(-2)?.path ?? pendingBranch.baseRoot : undefined;
   const entries = currentQuery.data?.items ?? [];
+  const { workspaceHref, resumed, savePosition, arrival, paramsForDirectory } = useFileWorkspacePosition(
+    scrollList, currentQuery.isSuccess && !currentQuery.isPlaceholderData, isDesktop, ownerId, shownDirectory,
+  );
+  const selectedPath = arrival?.child ?? params.get('selected');
   const selection = entries.find(item => item.path === selectedPath);
+  const returnedDirectory = arrival?.child && selection?.path === arrival.child ? selection : undefined;
   const quickLookEntries = showThumbnails && currentQuery.isSuccess && !currentQuery.isPlaceholderData
     ? entries.filter(canQuickLook) : [];
   const quickLookScope = JSON.stringify([ownerId, current, page, pageSize, filter]);
@@ -322,8 +342,7 @@ export function FileWorkspace() {
   });
   const favoriteItem = favorites.data?.items.find(item => item.path === inspectedPath);
   const currentListView = !showThumbnails || params.get('layout') !== 'grid';
-  const { fileWorkspaceReturn, resumed, savePosition } = useFileWorkspacePosition(scrollList,
-    currentQuery.isSuccess && !currentQuery.isPlaceholderData, isDesktop, ownerId);
+  const fileWorkspaceReturn = workspaceHref(returnedDirectory?.path);
   const returnState = { fileWorkspaceReturn };
 
   useEffect(() => {
@@ -347,12 +366,19 @@ export function FileWorkspace() {
     return () => clearTimeout(fallback);
   }, [inspectorState, isDesktop, motionEnabled]);
 
-  useEffect(() => {
-    if (!current || !focusNewLocation.current) return;
-    focusNewLocation.current = false;
-    headingRef.current?.focus({ preventScroll: true });
-    headingRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
-  }, [current]);
+  useLayoutEffect(() => {
+    if (!arrival) return;
+    // The app shell restores its surrounding pane first, then the file list can receive focus.
+    const focusArrival = () => {
+      const row = arrival.child ? selectedEntry.current : null;
+      const target = row ?? (arrival.direction === 'in' ? parentControl.current : null) ?? headingRef.current;
+      target?.focus({ preventScroll: true });
+      row?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    };
+    if (typeof window.requestAnimationFrame !== 'function') { focusArrival(); return; }
+    const frame = window.requestAnimationFrame(focusArrival);
+    return () => window.cancelAnimationFrame(frame);
+  }, [arrival]);
 
   useEffect(() => {
     const breadcrumb = breadcrumbRef.current;
@@ -366,14 +392,7 @@ export function FileWorkspace() {
     setLocationsOpen(false);
     if (path === current && !filter && page === 1 && !selectedPath) return;
     savePosition();
-    focusNewLocation.current = path !== current;
-    setInspectorState('open');
-    setParams(previous => {
-      const next = new URLSearchParams(previous);
-      next.set('directory', path);
-      ['search', 'page', 'selected'].forEach(key => next.delete(key));
-      return next;
-    });
+    setParams(paramsForDirectory(path, !awaitingListing && entries.some(entry => entry.path === path && entry.type === 'directory')));
     if (user) void filesystemApi.recordRecent([path]).then(() =>
       queryClient.invalidateQueries({ queryKey: recentKey }), () => {});
   }
@@ -512,9 +531,6 @@ export function FileWorkspace() {
         {runWorkflow}
         <details className="nfc-file-workspace-location-tools">
           <summary><ConsoleIcon name="ellipsis" size={16} />更多工具</summary>
-          {parent && <button type="button" onClick={() => openDirectory(parent)}>
-            <ConsoleIcon name="arrow-up" size={16} />返回上一级
-          </button>}
           {compareDirectories}{scanDuplicates}{openOverview}
         </details>
       </> : openOverview}
@@ -569,9 +585,14 @@ export function FileWorkspace() {
     pointerArea={isDesktop ? workspaceArea : undefined}
     onClose={isDesktop ? closeInspector : undefined} mobile={isMobile} />;
 
+  const parentAction = parent && <button type="button" ref={parentControl} className="nfc-file-workspace-parent"
+    aria-label="返回上一级" title="返回上一级" onClick={() => openDirectory(parent)}>
+    <ConsoleIcon name="arrow-left" size={15} /><span>返回上一级</span>
+  </button>;
   const locationBar = <div className="nfc-file-workspace-location-bar">
     {isMobile && <ConsoleButton size="sm" variant="ghost" onClick={() => setLocationsOpen(true)}
       leadingIcon={<ConsoleIcon name="hard-drive" size={15} />}>位置</ConsoleButton>}
+    {!isDesktop && parentAction}
     <div className="nfc-file-workspace-breadcrumb" ref={breadcrumbRef}>
       {shownDirectory && <PathBreadcrumb currentPath={shownDirectory} allowedRoots={displayedRoots} onNavigate={openDirectory} />}
     </div>
@@ -619,22 +640,38 @@ export function FileWorkspace() {
           setInspectSheet(inspectedPath ?? null);
         }
       }}><ConsoleIcon name="panel-right" size={17} /></button>;
-  const toolbar = <div className="nfc-file-workspace-toolbar" role="group" aria-label="文件空间工具">
+  const multiToggle = <ConsoleButton ref={multiToggleRef} size="sm" variant="ghost" aria-label={selectingFiles ? '退出多选' : '多选文件'}
+    aria-pressed={selectingFiles} disabled={!selectingFiles && (awaitingListing || !entries.some(item => item.type === 'file'))}
+    leadingIcon={<ConsoleIcon name={selectingFiles ? 'x' : 'list-checks'} size={15} />}
+    onClick={() => {
+      focusAfterMultiToggle.current = true;
+      if (selectingFiles) multi.exit();
+      else { setInspectSheet(null); setQuickLook(null); multi.clear(); }
+    }}>{selectingFiles ? '退出多选' : '多选'}</ConsoleButton>;
+  const toolbar = selectingFiles ? <div className="nfc-file-workspace-toolbar nfc-file-check-toolbar" role="group" aria-label="文件空间工具">
+    <h2 className="nfc-file-workspace-toolbar-title">文件清单</h2>
+    <div className="nfc-file-workspace-controls">{!isMobile && search}{multiToggle}</div>
+  </div> : <div className="nfc-file-workspace-toolbar" role="group" aria-label="文件空间工具">
     {isMobile ? <>
       <div className="nfc-file-workspace-toolbar-line">{locationBar}<div className="nfc-file-workspace-controls">{refreshControl}{viewControls}</div></div>
-      <div className="nfc-file-workspace-toolbar-line">{search}<div className="nfc-file-workspace-controls">{thumbnailControl}{detailControl}</div></div>
+      <div className="nfc-file-workspace-toolbar-line">{search}<div className="nfc-file-workspace-controls">{multiToggle}{thumbnailControl}{detailControl}</div></div>
     </> : <>
       {isDesktop ? <h2 className="nfc-file-workspace-toolbar-title">文件清单</h2> : locationBar}
-      <div className="nfc-file-workspace-tools">{search}
-        <div className="nfc-file-workspace-controls">{refreshControl}{viewControls}{thumbnailControl}{detailControl}</div>
+      <div className="nfc-file-workspace-tools">{isDesktop && parentAction}{search}
+        <div className="nfc-file-workspace-controls">{multiToggle}{refreshControl}{viewControls}{thumbnailControl}{detailControl}</div>
       </div>
     </>}
   </div>;
+  const returnNotice = returnedDirectory && <span className="nfc-file-workspace-return-notice"
+    role="status" title={returnedDirectory.path}>
+    <ConsoleIcon name="arrow-left" size={12} /><span>已定位到{returnedDirectory.name}</span>
+  </span>;
   const count = currentQuery.data && <p className="nfc-file-workspace-count" role="status">
     <span>{filter ? '找到 ' : ''}{currentQuery.data.total.toLocaleString()} 项</span>
     {(selection || resumed) && <span className="nfc-file-workspace-selection-note">
       {selection && <span>已选 1 项</span>}
-      {resumed && <span className="nfc-file-workspace-resumed">已回到上次位置</span>}
+      {!isDesktop && returnNotice}
+      {!returnNotice && resumed && <span className="nfc-file-workspace-resumed">已回到上次位置</span>}
     </span>}
   </p>;
   const pagination = currentQuery.data && currentQuery.data.total > (isDesktop && page === 1 ? pageSizes[0] : 0) && <ConsolePagination
@@ -649,14 +686,22 @@ export function FileWorkspace() {
     })).filter(item => item.value > 0)
     : [];
 
-  return <section ref={workspaceArea} className="nfc-operations-page nfc-file-workspace" aria-label="文件空间">
+  return <section ref={workspaceArea} className="nfc-operations-page nfc-file-workspace" aria-label="文件空间"
+    data-multi-select={selectingFiles || undefined} onKeyDown={event => {
+      if (selectingFiles && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing &&
+          !(event.target instanceof HTMLInputElement && event.target.type === 'search')) {
+        event.preventDefault();
+        focusAfterMultiToggle.current = true;
+        multi.exit();
+      }
+    }}>
     <header className="nfc-file-workspace-page-heading">
       <div>
-        {isDesktop && locationBar}
+        {(isDesktop || selectingFiles) && locationBar}
         <h1 ref={headingRef} tabIndex={-1}>{shownDirectory && (!isDesktop || directory) ? pathName(shownDirectory) : '文件空间'}</h1>
-        {!isDesktop && count}
+        {!isDesktop && !selectingFiles && count}
       </div>
-      {isDesktop ? (currentQuery.data && <p className="nfc-file-workspace-heading-count">
+      {isDesktop || selectingFiles ? (currentQuery.data && <p className="nfc-file-workspace-heading-count">
         {displayedCounts.length ? displayedCounts.map(({ label, value }) =>
           <span key={label}>{value.toLocaleString()} 个{label}</span>) : <span>{currentQuery.data.total.toLocaleString()} 项</span>}
       </p>) : <div className="nfc-file-workspace-heading-actions">
@@ -677,7 +722,7 @@ export function FileWorkspace() {
             setInspectorState('closed');
           }
         }}>
-        {!isMobile && <aside className="nfc-file-workspace-rail">{locations}
+        {!isMobile && !selectingFiles && <aside className="nfc-file-workspace-rail">{locations}
           {isDesktop && currentRoot && <div className="nfc-file-workspace-drive-foot" title={currentRoot}>
             <ConsoleIcon name="check-circle" size={13} /><span>{pathName(currentRoot)}</span>
           </div>}
@@ -685,6 +730,7 @@ export function FileWorkspace() {
         <section className="nfc-file-workspace-center" aria-label="当前目录">
           {isDesktop && toolbar}
           <div className="nfc-file-workspace-list-scroll" ref={scrollList} onScroll={savePosition}
+            data-folder-direction={motionEnabled ? arrival?.direction : undefined}
             tabIndex={isDesktop ? 0 : undefined} role="region" aria-label="文件列表" aria-busy={awaitingListing || undefined}>
             {currentQuery.isPending ? <WorkspaceEntriesLoading list={currentListView} /> : currentQuery.isError && !currentQuery.data ?
               <div className="nfc-file-workspace-error" role="alert">
@@ -692,7 +738,10 @@ export function FileWorkspace() {
                 <ConsoleButton size="sm" loading={currentQuery.isFetching}
                   onClick={() => { void currentQuery.refetch(); }}>重试</ConsoleButton>
                 {params.size > 0 && <ConsoleButton size="sm" variant="ghost" onClick={() => setParams({})}>返回文件空间</ConsoleButton>}
-              </div> : entries.length ? <WorkspaceEntries entries={entries} list={currentListView}
+              </div> : multi.files && entries.length ? <WorkspaceSelectionList key={JSON.stringify([page, pageSize])}
+                entries={entries} disabled={awaitingListing || currentQuery.isError} selected={multi.files} onCheck={multi.change} /> :
+              entries.length ? <WorkspaceEntries key={current} entries={entries} list={currentListView}
+                returnedPath={returnedDirectory?.path}
                 selectedPath={selectedPath} selectedRef={selectedEntry} pending={currentQuery.isPlaceholderData}
                 desktop={isDesktop} directorySummary={selectedDirectorySummary}
                 openOnClick={isMobile} quickLookEnabled={showThumbnails} onOpen={openDirectory}
@@ -701,13 +750,21 @@ export function FileWorkspace() {
               : filter ? '没有找到符合条件的项目' : '这个目录里还没有项目'}
               action={filter ? <ConsoleButton onClick={() => changeList('', 1, pageSize)}>清除搜索</ConsoleButton> : undefined} />}
           </div>
-          {isDesktop ? <footer className="nfc-file-workspace-list-footer">
+          {multi.files ? <>
+            {currentQuery.data && currentQuery.data.total > pageSize && pagination}
+            <WorkspaceSelectionActions selected={multi.files} directory={current ?? ''} mobile={isMobile}
+              disabled={!current || awaitingListing || currentQuery.isError} fileWorkspaceReturn={fileWorkspaceReturn}
+              onClear={() => {
+                multi.clear();
+                multiToggleRef.current?.focus({ preventScroll: true });
+              }} onNavigate={() => { multi.rememberForRename(); savePosition(); }} />
+          </> : isDesktop ? <footer className="nfc-file-workspace-list-footer">
             {count ?? (awaitingListing ? <span className="nfc-file-workspace-count">正在读取{shownDirectory ? pathName(shownDirectory) : '目录'}</span> : null)}
-            {entries.length > 0 && <span className="nfc-file-workspace-preview-hint">
+            {returnNotice ?? (entries.length > 0 && <span className="nfc-file-workspace-preview-hint">
               <kbd>↑</kbd> <kbd>↓</kbd> 切换选择
               {selection?.type === 'directory' && <> <kbd>Enter</kbd> 打开</>}
               {selection && quickLookEntries.includes(selection) && <> <kbd>空格</kbd> 预览</>}
-            </span>}{pagination}</footer> : pagination}
+            </span>)}{pagination}</footer> : pagination}
         </section>
         {isDesktop && <aside id={inspectorId} className="nfc-file-workspace-inspector" aria-label="目录详情"
           aria-hidden={!showDesktopInspector || undefined} {...(showDesktopInspector ? {} : { inert: '' })}>

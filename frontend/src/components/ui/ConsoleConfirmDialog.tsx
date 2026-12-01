@@ -16,6 +16,10 @@ interface Props {
   className?: string;
   icon?: React.ReactNode;
   confirmIcon?: React.ReactNode;
+  confirmButtonRef?: React.Ref<HTMLButtonElement>;
+  cancelText?: string;
+  secondaryAction?: React.ReactNode;
+  actionFeedback?: React.ReactNode;
   role?: 'alertdialog';
   launcher?: React.RefObject<HTMLElement>;
 }
@@ -24,17 +28,21 @@ interface Props {
 export const ConsoleConfirmDialog: React.FC<Props> = ({
   open, onOpenChange, title, description, confirmText, onConfirm,
   busy = false, disabled = false, danger = true, className = '', icon, confirmIcon, role, launcher,
+  confirmButtonRef, cancelText = '取消', secondaryAction, actionFeedback,
 }) => {
   // Controlled dialogs have no Dialog.Trigger: remember the actual keyboard
   // opener before Radix moves focus into the confirmation portal.
   const returnFocusTarget = React.useRef<HTMLElement | null>(null);
   const cancelButton = React.useRef<HTMLButtonElement>(null);
-  const leavingCopy = React.useRef<{ title: string; description: React.ReactNode; confirmText: string; danger: boolean }>();
+  const leavingCopy = React.useRef<{ title: string; description: React.ReactNode; confirmText: string; danger: boolean;
+    confirmIcon: React.ReactNode; secondaryAction: React.ReactNode; actionFeedback: React.ReactNode }>();
   // A caller may clear its pending action as soon as the dialog starts closing.
   React.useLayoutEffect(() => {
-    if (open) leavingCopy.current = { title, description, confirmText, danger };
-  }, [open, title, description, confirmText, danger]);
-  const copy = (open ? undefined : leavingCopy.current) ?? { title, description, confirmText, danger };
+    if (open) leavingCopy.current = { title, description, confirmText, danger, confirmIcon, secondaryAction, actionFeedback };
+  }, [open, title, description, confirmText, danger, confirmIcon, secondaryAction, actionFeedback]);
+  const copy = (open ? undefined : leavingCopy.current) ?? {
+    title, description, confirmText, danger, confirmIcon, secondaryAction, actionFeedback,
+  };
 
   return (
     <Dialog.Root open={open} onOpenChange={next => {
@@ -95,10 +103,12 @@ export const ConsoleConfirmDialog: React.FC<Props> = ({
             <div className="nfc-v2-confirm-description">{copy.description}</div>
           </Dialog.Description>
           <div className="nfc-v2-confirm-actions">
-            <ConsoleButton ref={cancelButton} disabled={busy} onClick={() => { if (!busy) onOpenChange(false); }}>取消</ConsoleButton>
-            <ConsoleButton variant={copy.danger ? 'danger' : 'primary'}
+            {copy.actionFeedback}
+            {copy.secondaryAction ?? <ConsoleButton ref={cancelButton} disabled={busy}
+              onClick={() => { if (!busy) onOpenChange(false); }}>{cancelText}</ConsoleButton>}
+            <ConsoleButton ref={confirmButtonRef} variant={copy.danger ? 'danger' : 'primary'}
               disabled={busy || disabled} loading={busy}
-              leadingIcon={confirmIcon}
+              leadingIcon={copy.confirmIcon}
               onClick={() => { if (!busy && !disabled) onConfirm(); }}>
               {copy.confirmText}
             </ConsoleButton>

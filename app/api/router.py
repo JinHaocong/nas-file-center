@@ -436,6 +436,7 @@ class PathMatchRequest(BaseModel):
 
 class RenamePreviewRequest(BaseModel):
     paths: list[str]
+    selected_files_only: bool = False
     regex_pattern: str | None = None
     regex_replacement: str = ""
     prefix: str = ""
@@ -504,6 +505,7 @@ class PlanItemInput(BaseModel):
     keep: str | None = None
     expected_size: int = 0
     expected_hash: str | None = None
+    selected_file_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     protected_dir: str | None = None
 
 
@@ -1077,6 +1079,11 @@ def get_worker_status(request: Request):
     return request.app.state.service.get_worker_status()
 
 
+@router.get("/tasks/queue")
+def read_task_queue(request: Request, current_user: User = Depends(get_current_user)):
+    return request.app.state.service.task_service.list_active_queue(include_scopes=current_user.role == "admin")
+
+
 @router.get("/tasks/organizer-reports", dependencies=[Depends(require_admin_user)])
 def list_organizer_reports(request: Request, page: int = Query(1, ge=1),
                            page_size: int = Query(50, ge=1, le=100)):
@@ -1422,7 +1429,9 @@ def rename_preview(request: Request, payload: RenamePreviewRequest):
             source_extension=payload.source_extension,
             target_extension=payload.target_extension,
         )
-        return {"items": request.app.state.service.rename_preview(payload.paths, rule)}
+        return {"items": request.app.state.service.rename_preview(
+            payload.paths, rule, selected_files_only=payload.selected_files_only,
+        )}
     except (ValueError, OSError) as exc:
         raise HTTPException(400, str(exc)) from exc
 

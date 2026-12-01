@@ -179,6 +179,7 @@ export const plansApi = {
       keep?: string | null;
       expected_size?: number;
       expected_hash?: string | null;
+      selected_file_revision?: string;
     }>;
   }) => api.post<{ id: number; status: string; expected_changes: number }>('/api/plans', payload),
   freezePlan: (id: PlanId) => api.post<{ id: number; status: string }>(`/api/plans/${id}/freeze`),
@@ -305,6 +306,7 @@ export const batchApi = {
   ),
   previewRename: (payload: {
     paths: string[];
+    selected_files_only?: boolean;
     regex_pattern?: string | null;
     regex_replacement?: string;
     prefix?: string;

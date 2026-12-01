@@ -8,6 +8,7 @@ import { ConsoleConfirmDialog } from '../../components/ui/ConsoleConfirmDialog';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ProgressMotionTrack } from '../../components/ui/ProgressMotionTrack';
 import { StatusBadge } from '../../components/ui/StatusBadge';
+import { TransferSpeedChart } from './TransferSpeedChart';
 
 import { cloudFilesApi, type CloudFileProvider, type CloudFilesConfiguration, type CloudTransfer,
   type CloudTransferFile, type CloudTransfers } from '../../api/cloudFiles';
@@ -16,9 +17,9 @@ import { getStructuredApiError } from '../../api/errors';
 import { formatDateTime } from '../../utils/format';
 import { describeCloudFile, displayBytes, displaySpeed, estimateOpenListSpeed, isLiveTransfer,
   nativeTransferPage, providerLabel, statusLabel, verificationPage } from './presentation';
+import { observeTransferSpeeds, transferPollMs, type TransferSpeedHistory } from './transferSpeedHistory';
 
 export const cloudTransfersKey = ['cloud-files', 'transfers'] as const;
-const pollInterval = 3000;
 const discoveryInterval = 10_000;
 const filePageSize = 30;
 const emptyTransfers: CloudTransfer[] = [];
@@ -45,11 +46,11 @@ interface Props {
 }
 
 /** Keep the last OpenList observation in memory for the currently expanded task only. */
-function useObservedTransfer(transfer: CloudTransfer | undefined, observedAt: number): CloudTransfer | undefined {
+function useObservedTransfer(transfer: CloudTransfer | undefined, observedAt: number, failed: boolean): CloudTransfer | undefined {
   const previous = useRef<{ transfer: CloudTransfer; at: number } | null>(null);
   const [estimate, setEstimate] = useState<{ base: CloudTransfer; at: number; value: CloudTransfer } | null>(null);
   useEffect(() => {
-    if (!transfer || transfer.provider !== 'openlist') {
+    if (failed || !transfer || transfer.provider !== 'openlist') {
       previous.current = null;
       return;
     }
@@ -59,27 +60,8 @@ function useObservedTransfer(transfer: CloudTransfer | undefined, observedAt: nu
     if (older && older.transfer.id === transfer.id) {
       setEstimate({ base: transfer, at: observedAt, value: estimateOpenListSpeed(older.transfer, transfer, observedAt - older.at) });
     }
-  }, [observedAt, transfer]);
+  }, [observedAt, transfer, failed]);
   return estimate && estimate.base === transfer && estimate.at === observedAt ? estimate.value : transfer;
-}
-
-/** Measure visible OpenList transfers from two list responses without keeping task history. */
-function useObservedList(transfers: CloudTransfer[], observedAt: number): CloudTransfer[] {
-  const sample = useRef<{ items: CloudTransfer[]; at: number } | null>(null);
-  const [measurement, setMeasurement] = useState<{ base: CloudTransfer[]; at: number; values: CloudTransfer[] } | null>(null);
-  useEffect(() => {
-    const previous = sample.current;
-    if (previous?.at === observedAt) return;
-    sample.current = { items: transfers, at: observedAt };
-    if (!previous) return;
-    const byId = new Map(previous.items.map(transfer => [transfer.id, transfer]));
-    const values = transfers.map(transfer => {
-      const older = byId.get(transfer.id);
-      return older ? estimateOpenListSpeed(older, transfer, observedAt - previous.at) : transfer;
-    });
-    setMeasurement({ base: transfers, at: observedAt, values });
-  }, [observedAt, transfers]);
-  return measurement && measurement.base === transfers && measurement.at === observedAt ? measurement.values : transfers;
 }
 
 /** Use names when there is one item and a concise summary for multi-select copies. */
@@ -132,11 +114,15 @@ function TransferFileRow({ file }: { file: CloudTransferFile }) {
 }
 
 /** Native task output remains available under its original service and task ids. */
-function TransferDetails({ transfer, configuration }: { transfer: CloudTransfer; configuration: CloudFilesConfiguration }) {
+function TransferDetails({ transfer, configuration, histories }: {
+  transfer: CloudTransfer; configuration: CloudFilesConfiguration; histories: TransferSpeedHistory;
+}) {
   const [page, setPage] = useState(1);
   const webUrl = nativeTransferPage(transfer.provider, configuration[transfer.provider].web_url);
   const statistics = transfer.completion_statistics;
+  const runningFiles = transfer.files.filter(file => file.status === 'running').length;
   return <div className="nfc-cloud-transfer-details">
+    {transfer.status === 'running' && <TransferSpeedChart taskId={transfer.id} histories={histories} />}
     {statistics && <p className="nfc-cloud-files-muted">
       rclone 分组统计确认已传完 {statistics.files.toLocaleString()} 个文件（{displayBytes(statistics.bytes)}）。
       {transfer.files.length < statistics.files && `当前保留 ${transfer.files.length.toLocaleString()} 条文件明细。`}
@@ -144,7 +130,8 @@ function TransferDetails({ transfer, configuration }: { transfer: CloudTransfer;
     {transfer.files.length === 0
       ? <p className="nfc-cloud-files-muted">服务暂未提供单文件进度。</p>
       : <>
-        <h3 className="nfc-cloud-files-measure-title">逐文件进度</h3>
+        <header className="nfc-cloud-files-measure-header"><h3 className="nfc-cloud-files-measure-title">逐文件进度</h3>
+          {runningFiles > 0 && <small>{runningFiles} 个文件复制中</small>}</header>
         <ul className="nfc-cloud-transfer-files" aria-label="逐文件进度">
           {transfer.files.slice(0, page * filePageSize).map((file, index) =>
             <TransferFileRow key={file.name + '/' + index} file={file} />)}
@@ -176,17 +163,44 @@ function TransferDetails({ transfer, configuration }: { transfer: CloudTransfer;
 
 /** Keep discovery and provider observations active while the transfer pane is folded. */
 export function useCloudTransferList(enabled: boolean, recent: RecentTransfer[]) {
+  const [histories, setHistories] = useState<TransferSpeedHistory>(() => new Map());
+  const previous = useRef<{ at: number; rows: Map<string, CloudTransfer> } | null>(null);
   const list = useQuery({
-    queryKey: cloudTransfersKey, queryFn: cloudFilesApi.list, retry: false,
+    queryKey: cloudTransfersKey, retry: false,
+    queryFn: async ({ signal }) => {
+      // Sample on a provider response. Receipt insertion and other local cache writes are not measurements.
+      try {
+        const response = await cloudFilesApi.list();
+        if (signal.aborted) return response;
+        const at = Date.now();
+        const prior = previous.current;
+        const items = response.items.map(task => {
+          const older = prior?.rows.get(task.id);
+          return older && prior && task.provider === 'openlist'
+            ? estimateOpenListSpeed(older, task, at - prior.at) : task;
+        });
+        previous.current = { at, rows: new Map(response.items.filter(item => item.provider === 'openlist' &&
+          item.status === 'running').map(item => [item.id, item])) };
+        const snapshot = { ...response, items };
+        setHistories(history => observeTransferSpeeds(history, snapshot, at));
+        return snapshot;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        const at = Date.now();
+        previous.current = null;
+        setHistories(history => observeTransferSpeeds(history, null, at));
+        throw error;
+      }
+    },
     refetchInterval: query => recent.some(item => item.expires > Date.now()) ||
       query.state.data?.items.some(transfer => isLiveTransfer(transfer.status))
-      ? pollInterval : enabled ? discoveryInterval : false,
+      ? transferPollMs : enabled ? discoveryInterval : false,
   });
-  const liveTransfers = useObservedList(list.data?.items || emptyTransfers, list.dataUpdatedAt);
+  const liveTransfers = list.data?.items ?? emptyTransfers;
   const listedIds = new Set(liveTransfers.map(transfer => transfer.id));
   const waiting = recent.filter(item => item.expires > Date.now() && !listedIds.has(item.receipt.id));
   const transfers = [...waiting.map(item => item.receipt), ...liveTransfers];
-  return { list, waiting, transfers };
+  return { list, waiting, transfers, histories };
 }
 
 /** Show live transfer details and guard mutations against stale permissions. */
@@ -222,9 +236,11 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
   const detail = useQuery({
     queryKey: [...cloudTransfersKey, openId], queryFn: () => cloudFilesApi.detail(openId!),
     enabled: openId !== null, retry: false,
-    refetchInterval: query => isLiveTransfer(query.state.data?.status ?? openSummary?.status) ? pollInterval : false,
+    refetchInterval: query => isLiveTransfer(query.state.data?.status ?? openSummary?.status) ? transferPollMs : false,
   });
-  const observed = useObservedTransfer(detail.data, detail.dataUpdatedAt);
+  const observed = useObservedTransfer(detail.data, detail.dataUpdatedAt, detail.isError);
+  // A partial provider outage can omit the expanded row while its own detail request still has data.
+  if (!openSummary && observed && observed.id === openId && list.data?.errors?.[observed.provider]) visible.push(observed);
   const awaitingNative = waiting.some(item => item.receipt.id === openId) &&
     detail.isError && getStructuredApiError(detail.error).status === 404;
   const actionTransfer = detail.data?.id === action?.id
@@ -309,7 +325,10 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
       <ul className="nfc-cloud-transfer-list" aria-label="传输任务记录">
         {visible.map(transfer => {
           const expanded = transfer.id === openId;
-          const updated = expanded && observed?.id === transfer.id ? observed : transfer;
+          const useDetails = expanded && !detail.isError && observed?.id === transfer.id &&
+            (isLiveTransfer(transfer.status) || !isLiveTransfer(observed.status));
+          const updated = useDetails ? observed : transfer;
+          const speedExpanded = expanded && updated.status === 'running';
           const title = transferName(updated);
           const detailId = idPrefix + '-' + transfer.id;
           const source = updated.remote ? providerLabel[updated.provider] + ' · ' + updated.remote : providerLabel[updated.provider];
@@ -320,20 +339,21 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
             leadingIcon={<ConsoleIcon name="trash" size={14} />}
             onClick={() => { setError(''); setAction({ kind: 'delete', id: transfer.id }); }}>删除记录</ConsoleButton>;
           return (
-            <li className="nfc-cloud-transfer-row" key={transfer.id} data-transfer-id={transfer.id} tabIndex={-1}>
+            <li className="nfc-cloud-transfer-row" key={transfer.id} data-transfer-id={transfer.id} data-speed-expanded={speedExpanded || undefined} tabIndex={-1}>
               <div className="nfc-cloud-transfer-heading">
                 <div><strong title={native ? '原生任务 #' + native : undefined}>{title}</strong>
-                  <span className="nfc-cloud-files-muted">{source}</span>
+                  <span className="nfc-cloud-files-muted">{source}{speedExpanded && updated.destination ? ` → ${updated.destination}` : ''}</span>
                 </div>
                 <StatusBadge status={updated.status} label={statusLabel[updated.status]} />
               </div>
-              {(percent !== null || updated.speed !== null) && <div className="nfc-cloud-transfer-summary">
-                {percent !== null && <span className="nfc-cloud-files-muted">{percent}%</span>}
-                {updated.speed !== null && <span className="nfc-cloud-transfer-speed">
-                  {displaySpeed(updated.speed, updated.speed_estimated)}
-                </span>}
-              </div>}
-              <TransferProgress value={percent} label={title + '整笔复制进度'} />
+              <div className="nfc-cloud-transfer-line">
+                <TransferProgress value={percent} label={title + '整笔复制进度'} />
+                {percent !== null && <span>{percent}%</span>}
+                {speedExpanded && updated.bytes != null && updated.total_bytes != null &&
+                  <span>{displayBytes(updated.bytes)} / {displayBytes(updated.total_bytes)}</span>}
+                {!speedExpanded && updated.speed !== null && <span className="nfc-cloud-transfer-speed">
+                  {displaySpeed(updated.speed, updated.speed_estimated)}</span>}
+              </div>
               {directory && <div className="nfc-cloud-transfer-directory">
                 <ConsoleIcon name="folder" size={14} />
                 <code title={directory}>{directory}</code>
@@ -356,8 +376,8 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
                   {detail.isPending && <p className="nfc-cloud-files-muted" role="status">正在取得单文件进度…</p>}
                   {awaitingNative && <p className="nfc-cloud-files-muted" role="status">已提交，正在等待原服务报告进度…</p>}
                   {detail.isError && !awaitingNative && <p className="nfc-cloud-files-error" role="alert">详情暂不可用。</p>}
-                  {observed?.id === transfer.id && <TransferDetails key={transfer.id}
-                    transfer={observed} configuration={configuration} />}
+                  {(observed?.id === transfer.id || speedExpanded) && <TransferDetails key={transfer.id}
+                    transfer={updated} configuration={configuration} histories={activity.histories} />}
                   {directory && removeAction && <div className="nfc-cloud-transfer-actions">{removeAction}</div>}
                 </>}
               </div>

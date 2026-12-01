@@ -1,4 +1,5 @@
 import { api } from './client';
+import type { MediaBatchScanProgress } from './mediaOrganizerBatch';
 import {
   TaskItem,
   TaskId,
@@ -11,7 +12,22 @@ import {
   ClearTaskHistoryResponse,
   OrganizerReportInventoryResponse,
   TerminalTaskStatus,
+  TaskProgress,
 } from '../types/task';
+
+export interface ActiveQueueTask {
+  id: string;
+  job_type: string;
+  status: 'queued' | 'running' | 'cancel_requested';
+  progress: Pick<TaskProgress, 'current' | 'total' | 'percent'>;
+  directory?: string;
+  scan_phase?: MediaBatchScanProgress['phase'];
+}
+
+interface ActiveQueue {
+  items: ActiveQueueTask[];
+  total: number;
+}
 
 export interface ListTasksParams {
   page?: number;
@@ -28,6 +44,9 @@ export interface ListTaskLogsParams {
 }
 
 export const tasksApi = {
+  /** Load a bounded snapshot of the active worker queue when its panel is open. */
+  getActiveQueue: (): Promise<ActiveQueue> => api.get<ActiveQueue>('/api/tasks/queue'),
+
   /** Read a page of the smart organizer report inventory. */
   getOrganizerReports: (page: number, pageSize: number): Promise<OrganizerReportInventoryResponse> => {
     const query = new URLSearchParams({ page: String(page), page_size: String(pageSize) });

@@ -23,7 +23,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.batch.plans import OperationItem
-from app.batch.rename import RenameCollisionError, RenameRule, _matches_source_extension, _new_name, build_rename_plan
+from app.batch.rename import (
+    RenameCollisionError, RenameRule, _matches_source_extension, _new_name, build_rename_plan,
+    file_selection_revision, read_selected_file_revision,
+)
 from app.batch.stats import collect_tree_stats
 from app.config import Settings
 from app.db import create_engine_and_session, init_db
@@ -2326,10 +2329,10 @@ class FileCenterService:
         ]
 
 
-    def rename_preview(self, paths: list[str], rule: RenameRule) -> list[dict]:
-        requested_sources = [require_allowed_path(path, self.settings.allowed_roots) for path in paths]
+    def rename_preview(self, paths: list[str], rule: RenameRule, *, selected_files_only: bool = False) -> list[dict]:
         sources: list[Path] = []
         seen_sources: set[Path] = set()
+        selected_revisions: dict[Path, str] = {}
 
         def add_candidate(candidate: Path) -> None:
             if candidate in seen_sources or not _matches_source_extension(candidate, rule):
@@ -2343,7 +2346,15 @@ class FileCenterService:
             seen_sources.add(candidate)
             sources.append(candidate)
 
-        for requested_source in requested_sources:
+        for path in paths:
+            if selected_files_only:
+                source = Path(path)
+                revision = read_selected_file_revision(source, self.settings.allowed_roots, self.settings.quarantine_root)
+                add_candidate(source)
+                if source in seen_sources:
+                    selected_revisions[source] = revision
+                continue
+            requested_source = require_allowed_path(path, self.settings.allowed_roots)
             if requested_source.is_dir() and not requested_source.is_symlink():
                 for current, dirnames, filenames in os.walk(requested_source, followlinks=False):
                     current_path = Path(current)
@@ -2402,6 +2413,7 @@ class FileCenterService:
                     "target": str(target),
                     "conflict": conflict,
                     "conflict_reason": conflict_reason,
+                    **({"selected_file_revision": selected_revisions[source]} if selected_files_only else {}),
                 })
             except Exception as e:
                 results.append({
@@ -2490,6 +2502,13 @@ class FileCenterService:
                     if protected_dir
                     else {}
                 )
+                if revision := raw.get("selected_file_revision"):
+                    if (kind != "rename" or operation != "rename" or not target_path
+                            or Path(target_path).parent != source.parent
+                            or revision != read_selected_file_revision(
+                                Path(raw["source"]), self.settings.allowed_roots, self.settings.quarantine_root)):
+                        raise ValueError(f"所选文件已变化，请重新预览：{source}")
+                    item_metadata["selected_file_revision"] = revision
                 session.add(BatchPlanItem(
                     plan_id=plan.id,
                     sequence=raw.get("sequence", sequence),
@@ -2838,6 +2857,8 @@ class FileCenterService:
                         )
 
                 if is_chained and producer_match is not None and matched_origin is not None:
+                    if meta.get("selected_file_revision"):
+                        raise StateConflictError(f"所选文件已变化，请重新预览：{src_p}")
                     snap = capture_source_snapshot(
                         matched_origin,
                         allowed_roots=self.settings.allowed_roots,
@@ -2902,6 +2923,8 @@ class FileCenterService:
                     allowed_roots=self.settings.allowed_roots,
                     quarantine_root=self.settings.quarantine_root,
                 )
+                if (revision := meta.get("selected_file_revision")) and revision != file_selection_revision(src_p, snap):
+                    raise StateConflictError(f"所选文件已变化，请重新预览：{src_p}")
                 exp_dev = it["expected_device"] or snap["device"]
                 exp_ino = it["expected_inode"] or snap["inode"]
                 exp_size = it["expected_size"] or snap["size"]

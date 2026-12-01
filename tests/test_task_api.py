@@ -116,6 +116,45 @@ def test_task_list_and_detail(test_setup):
     assert "checkpoint" in detail
 
 
+def test_active_queue_prioritizes_running_tasks_and_keeps_paths_admin_only(test_setup):
+    client = test_setup["client"]
+    root = test_setup["settings"].allowed_roots[0]
+    current_id = 9_007_199_254_740_993
+    selection = str(root / "Else")
+    with test_setup["SessionLocal"]() as session:
+        session.add_all([
+            WorkJob(id=current_id, kind="media-organizer-preview", status="running",
+                    progress_current=6002, state_json=json.dumps({"selection": selection, "secret": "private"}),
+                    checkpoint_json=json.dumps({"organizer_preview_scan": {"phase": "luolcy", "directory": "private"}})),
+            WorkJob(id=current_id - 1, kind="index-root", status="queued",
+                    state_json=json.dumps({"root": str(root / "摄影素材")})),
+            WorkJob(id=current_id + 2, kind="index-root", status="completed"),
+            WorkJob(id=current_id + 3, kind="index-root", status="queued",
+                    checkpoint_json='{"_task_queue_dismissed":true}'),
+        ])
+        member = User(username="queue-member", password_hash="unused", role="member", is_active=True)
+        session.add(member)
+        session.flush()
+        _, member_token = create_session(session, user_id=member.id, max_age_seconds=86400)
+        session.commit()
+
+    response = client.get("/api/tasks/queue")
+    assert response.status_code == 200, response.text
+    queue = response.json()
+    assert queue["total"] == 2
+    assert [task["id"] for task in queue["items"]] == [str(current_id), str(current_id - 1)]
+    first = queue["items"][0]
+    assert first["directory"] == selection
+    assert first["scan_phase"] == "luolcy"
+    assert first["progress"] == {"current": 6002, "total": 0, "percent": None}
+    assert "private" not in response.text
+
+    client.cookies.set(test_setup["settings"].session_cookie_name, member_token)
+    member_queue = client.get("/api/tasks/queue").json()
+    assert member_queue["total"] == 2
+    assert all("directory" not in task for task in member_queue["items"])
+
+
 @pytest.mark.parametrize("keyword", ["海岸", "整理媒体", "MEDIA-ORGANIZER-BATCH"])
 def test_history_search_combines_filters_before_pagination(test_setup, keyword):
     client = test_setup["client"]

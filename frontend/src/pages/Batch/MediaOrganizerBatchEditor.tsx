@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
 import { DirectoryPicker } from '../../components/DirectoryPicker';
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
@@ -19,7 +19,7 @@ import { OrganizerRescanReport } from './OrganizerRescanReport';
 
 import { getStructuredApiError } from '../../api/errors';
 import {
-  mediaOrganizerBatchApi, organizerJobId, type MediaBatchPreviewUnit, type MediaBatchResultFilter,
+  mediaOrganizerBatchApi, organizerJobId, type MediaBatchPreview, type MediaBatchPreviewUnit, type MediaBatchResult, type MediaBatchResultFilter,
   type MediaPreviewFilter, type OrganizerJobId,
 } from '../../api/mediaOrganizerBatch';
 import type { TaskStatus } from '../../types/task';
@@ -33,6 +33,13 @@ const previewFilters: readonly [MediaPreviewFilter, string][] = [
 ];
 
 interface FilterHighlight { x: number; y: number; width: number; height: number }
+
+interface ReviewedBatch {
+  previewId: OrganizerJobId;
+  selection: string;
+  summary: NonNullable<MediaBatchPreview['summary']>;
+  receipt?: { jobId: OrganizerJobId; status: TaskStatus };
+}
 
 /** Measure the current button so the active surface follows filtering and responsive wrapping. */
 function OrganizerFilters({ value, counts, onChange, disabled }: {
@@ -114,17 +121,21 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   const batchId = organizerJobId(params, 'batch');
   const compareBatchId = organizerJobId(params, 'compare_batch');
   const previousRescanId = organizerJobId(params, 'previous_rescan');
-  const viewingLinkedPreview = Boolean(batchId && params.get('view') === 'preview');
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [inspectedUnit, setInspectedUnit] = useState<string | null>(null);
   const [action, setAction] = useState<'preview' | 'confirm' | null>(null);
-  const [confirmPreviewId, setConfirmPreviewId] = useState<OrganizerJobId | null>(null);
+  const [confirmation, setConfirmation] = useState<ReviewedBatch | null>(null);
+  const receipt = confirmation?.receipt;
+  const showingAcceptedConfirmation = Boolean(receipt && confirmation?.previewId === savedPreviewId &&
+    (!batchId || receipt.jobId === batchId));
+  const viewingLinkedPreview = Boolean(batchId && (params.get('view') === 'preview' || showingAcceptedConfirmation));
   const [problem, setProblem] = useState('');
   const [previewPage, setPreviewPage] = useState({ page: 1, size: 25 });
   const [filter, setFilter] = useState<MediaPreviewFilter>('all');
   const [resultView, setResultView] = useState<{
     id: OrganizerJobId; page: number; size: number; filter: MediaBatchResultFilter; dateDirectory?: string;
   }>();
+  const [resultSnapshot, setResultSnapshot] = useState<MediaBatchResult>();
   const linkedResultFilter = resultFilters.find(value => batchId && params.get('result') === value) ?? 'all';
   const dateDirectory = linkedResultFilter === 'all' && batchId ? params.get('result_date') || undefined : undefined;
   const resultPage: { page: number; size: number; filter: MediaBatchResultFilter; dateDirectory?: string } =
@@ -139,6 +150,8 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   } | null>(null);
   const inFlight = useRef<AbortController | null>(null);
   const detailOpener = useRef<HTMLButtonElement | null>(null);
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const receiptLink = useRef<HTMLAnchorElement>(null);
 
   useEffect(() => () => { inFlight.current?.abort(); }, []);
 
@@ -152,13 +165,20 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
       return query.state.data?.report_cleanup_status === 'pending' ? 5000 : false;
     },
   });
-  const result = resultQuery.data;
+  const freshResult = resultQuery.isPlaceholderData ? undefined : resultQuery.data;
+  useEffect(() => {
+    if (freshResult) setResultSnapshot(freshResult);
+  }, [freshResult]);
+  const resultError = resultQuery.isError ? getStructuredApiError(resultQuery.error) : undefined;
+  const unavailable = resultError && (resultError.status === 401 || resultError.status === 403 || resultError.status === 404);
+  const result = unavailable ? undefined
+    : resultQuery.data ?? (resultSnapshot?.job_id === batchId ? resultSnapshot : undefined);
   const reviewingConflicts = result?.status === 'completed' && result.summary.conflict_count > 0 &&
     !result.report_cleanup_status && selectedPath === null && !viewingLinkedPreview;
   const showingFinishedResult = reviewingConflicts || Boolean(result?.status === 'completed' &&
     (result.summary.failed_count > 0 || result.organized_months?.length) && selectedPath === null && !viewingLinkedPreview);
   // The batch determines whether its historical preview can still be read.
-  const previewId = batchId && (!result || result.report_cleanup_status)
+  const previewId = batchId && !showingAcceptedConfirmation && (!result || result.report_cleanup_status)
     ? null : savedPreviewId ?? result?.preview_job_id ?? null;
   const previewQuery = useQuery({
     queryKey: ['mediaOrganizerPreview', previewId, previewPage.page, previewPage.size, filter],
@@ -168,6 +188,11 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
     refetchInterval: query => isActive(query.state.data?.status) ? 1200 : false,
   });
   const preview = previewQuery.data;
+  const refreshFailed = previewQuery.isRefetchError || previewQuery.failureCount > 0 || previewQuery.fetchStatus === 'paused';
+  const refreshStatus = getStructuredApiError(previewQuery.error ?? previewQuery.failureReason).status;
+  const scanReconnecting = isActive(preview?.status) && refreshFailed &&
+    (refreshStatus === undefined || refreshStatus === 0 || refreshStatus === 408 ||
+      refreshStatus === 429 || refreshStatus >= 500);
   const existingBatchId = preview?.batch_job_id;
   useEffect(() => {
     if (!existingBatchId || batchId) return;
@@ -304,11 +329,11 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   function confirmBatch() {
     if (busy || selectedPath !== null || batchId || existingBatchId || !previewId || !preview?.execution_enabled ||
       preview.status !== 'completed' || preview.selection !== selection || !preview.summary?.ready_count ||
-      confirmPreviewId !== previewId) return;
+      confirmation?.previewId !== previewId || confirmation.receipt) return;
     void runAction('confirm', '无法开始整理', async signal => {
       const receipt = await mediaOrganizerBatchApi.startBatch(previewId);
       if (signal.aborted) return;
-      setConfirmPreviewId(null);
+      setConfirmation({ ...confirmation, receipt: { jobId: receipt.job_id, status: receipt.status } });
       showJobs(previewId, receipt.job_id);
     });
   }
@@ -322,8 +347,21 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   const currentUnit = currentPreview?.units.find(row => row.unit === inspectedUnit) ?? currentPreview?.units[0];
   const currentDetails = details?.previewId === previewId && details?.unit === currentUnit?.unit ? details : null;
   const previewSummary = currentPreview?.summary;
-  const confirmationOpen = Boolean(canConfirm && previewId && confirmPreviewId === previewId);
+  const confirmationOpen = Boolean(confirmation && (receipt
+    ? receipt.jobId === batchId || (!batchId && confirmation.previewId === previewId)
+    : canConfirm && confirmation.previewId === previewId));
+  const confirmSummary = confirmation?.summary;
+  const confirmRecycleCount = confirmSummary?.recycle_count ?? 0;
+  const submitting = action === 'confirm';
+  const confirmPhase = receipt ? 'accepted' : submitting ? 'submitting' : problem ? 'failed' : 'review';
+  const acceptedLabel = receipt?.status === 'queued' ? '已入队' : '已提交';
   const recycleCount = previewSummary?.recycle_count ?? 0;
+
+  useEffect(() => {
+    if (!confirmationOpen || submitting) return;
+    if (receipt) receiptLink.current?.focus({ preventScroll: true });
+    else if (problem) submitButton.current?.focus({ preventScroll: true });
+  }, [confirmationOpen, problem, receipt, submitting]);
 
   /** Switch between the result and its linked preview without submitting another scan. */
   function showLinkedPreview(show: boolean) {
@@ -343,7 +381,8 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   function reviewBatch(open: boolean) {
     if (inFlight.current) return;
     setProblem('');
-    setConfirmPreviewId(open && canConfirm && !busy ? previewId : null);
+    setConfirmation(open && canConfirm && !busy && previewId && currentPreview && previewSummary
+      ? { previewId, selection: currentPreview.selection, summary: previewSummary } : null);
   }
 
   /** Switch the inspector and discard any detail report belonging to the previous unit. */
@@ -425,7 +464,8 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
             allowManualInput={false} placeholder="选择媒体所在的目录" />
           {selection && <ConsoleButton variant="secondary" disabled={busy}
             onClick={() => chooseDirectory(selection)}>{suggestedValid && !currentPreview ? '预览' : '重新扫描'}</ConsoleButton>}
-          {viewingLinkedPreview && result && <ConsoleButton variant="secondary" onClick={() => showLinkedPreview(false)}>
+          {viewingLinkedPreview && !showingAcceptedConfirmation && result &&
+            <ConsoleButton variant="secondary" onClick={() => showLinkedPreview(false)}>
             查看整理结果
           </ConsoleButton>}
         {!batchId && compareBatchId && currentPreview?.status === 'completed' && <ConsoleButton variant="secondary"
@@ -443,27 +483,31 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
 
       {(action === 'preview' || (!showingFinishedResult && (scanning || previewQuery.isError ||
         currentPreview?.status === 'failed' || currentPreview?.status === 'cancelled'))) && (
-        <DataPanel title="目录扫描" variant="dense" className={panelClass}>
-          {previewQuery.isError ? (
+        <DataPanel title="目录扫描" variant="dense" className={panelClass}
+          action={currentPreview?.status === 'running' && <StatusBadge status="running" label="运行中" />}>
+          {previewQuery.isError && !scanReconnecting ? (
             <p role="alert">{getStructuredApiError(previewQuery.error).message || '无法读取预览'}</p>
           ) : currentPreview?.status === 'failed' ? (
             <p role="alert">{currentPreview.error || '目录扫描失败'}</p>
           ) : currentPreview?.status === 'cancelled' ? (
             <p role="status">目录扫描已取消</p>
           ) : currentPreview ? (
-            <MediaOrganizerScanProgress preview={currentPreview} />
+            <MediaOrganizerScanProgress key={currentPreview.job_id} preview={currentPreview}
+              reconnecting={scanReconnecting} updatedAt={previewQuery.dataUpdatedAt} />
           ) : <p role="status">正在读取目录预览…</p>}
         </DataPanel>
       )}
 
       {currentResult ? (
         <MediaOrganizerResultReport report={currentResult} resultFilter={resultPage.filter}
-          pending={resultQuery.isPlaceholderData}
+          page={resultPage.page} pageSize={resultPage.size}
+          pending={resultQuery.isPlaceholderData || (resultQuery.isFetching && (!resultQuery.data || !!resultError))}
+          loadError={resultError?.message} onRetry={() => void resultQuery.refetch()}
           onRescan={selection && !busy ? rescanResult : undefined}
           onResultFilter={changeResultFilter} dateDirectory={dateDirectory} onSelectDate={selectResultDate}>
-          {!resultQuery.isPlaceholderData && currentResult.filtered_total > 0 && <ConsolePagination
+          {currentResult.filtered_total > 0 && <ConsolePagination
             page={resultPage.page} pageSize={resultPage.size}
-            total={currentResult.filtered_total} pageSizes={pageSizes}
+            total={!resultQuery.isPlaceholderData && !resultError ? currentResult.filtered_total : 0} pageSizes={pageSizes}
             onChange={(page, size) => {
               if (batchId) setResultView({ id: batchId, page, size, filter: resultPage.filter, dateDirectory });
             }} />}
@@ -511,23 +555,38 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
         </MediaOrganizerPreviewReport>
       )}
       <ConsoleConfirmDialog open={confirmationOpen} onOpenChange={reviewBatch}
-        title={recycleCount ? '整理并回收文件' : '开始批量整理'}
-        description={previewSummary && <div className="nfc-organizer-batch-confirmation">
-          <p>将按整批预览执行，冲突和待确认归属的目录会跳过。</p>
+        className={`nfc-organizer-submit nfc-organizer-submit-${confirmPhase}`}
+        title={confirmRecycleCount ? '确认整理与回收' : '确认整理'}
+        icon={<ConsoleIcon name="layers" size={17} />}
+        description={confirmSummary && <div className="nfc-organizer-batch-confirmation">
           <div className="nfc-organizer-batch-confirmation-path">
-            <span>整理范围</span><code>{currentPreview?.selection}</code>
+            <strong>本次整理范围</strong>
+            <span><ConsoleIcon name="folder-open" size={15} /><code>{confirmation?.selection}</code></span>
           </div>
           <dl className="nfc-organizer-batch-confirmation-counts">
-            <div><dt>待整理目录</dt><dd>{(previewSummary.ready_count - recycleCount).toLocaleString()}</dd></div>
-            <div><dt>冲突目录</dt><dd>{previewSummary.blocked_count.toLocaleString()}</dd></div>
-            <div><dt>待确认归属</dt><dd>{(previewSummary.needs_assignment_count ?? 0).toLocaleString()}</dd></div>
-            <div><dt>附带文件回收</dt><dd>{recycleCount.toLocaleString()}</dd></div>
+            <div><dt>待整理目录</dt><dd>{(confirmSummary.ready_count - confirmRecycleCount).toLocaleString()}</dd></div>
+            <div><dt>跳过</dt><dd>{(confirmSummary.already_organized_count + confirmSummary.skipped_count).toLocaleString()}</dd></div>
+            <div><dt>冲突目录</dt><dd>{confirmSummary.blocked_count.toLocaleString()}</dd></div>
+            {(confirmSummary.needs_assignment_count ?? 0) > 0 && <div><dt>待确认归属</dt><dd>{confirmSummary.needs_assignment_count?.toLocaleString()}</dd></div>}
+            {confirmRecycleCount > 0 && <div><dt>附带文件回收</dt><dd>{confirmRecycleCount.toLocaleString()}</dd></div>}
           </dl>
-          {recycleCount > 0 && <p>附带文件将移入极空间回收站。</p>}
-          {problem && <p className="nfc-v2-batch-error" role="alert">{problem}</p>}
+          <p>执行已核对的整理方案。冲突和待确认归属的目录会跳过。</p>
+          {confirmRecycleCount > 0 && <p>附带文件将移入极空间回收站。</p>}
         </div>}
-        confirmText={recycleCount ? '开始整理与回收' : '开始整理'} onConfirm={confirmBatch}
-        disabled={!canConfirm || busy} busy={action === 'confirm'} danger={recycleCount > 0} />
+        actionFeedback={<div className="nfc-organizer-submit-feedback" aria-live="polite">
+          {receipt ? <><ConsoleIcon name="check-circle" size={14} />任务 #{receipt.jobId} {acceptedLabel}</>
+            : submitting ? <><ConsoleIcon name="info" size={14} />正在提交已核对的整理方案</>
+            : problem ? <><ConsoleIcon name="info" size={14} /><span>{problem} · 已保留本次选择</span></> : null}
+        </div>}
+        secondaryAction={receipt && <Link ref={receiptLink} className="nfc-console-button nfc-console-button-ghost"
+          to={'/tasks?' + new URLSearchParams({ task: receipt.jobId })} state={routeState} onClick={() => reviewBatch(false)}>
+          查看任务 <ConsoleIcon name="arrow-right" size={14} />
+        </Link>}
+        cancelText="返回核对" confirmButtonRef={submitButton}
+        confirmIcon={<ConsoleIcon name={receipt ? 'check' : problem ? 'refresh' : 'arrow-right'} size={15} />}
+        confirmText={receipt ? acceptedLabel : submitting ? '正在提交' : problem ? '重试提交' : '确认整理'}
+        onConfirm={confirmBatch} disabled={Boolean(receipt) || !canConfirm || busy}
+        busy={submitting} danger={confirmRecycleCount > 0 && !receipt} />
     </>
   );
 }

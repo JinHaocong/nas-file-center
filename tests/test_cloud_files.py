@@ -203,6 +203,7 @@ def test_native_rclone_ids_file_speeds_cancel_and_delete_record(cloud_app, monke
     video_job = next(entry for entry in native_list if entry["names"] == ["视频"])
     url = "/api/cloud-files/transfers/" + video_job["id"]
     details = client.get(url).json()
+    assert (details["bytes"], details["total_bytes"]) == (180, 600)
     assert any(item["name"] == "视频/原始片段.mp4" and item["speed"] == 38 for item in details["files"])
     assert client.delete(url).status_code == 409
     assert client.post(url + "/cancel").status_code == 200

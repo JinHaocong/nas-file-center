@@ -218,6 +218,7 @@ export interface RenameProposal {
   target: string;
   conflict: boolean;
   conflict_reason?: string | null;
+  selected_file_revision?: string;
 }
 
 export interface OrganizerProposal {

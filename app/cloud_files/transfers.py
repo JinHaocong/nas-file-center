@@ -118,6 +118,8 @@ def transfer_view(
     result = {
         "id": task_id, "provider": provider, "remote": remote, "path": source,
         "destination": mapped or destination, "names": [name], "status": status,
+        "bytes": files[0]["bytes"] if provider == "openlist" and files else record.get("bytes"),
+        "total_bytes": record.get("total_bytes"),
         "progress": record.get("progress"), "speed": record.get("speed"), "error": record.get("error"),
         "created_at": _time(record.get("started_at") or record.get("ended_at")),
         "native_ids": [record["id"]], "files": files,

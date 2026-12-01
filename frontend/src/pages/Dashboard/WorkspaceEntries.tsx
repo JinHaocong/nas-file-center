@@ -50,6 +50,7 @@ interface WorkspaceEntriesProps {
   list: boolean;
   pending: boolean;
   selectedPath: string | null;
+  returnedPath?: string;
   selectedRef: RefObject<HTMLButtonElement>;
   openOnClick: boolean;
   quickLookEnabled: boolean;
@@ -62,7 +63,7 @@ interface WorkspaceEntriesProps {
 }
 
 /** Use the same selection and directory navigation semantics in both presentation modes. */
-export function WorkspaceEntries({ entries, list, pending, selectedPath, selectedRef, openOnClick,
+export function WorkspaceEntries({ entries, list, pending, selectedPath, selectedRef, returnedPath, openOnClick,
   quickLookEnabled, desktop = false, directorySummary, onOpen, onSelect, onInspect, onQuickLook }: WorkspaceEntriesProps) {
   const groups = [
     { label: '目录', rows: entries.filter(entry => entry.type === 'directory') },
@@ -110,6 +111,7 @@ export function WorkspaceEntries({ entries, list, pending, selectedPath, selecte
           return <li key={entry.path}>
             <button type="button" title={entry.path} aria-pressed={selected} data-kind={entry.type}
               data-workspace-entry={entry.path}
+              data-returned-folder={returnedPath === entry.path || undefined}
               aria-keyshortcuts={quickLookEnabled && canQuickLook(entry) ? 'Space' : undefined}
               disabled={pending} ref={selected ? selectedRef : undefined}
               onClick={event => {

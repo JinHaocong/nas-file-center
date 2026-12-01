@@ -191,6 +191,12 @@ def format_task(job: WorkJob) -> dict:
     }
 
 
+def _visible_queue_task():
+    """Keep tasks retained only for recovery out of operator-facing lists."""
+    checkpoint = case((func.json_valid(WorkJob.checkpoint_json), WorkJob.checkpoint_json), else_="{}")
+    return func.coalesce(func.json_extract(checkpoint, "$._task_queue_dismissed"), 0) != 1
+
+
 def atomic_task_transition(
     session_factory: sessionmaker,
     task_id: int,
@@ -248,8 +254,7 @@ class TaskService:
 
             # A dismissed failed media-package execution remains durable for recovery,
             # but is no longer part of the user-facing task queue.
-            checkpoint = case((func.json_valid(WorkJob.checkpoint_json), WorkJob.checkpoint_json), else_="{}")
-            filters = [func.coalesce(func.json_extract(checkpoint, "$._task_queue_dismissed"), 0) != 1]
+            filters = [_visible_queue_task()]
             if status:
                 filters.append(WorkJob.status == status)
             if job_type:
@@ -288,6 +293,35 @@ class TaskService:
                 "page_size": page_size,
                 "total": total,
             }
+
+    def list_active_queue(self, *, include_scopes: bool) -> dict:
+        """Read a bounded, consistent queue snapshot without exposing task payloads."""
+        from app.batch.media_organizer_jobs import PREVIEW_PHASE_LABELS, PREVIEW_PROGRESS_KEY
+
+        filters = (WorkJob.status.in_(("queued", "running", "cancel_requested")), _visible_queue_task())
+        stmt = select(WorkJob).where(*filters).order_by(WorkJob.status == "queued", WorkJob.id).limit(20)
+        if include_scopes and self.report_settings:
+            stmt = stmt.add_columns(history_scopes(self.report_settings).limit(1).scalar_subquery())
+
+        with self.SessionLocal() as session:
+            session.execute(text("BEGIN"))
+            total = session.scalar(select(func.count(WorkJob.id)).where(*filters)) or 0
+            items = []
+            for job, *scopes in session.execute(stmt):
+                formatted = format_task(job)
+                task = {
+                    "id": str(job.id), "job_type": job.kind, "status": job.status,
+                    "progress": {key: formatted["progress"][key] for key in ("current", "total", "percent")},
+                }
+                if scopes and scopes[0]:
+                    task["directory"] = scopes[0]
+                if job.kind == _ORGANIZER_PREVIEW and job.status == "running":
+                    scan = _task_json(job.checkpoint_json).get(PREVIEW_PROGRESS_KEY)
+                    phase = scan.get("phase") if isinstance(scan, dict) else None
+                    if isinstance(phase, str) and phase in PREVIEW_PHASE_LABELS:
+                        task["scan_phase"] = phase
+                items.append(task)
+        return {"items": items, "total": total}
 
     def get_task_detail(self, task_id: int) -> dict:
         with self.SessionLocal() as session:

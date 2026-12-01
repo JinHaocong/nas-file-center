@@ -78,6 +78,7 @@ import './styles/overlay-maintenance.css';
 import './styles/overlay-reading.css';
 import './styles/console-v2-workflow-activity.css';
 import './styles/console-v2-workspace-layout.css';
+import './styles/console-v2-worker-queue.css';
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

@@ -2,7 +2,7 @@
 
 面向自托管 NAS 的中文 Web 文件工具。可以从一个目录开始整理照片和视频，跨目录查找重复文件，或把反复执行的归档流程保存成工作流。扫描和媒体整理在后台运行，关闭页面后可以回到任务中心查看结果。
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.16`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.17`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -152,10 +152,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.16
+    image: kerwinjhc/nas-file-center:2.0.17
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.16
+    image: kerwinjhc/nas-file-center:2.0.17
     platform: linux/amd64
 ```
 
@@ -180,6 +180,8 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 | 想做什么 | 怎么操作 |
 | --- | --- |
 | **进入目录** | 从左侧「位置」或顶部路径进入指定目录。桌面单击选中，双击目录或选中后按 Enter 进入。手机点目录直接进入。 |
+| **返回刚才的目录** | 点击「返回上一级」或使用浏览器后退。文件清单恢复原先的筛选、分页和滚动位置，并定位刚打开过的目录。 |
+| **批量处理所选文件** | 点「多选」勾选文件，列表底部显示数量和总大小。可全选本页、按 Shift 连选或跨页累加，再复制路径或进入「批量重命名」核对预览。 |
 | **找当前目录里的文件** | 在顶部输入关键词，按 Enter 或点击「搜索」。可通过清除按钮返回完整列表。 |
 | **核对文件或目录** | 在详情栏查看现有信息、复制完整路径。手机可用工具栏的详情按钮，或点文件打开详情。 |
 | **看封面或切换密度** | 在顶部切换列表与网格，或直接用图片图标开关缩略图。 |
@@ -196,7 +198,7 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 
 ### 从云端复制到 NAS
 
-在主导航打开「云端文件」，切换 OpenList 或 rclone，选中文件或目录后复制到 NAS 存放位置。页面直接查询两边的原生传输进度、单文件速度和历史记录。可以取消传输、删除已结束的记录，或打开对应服务的任务页。[部署配置](docs/webdav-download-verification.md#云端文件)
+在主导航打开「云端文件」，切换 OpenList 或 rclone，选中文件或目录后复制到 NAS 存放位置。展开复制中的任务，可以查看最近 30 秒的总速度曲线和逐文件进度。斜纹表示该时段缺少采样，估算速度带有标记。可以取消传输、删除已结束的记录，或打开对应服务的任务页。[部署配置](docs/webdav-download-verification.md#云端文件)
 
 ### 整理时回收下载附带文件
 

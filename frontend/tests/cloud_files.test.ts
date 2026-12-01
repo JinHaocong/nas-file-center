@@ -5,6 +5,8 @@ import { cloudFilesApi, type CloudTransfer, type CloudTransferFile } from '../sr
 import { getStructuredApiError } from '../src/api/errors';
 import { cloudSubmissionRejected, displaySpeed, estimateOpenListSpeed, formatCloudSubmission, nativeTransferPage } from '../src/pages/CloudFiles/presentation';
 
+import { observeTransferSpeeds, transferSpeedWindow } from '../src/pages/CloudFiles/transferSpeedHistory';
+
 const jobId = 'rclone.example-instance.90071992547409933';
 const cloudTransfer: CloudTransfer = {
   id: jobId, provider: 'rclone', remote: 'PikPak', path: '相册', destination: '/data/Download',
@@ -100,4 +102,40 @@ test('native provider links keep a reverse proxy prefix and omit unsafe addresse
   assert.equal(nativeTransferPage('rclone', 'https://nas.invalid/clone/'), 'https://nas.invalid/clone/transfers');
   assert.equal(nativeTransferPage('rclone', 'javascript:alert(1)'), undefined);
   assert.equal(nativeTransferPage('openlist', 'https://user:secret@nas.invalid/'), undefined);
+});
+
+test('the speed window separates a failed poll from a measured stop and expires old measurements', () => {
+  const running = { ...cloudTransfer, status: 'running' as const };
+  const other = { ...running, id: 'rclone.instance.90071992547409937', speed: 96 };
+  let history = observeTransferSpeeds(new Map(), { items: [{ ...running, speed: 0 }, other] }, 1000);
+  history = observeTransferSpeeds(history, null, 4000);
+  history = observeTransferSpeeds(history, { items: [{ ...running, speed: 16 }, other] }, 7000);
+  const view = transferSpeedWindow(history.get(jobId)!, 7000);
+  assert.deepEqual(view.segments.map(segment => segment.map(point => point.speed)), [[0], [16]]);
+  assert.equal(view.gaps.length, 1);
+  assert.equal(view.current?.speed, 16);
+  assert.equal(transferSpeedWindow(history.get(other.id)!, 7000).current?.speed, 96);
+  const stale = transferSpeedWindow(history.get(jobId)!, 40000);
+  assert.deepEqual(stale.segments, []);
+  assert.equal(stale.current, null);
+  history = observeTransferSpeeds(history, { items: [{ ...running, status: 'completed' }], errors: { rclone: 'offline' } }, 40000);
+  assert.equal(history.has(jobId), false);
+});
+
+test('a partial provider outage leaves independent estimates visible and breaks an unobserved interval', () => {
+  const rclone = { ...cloudTransfer, status: 'running' as const, speed: 64 };
+  const openlist = { ...rclone, provider: 'openlist' as const, id: 'openlist.native', speed: 128, speed_estimated: true };
+  let history = observeTransferSpeeds(new Map(), { items: [openlist, rclone] }, 1000);
+  history = observeTransferSpeeds(history, { items: [openlist], errors: { rclone: 'offline' } }, 4000);
+  assert.equal(transferSpeedWindow(history.get(rclone.id), 4000).current, null);
+  assert.equal(transferSpeedWindow(history.get(openlist.id), 4000).current?.estimated, true);
+  history = observeTransferSpeeds(history, { items: [openlist, { ...rclone, speed: NaN }] }, 9000);
+  assert.equal(transferSpeedWindow(history.get(rclone.id), 9000).current, null);
+  history = observeTransferSpeeds(history, { items: [openlist] }, 20000);
+  assert.equal(history.has(rclone.id), false);
+  const recovered = transferSpeedWindow(history.get(openlist.id), 20000);
+  assert.deepEqual(recovered.segments.map(segment => segment.map(sample => sample.at)), [[1000, 4000, 9000], [20000]]);
+  assert.equal(recovered.gaps.length, 1);
+  history = observeTransferSpeeds(history, { items: [openlist] }, 64000);
+  assert.deepEqual(history.get(openlist.id)?.samples.map(sample => sample.at), [64000]);
 });

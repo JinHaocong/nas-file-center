@@ -49,6 +49,8 @@ export interface CloudTransfer extends Omit<NewCloudTransfer, 'remote'> {
   progress: number | null;
   speed: number | null;
   speed_estimated?: boolean;
+  bytes?: number | null;
+  total_bytes?: number | null;
   error: string | null;
   created_at: string;
   native_ids: string[];

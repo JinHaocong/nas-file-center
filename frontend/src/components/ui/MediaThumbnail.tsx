@@ -10,10 +10,13 @@ interface ThumbnailProps {
   kind: ThumbnailKind;
   size?: ThumbnailSize;
   representativeFile?: string;
+  /** Give rapid file selection time to settle before fetching the inspector cover. */
+  inspectorCover?: boolean;
 }
 
 const imageFile = /\.(?:jpe?g|jfif|png|webp|gif|bmp|tiff?)$/i;
 const videoFile = /\.(?:mp4|m4v|mov|3gp|mkv|webm|avi|mts|m2ts|ts)$/i;
+const inspectorCoverDelay = 130;
 
 /** Match the supported server thumbnail formats and keep videos labeled as cover images. */
 export function mediaThumbnailKind(path: string): 'image' | 'video' | undefined {
@@ -42,7 +45,9 @@ function ThumbnailIcon({ kind }: { kind: ThumbnailKind }) {
 }
 
 /** Load only a visible entry and release both queued work and object URLs on navigation. */
-function VisibleThumbnail({ url, kind, size }: { url: string; kind: ThumbnailKind; size: ThumbnailSize }) {
+function VisibleThumbnail({ url, kind, size, inspectorCover }: {
+  url: string; kind: ThumbnailKind; size: ThumbnailSize; inspectorCover: boolean;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const [visible, setVisible] = useState(false);
@@ -67,6 +72,7 @@ function VisibleThumbnail({ url, kind, size }: { url: string; kind: ThumbnailKin
     if (!visible || failed) return;
     const controller = new AbortController();
     let objectUrl = '';
+    /** Publish the blob only when the inspector can paint the decoded image. */
     async function load() {
       try {
         const response = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
@@ -77,31 +83,50 @@ function VisibleThumbnail({ url, kind, size }: { url: string; kind: ThumbnailKin
         const data = await response.blob();
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(data);
+        if (inspectorCover) {
+          const decoder = new Image();
+          decoder.src = objectUrl;
+          if (typeof decoder.decode === 'function') await decoder.decode();
+          if (controller.signal.aborted) return;
+        }
         observerRef.current?.disconnect();
         setImage(objectUrl);
       } catch {
         if (!controller.signal.aborted) setFailed(true);
       }
     }
-    waiting.add(load);
-    scheduleVisibleThumbnails();
+    /** Share the same request limit as list and grid thumbnails. */
+    function enqueue() {
+      waiting.add(load);
+      scheduleVisibleThumbnails();
+    }
+    const timer = inspectorCover ? setTimeout(enqueue, inspectorCoverDelay) : undefined;
+    if (!inspectorCover) enqueue();
     return () => {
+      if (timer !== undefined) clearTimeout(timer);
       waiting.delete(load);
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       setImage('');
     };
-  }, [url, visible, failed]);
+  }, [url, visible, failed, inspectorCover]);
 
   return (
-    <span ref={ref} className={`nfc-media-thumbnail is-${size}${failed ? ' is-unavailable' : ''}`} aria-hidden="true">
-      {image ? <img src={image} alt="" decoding="async" draggable={false} onError={() => setFailed(true)} /> : <ThumbnailIcon kind={kind} />}
+    <span ref={ref} className={`nfc-media-thumbnail is-${size}${failed ? ' is-unavailable' : ''}`}
+      data-inspector-cover={inspectorCover || undefined} aria-hidden="true">
+      {image ? <img src={image} alt="" decoding="async" draggable={false} onError={() => setFailed(true)} />
+        : inspectorCover ? <>
+          <ConsoleIcon name={failed ? 'image-off' : 'image'} size={27} />
+          <span className="nfc-file-workspace-cover-status">
+            {failed ? '封面暂不可用' : <><i />封面加载中</>}
+          </span>
+        </> : <ThumbnailIcon kind={kind} />}
     </span>
   );
 }
 
 /** Display a server-generated thumbnail or a compact file-type icon according to global preferences. */
-export function MediaThumbnail({ path, kind, size = 'small', representativeFile }: ThumbnailProps) {
+export function MediaThumbnail({ path, kind, size = 'small', representativeFile, inspectorCover = false }: ThumbnailProps) {
   const { showThumbnails } = useDisplayPreferences();
   if (!showThumbnails || !path.startsWith('/') || (kind !== 'directory' && !mediaThumbnailKind(path))) {
     return <span className="nfc-media-thumbnail is-icon" aria-hidden="true"><ThumbnailIcon kind={kind} /></span>;
@@ -110,7 +135,7 @@ export function MediaThumbnail({ path, kind, size = 'small', representativeFile 
     ? representativeFile : undefined;
   const params = new URLSearchParams({ path: cover ?? path, kind: kind === 'directory' && !cover ? 'directory' : 'file' });
   const url = '/api/media/thumbnail?' + params.toString();
-  return <VisibleThumbnail key={url} url={url} kind={kind} size={size} />;
+  return <VisibleThumbnail key={url} url={url} kind={kind} size={size} inspectorCover={inspectorCover} />;
 }
 
 /** All thumbnail switches update the same display preference. */

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 import re
+import stat
 from typing import Iterable
 
-from app.path_safety import require_allowed_path
+from app.path_safety import require_allowed_path, require_unreserved_path
 
 
 class RenameCollisionError(ValueError):
@@ -29,6 +31,27 @@ class RenameRule:
 class RenameProposal:
     source: Path
     target: Path
+
+
+def file_selection_revision(source: Path, snapshot: dict) -> str:
+    """Bind a file-space preview to its literal path and filesystem identity."""
+    fields = ("object_type", "device", "inode", "size", "mtime_ns", "ctime_ns")
+    identity = "\0".join(str(snapshot[key]) for key in fields)
+    return sha256(f"{source}\0{identity}".encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def read_selected_file_revision(source: Path, allowed_roots: list[Path], quarantine_root: Path) -> str:
+    """A selected ordinary file cannot become a recursive directory or resolve through a link."""
+    safe = require_unreserved_path(require_allowed_path(source, allowed_roots), quarantine_root)
+    if source != safe:
+        raise ValueError(f"所选文件路径已变化，请重新选择：{source}")
+    info = source.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"所选项已不是普通文件，请重新选择：{source}")
+    return file_selection_revision(source, {
+        "object_type": "file", "device": info.st_dev, "inode": info.st_ino,
+        "size": info.st_size, "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns,
+    })
 
 
 def _normalize_extension(value: str | None) -> str | None:

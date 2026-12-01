@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { batchApi, plansApi } from '../../api/domain';
 import { getStructuredApiError } from '../../api/errors';
 import type { RenameProposal } from '../../types';
 import {
-  type AdvancedRenameDraft, type AdvancedRenameRequest,
+  type AdvancedRenameDraft, type AdvancedRenameRequest, type WorkspaceRenameSelection,
   DEFAULT_ADVANCED_RENAME_DRAFT, buildAdvancedRenameRequest, canGenerateAdvancedRenamePlan,
 } from '../../utils/advancedRenameSafety';
 import { DirectoryPicker } from '../../components/DirectoryPicker';
@@ -24,10 +24,12 @@ import { useConsoleToast } from '../../components/ui/ConsoleToast';
 import { getPaginationState } from '../../components/ui/paginationModel';
 
 /** Advanced Regex Rename: Preview -> conflict-free rename Plan; never immediate file edits. */
-export const AdvancedRenameEditor: React.FC = () => {
+export const AdvancedRenameEditor: React.FC<{ selection?: WorkspaceRenameSelection; returnTo?: string }> = ({ selection, returnTo }) => {
   const navigate = useNavigate();
   const toast = useConsoleToast();
-  const [draft, setDraft] = useState<AdvancedRenameDraft>({ ...DEFAULT_ADVANCED_RENAME_DRAFT, paths: [] });
+  const [draft, setDraft] = useState<AdvancedRenameDraft>(() => ({
+    ...DEFAULT_ADVANCED_RENAME_DRAFT, paths: selection?.paths ?? [],
+  }));
   const [proposals, setProposals] = useState<RenameProposal[] | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -55,7 +57,9 @@ export const AdvancedRenameEditor: React.FC = () => {
   };
 
   const previewMutation = useMutation({
-    mutationFn: (payload: AdvancedRenameRequest) => batchApi.previewRename(payload),
+    mutationFn: (payload: AdvancedRenameRequest) => selection
+      ? batchApi.previewRename({ ...payload, selected_files_only: true })
+      : batchApi.previewRename(payload),
   });
   const planMutation = useMutation({ mutationFn: plansApi.createPlan });
   const busy = previewLoading || planLoading;
@@ -80,10 +84,17 @@ export const AdvancedRenameEditor: React.FC = () => {
     try {
       const result = await previewMutation.mutateAsync(payload);
       if (!mountedRef.current || activePreviewKey.current !== key) return;
-      setProposals(result.items);
-      const conflicts = result.items.filter(item => item.conflict).length;
+      if (selection) {
+        const requested = new Set(selection.paths);
+        if (result.items.some(row => !requested.has(row.source) || (!row.conflict && !row.selected_file_revision))) {
+          throw new Error('预览与所选文件不一致，请返回文件空间重新选择');
+        }
+      }
+      const items = selection ? result.items.filter(row => row.conflict || row.source !== row.target) : result.items;
+      setProposals(items);
+      const conflicts = items.filter(item => item.conflict).length;
       if (conflicts) toast.error(`预览完成，但发现 ${conflicts} 处重命名冲突！`);
-      else toast.success(`预览完成，成功生成 ${result.items.length} 个重命名提议`);
+      else toast.success(`预览完成，${items.length} 项需要重命名`);
     } catch (error: unknown) {
       if (mountedRef.current && activePreviewKey.current === key) {
         invalidatePreview();
@@ -102,6 +113,7 @@ export const AdvancedRenameEditor: React.FC = () => {
     if (!currentPayload || JSON.stringify(currentPayload) !== activePreviewKey.current || !proposals) return;
     const items = proposals.map(proposal => ({
       operation: 'rename', source: proposal.source, target: proposal.target,
+      ...(selection && { selected_file_revision: proposal.selected_file_revision }),
     }));
     planGuard.current = true;
     setPlanLoading(true);
@@ -147,12 +159,19 @@ export const AdvancedRenameEditor: React.FC = () => {
   return (
     <div className="nfc-v2-advanced-rename">
       <PageHeader title="批量重命名"
-        description="组合正则、扩展名替换、前后缀、父目录名与编号规则；必须先 Preview，并在无冲突时生成 Rename Plan。" />
+        description={selection ? `本次仅处理从文件空间选中的 ${selection.paths.length} 个文件。` :
+          '组合正则、扩展名替换、前后缀、父目录名与编号规则；必须先 Preview，并在无冲突时生成 Rename Plan。'}
+        actions={returnTo && <Link className="nfc-console-button nfc-console-button-secondary nfc-console-button-sm"
+          to={returnTo} state={{ restoreFileWorkspace: true }}><ConsoleIcon name="arrow-left" size={14} />返回文件空间</Link>} />
       <DataPanel title="重命名规则"
         description="Preview 只计算目标路径与冲突；不会直接修改任何文件名。"
         className="nfc-complex-form-panel nfc-file-tool-form nfc-tool-workbench">
         <div className="nfc-rename-form nfc-v2-advanced-rename-form">
-          <div className="nfc-v2-advanced-rename-field">
+          {selection ? <details className="nfc-rename-selection">
+            <summary>查看所选文件（{selection.paths.length} 项）</summary>
+            <CodePath value={selection.directory} />
+            <ul>{selection.paths.map(path => <li key={path}>{path.slice(path.lastIndexOf('/') + 1)}</li>)}</ul>
+          </details> : <div className="nfc-v2-advanced-rename-field">
             <span>文件或目录绝对路径清单</span>
             <DirectoryPicker multiple value={draft.paths} disabled={planLoading}
               placeholder="点击选择或添加待重命名目录..."
@@ -161,7 +180,7 @@ export const AdvancedRenameEditor: React.FC = () => {
                 else patch('paths', paths ? [paths] : []);
               }} />
             <small>支持可视化选择目录或高级手动多行输入；路径必须符合后端白名单。</small>
-          </div>
+          </div>}
           <div className="nfc-form-grid">
             {field('regex_pattern', '正则查找 (Regex Pattern)', String.raw`例如：^DSC_(\d+)`)}
             {field('regex_replacement', '正则替换 (Replacement)', '例如：Photo_$1')}

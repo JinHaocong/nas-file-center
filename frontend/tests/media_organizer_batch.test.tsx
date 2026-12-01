@@ -261,6 +261,33 @@ test('scan panel reports scanned units for running previews without detailed sca
   assert.doesNotMatch(output, /等待扫描|进度未知|ETA|已用时/);
 });
 
+test('a scan keeps its last known stage and counters across a failed connection', async t => {
+  let current = 6002;
+  let disconnected = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (disconnected) throw new TypeError('network unavailable');
+    return Response.json({
+      ...preview, status: 'running', progress: { current, total: 0 },
+      scan_progress: { phase: 'luolcy', directory: selection + '/Luolcy/摄影',
+        directories_scanned: 484, files_count: 209106, ready_count: 0, blocked_count: 0,
+        needs_assignment_count: 0, already_organized_count: 0, recycle_count: 0 },
+    });
+  });
+  const { view, client, dispose } = await openBatch(`/batch?operation=media-organize&preview=${previewId}`);
+  t.after(() => act(dispose));
+  await waitForRenderedText(view, '6,002');
+  disconnected = true;
+  await act(async () => { await client.refetchQueries({ queryKey: ['mediaOrganizerPreview'] }); });
+  await waitForRenderedText(view, '正在重新连接');
+  assert.match(JSON.stringify(view.toJSON()), /扫描 Luolcy 目录.*6,002/);
+  assert.equal(view.root.findByProps({ title: selection + '/Luolcy/摄影' }).children.join(''), 'Luolcy/摄影');
+  disconnected = false;
+  current = 6148;
+  await act(async () => { await client.refetchQueries({ queryKey: ['mediaOrganizerPreview'] }); });
+  await waitForRenderedText(view, '连接已恢复');
+  assert.match(JSON.stringify(view.toJSON()), /6,148/);
+});
+
 test('one selected directory previews automatically and repeated confirmation starts only one batch', async t => {
   const requests: Array<{ url: string; body: unknown }> = [];
   let finishBatch!: (response: Response) => void;
@@ -302,16 +329,48 @@ test('one selected directory previews automatically and repeated confirmation st
     dialog.props.onConfirm();
     await settle();
   });
+  assert.equal(dialog.props.confirmText, '正在提交');
   assert.deepEqual(requests.slice(1), [{
     url: `/api/media-organizer/previews/${previewId}/batches`, body: {},
   }]);
   await act(async () => {
     finishBatch(Response.json({ job_id: batchId, status: 'queued' }));
   });
+  assert.equal(dialog.props.open, true);
+  assert.equal(dialog.props.confirmText, '已入队');
+  assert.equal(dialog.props.disabled, true);
+  assert.match(JSON.stringify(view.toJSON()), /逐目录整理预览/);
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /执行结果/);
+  act(() => dialog.props.onOpenChange(false));
   assert.equal(dialog.props.open, false);
   await waitForRenderedText(view, '整理结果');
   await waitForRenderedText(view, '目标路径已存在');
   assert.doesNotMatch(JSON.stringify(view.toJSON()), /EXECUTE_MEDIA_ORGANIZER|RECOVER_MEDIA_ORGANIZER|维护窗口/);
+});
+
+test('a rejected batch submission keeps the same confirmation and can be retried', async t => {
+  const submissions: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (options.method !== 'POST') return Response.json(url.includes('/batches/') ? report : preview);
+    submissions.push(url);
+    return submissions.length === 1
+      ? Response.json({ detail: '服务暂时无法提交' }, { status: 503 })
+      : Response.json({ job_id: batchId, status: 'queued' });
+  });
+  const { view, dispose } = await openBatch(`/batch?operation=media-organize&preview=${previewId}`);
+  t.after(() => act(dispose));
+  await waitForRenderedText(view, '确认整理全部');
+  act(() => view.root.findByProps({ 'aria-label': '确认整理全部', type: 'button' }).props.onClick());
+  const dialog = view.root.findByType(ConsoleConfirmDialog);
+  await act(async () => { dialog.props.onConfirm(); await settle(); });
+  assert.equal(dialog.props.open, true);
+  assert.equal(dialog.props.confirmText, '重试提交');
+  const details = TestRenderer.create(dialog.props.description);
+  assert.equal(details.root.findByType('code').children.join(''), selection);
+  details.unmount();
+  await act(async () => { dialog.props.onConfirm(); await settle(); });
+  assert.equal(dialog.props.confirmText, '已入队');
+  assert.deepEqual(submissions, Array(2).fill(`/api/media-organizer/previews/${previewId}/batches`));
 });
 
 test('a directory shortcut prefills its exact path and only starts a job after clicking preview', async t => {
@@ -882,6 +941,8 @@ test('the failure total filters the complete batch and preserves full error path
     { unit: selection + '/作品/旧目录/P [67 172.7MiB]', status: 'failed', reason: '找不到原父目录' },
     { unit: selection + '/作品/旧目录/V [5 224.7MiB]', status: 'failed', reason: '找不到原父目录' },
   ];
+  let finishFiltering!: () => void;
+  const loadingFailures = new Promise<void>(resolve => { finishFiltering = resolve; });
   const requests: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (!url.includes('/batches/')) return Response.json(preview);
@@ -892,18 +953,29 @@ test('the failure total filters the complete batch and preserves full error path
     const organized_months = [{ kind: 'luolcy', month: '2611', directory, unit_count: 6,
       days: [{ date: '261130', directory: directory + '/261130', unit_count: 6 }] }];
     const filtered = query.get('status_filter') === 'failed';
+    if (filtered) await loadingFailures;
     return Response.json({ ...report, summary, organized_months, filtered_total: filtered ? 2 : 17295,
       items: filtered ? failed : [report.items[0]] });
   });
   const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}`);
   t.after(() => act(dispose));
+  await waitForRenderedText(view, '本次整理的日期');
+  const dateSummary = view.root.findByProps({ 'aria-label': '本次整理的日期' });
+  const header = view.root.findByType('thead');
   const failure = view.root.findAllByType('button').find(node => node.props['data-outcome'] === 'failed');
   assert.ok(failure);
-  await act(async () => { failure.props.onClick(); await settle(); });
+  act(() => failure.props.onClick());
+  assert.equal(failure.props['aria-pressed'], true);
+  await waitForRenderedText(view, '正在读取失败记录…');
+  assert.equal(view.root.findByType('thead'), header);
+  assert.equal(view.root.findByProps({ 'aria-label': '本次整理的日期' }), dateSummary);
+  assert.equal(view.root.findByType('tbody').findAllByType('tr').length, 2);
+  assert.ok(view.root.findByType('tbody').findAllByType('tr').every(row => row.props['aria-hidden'] === true));
+  await act(async () => { finishFiltering(); });
   await waitForRenderedText(view, '找不到原父目录');
   assert.ok(requests.includes(`/api/media-organizer/batches/${batchId}?page=1&page_size=25&status_filter=failed`));
-  assert.equal(failure.props['aria-pressed'], true);
-  const dateSummary = view.root.findByProps({ 'aria-label': '本次整理的日期' });
+  assert.equal(view.root.findByType('thead'), header);
+  assert.equal(view.root.findByProps({ 'aria-label': '本次整理的日期' }), dateSummary);
   assert.ok(dateSummary.findAllByType('code').some(node => node.children.join('') === '261130/'));
   assert.doesNotMatch(JSON.stringify(view.toJSON()), /正在读取目录预览/);
   assert.deepEqual(view.root.findByType('tbody').findAllByType('strong').map(node => node.children.join('')),

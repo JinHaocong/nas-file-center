@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
@@ -29,12 +29,36 @@ const statusLabels = {
 
 const numberFormat = new Intl.NumberFormat('zh-CN');
 
+/** Briefly acknowledge the first good response after a connection interruption. */
+function useRecoveryFeedback(reconnecting: boolean) {
+  const interrupted = useRef(false);
+  const [recovered, setRecovered] = useState(false);
+  useEffect(() => {
+    if (reconnecting) {
+      interrupted.current = true;
+      setRecovered(false);
+      return;
+    }
+    if (!interrupted.current) return;
+    interrupted.current = false;
+    setRecovered(true);
+    const timer = setTimeout(() => setRecovered(false), 3000);
+    return () => clearTimeout(timer);
+  }, [reconnecting]);
+  return recovered;
+}
+
 /** 展示目录预览的实际阶段与累计数量，并只在任务运行时更新耗时。 */
-export function MediaOrganizerScanProgress({ preview }: { preview: MediaBatchPreview }) {
+export function MediaOrganizerScanProgress({ preview, reconnecting, updatedAt }: {
+  preview: MediaBatchPreview;
+  reconnecting: boolean;
+  updatedAt: number;
+}) {
   const { status, scan_progress: scan, progress, started_at: startedAt, heartbeat_at: heartbeatAt } = preview;
   const running = status === 'running';
   const clockActive = (running || status === 'cancel_requested') && Boolean(startedAt);
   const [now, setNow] = useState(dayjs);
+  const recovered = useRecoveryFeedback(reconnecting);
 
   useEffect(() => {
     if (!clockActive) return;
@@ -45,7 +69,10 @@ export function MediaOrganizerScanProgress({ preview }: { preview: MediaBatchPre
 
   const label = running && scan ? phaseLabels[scan.phase] ?? statusLabels.running : statusLabels[status];
   const elapsed = clockActive ? formatElapsed(startedAt, undefined, now) : '-';
-  const feedback = running && heartbeatAt ? dayjs(heartbeatAt) : undefined;
+  const lastUpdate = updatedAt || heartbeatAt;
+  const feedback = lastUpdate ? dayjs(lastUpdate) : undefined;
+  const connection = reconnecting ? 'reconnecting' : recovered ? 'recovered' : 'live';
+  const showConnection = running || reconnecting;
   const generating = scan?.phase === 'semantic' || scan?.phase === 'luolcy' || scan?.phase === 'writing';
   const traversing = scan?.phase === 'attachments' || scan?.phase === 'semantic' || scan?.phase === 'luolcy';
   const directory = traversing ? scan?.directory : undefined;
@@ -69,11 +96,15 @@ export function MediaOrganizerScanProgress({ preview }: { preview: MediaBatchPre
         <span className="nfc-organizer-scan-icon"><ConsoleIcon name={status === 'queued' ? 'clock' : 'file-search'} size={17} /></span>
         <strong>{label}</strong>
       </div>
-      {(elapsed !== '-' || feedback?.isValid()) && <div className="nfc-organizer-scan-timing">
-        {elapsed !== '-' && <span>已用时 <strong>{elapsed}</strong></span>}
-        {feedback?.isValid() && <span>最近更新 <time dateTime={heartbeatAt ?? undefined}>{feedback.format('HH:mm:ss')}</time></span>}
-      </div>}
+      {elapsed !== '-' && <div className="nfc-organizer-scan-timing"><span>已用时 <strong>{elapsed}</strong></span></div>}
     </div>
+    {showConnection && <div className="nfc-organizer-scan-connection" data-connection={connection}>
+      <span role="status">
+        <ConsoleIcon name={reconnecting ? 'wifi-off' : recovered ? 'check-circle' : 'wifi'} size={14} />
+        {reconnecting ? '正在重新连接' : recovered ? '连接已恢复' : '数据已更新'}
+      </span>
+      {feedback?.isValid() && <span>最近更新 <time dateTime={feedback.toISOString()}>{feedback.format('HH:mm:ss')}</time></span>}
+    </div>}
     {directory && <div className="nfc-organizer-scan-path">
       <span>当前目录</span><code title={directory}>{relativePathLabel(directory, preview.selection)}</code>
     </div>}
