@@ -1104,3 +1104,37 @@ test('the failure total filters the complete batch and preserves full error path
   await act(async () => { all.props.onClick(); await settle(); });
   assert.equal(view.root.findByType('tbody').findAllByType('tr').length, 1);
 });
+
+test('holding a ready conflict image reveals the peer only until release, cancellation, leaving or losing focus', async t => {
+  const { ConflictHoldButton } = await import('../src/pages/Batch/ConflictHoldButton');
+  const win = new EventTarget();
+  const doc = new EventTarget();
+  const winDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const docDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: win });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
+  t.after(() => {
+    if (winDescriptor) Object.defineProperty(globalThis, 'window', winDescriptor); else Reflect.deleteProperty(globalThis, 'window');
+    if (docDescriptor) Object.defineProperty(globalThis, 'document', docDescriptor); else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const parent = (disabled = false) => <ConflictHoldButton disabled={disabled} side="source" held={false}
+    onChange={(_, held) => changes.push(held)} />;
+  const changes: boolean[] = [];
+  let view!: ReactTestRenderer;
+  act(() => { view = TestRenderer.create(parent()); });
+  t.after(() => act(() => view.unmount()));
+  const b = () => view.root.findByType('button').props;
+  const node = { focus() {}, setPointerCapture() {}, getBoundingClientRect: () => ({ left: 4, top: 4, right: 36, bottom: 36 }) };
+  const pointer = { button: 0, pointerId: 1, isPrimary: true, preventDefault() {}, currentTarget: node };
+  const key = { key: ' ', preventDefault() {}, nativeEvent: {}, repeat: false };
+  act(() => { b().onPointerDown(pointer); b().onPointerUp({ ...pointer, pointerId: 2 }); b().onPointerMove({ ...pointer, clientX: 40, clientY: 28 }); });
+  act(() => { b().onKeyDown(key); b().onKeyDown({ ...key, repeat: true }); b().onKeyUp(key); });
+  act(() => { b().onPointerDown(pointer); b().onPointerCancel(pointer); });
+  act(() => { b().onPointerDown(pointer); b().onLostPointerCapture(pointer); });
+  act(() => { b().onKeyDown(key); win.dispatchEvent(new Event('blur')); });
+  assert.deepEqual(changes, [true,false,true,false,true,false,true,false,true,false]);
+  act(() => { view.update(parent(true)); });
+  act(() => { b().onKeyDown(key); });
+  assert.equal(b().disabled, true);
+  assert.equal(changes.at(-1), false);
+});

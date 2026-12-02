@@ -5,7 +5,7 @@ import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsoleOverflowActions } from '../../components/ui/ConsoleOverflowActions';
 import { MediaThumbnail, mediaThumbnailKind } from '../../components/ui/MediaThumbnail';
-import { WorkspaceSelectionReview } from './WorkspaceSelectionReview';
+import { WorkspaceSelectionReview, type RemovalReceipt } from './WorkspaceSelectionReview';
 import { canQuickLook, workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
 
 import { copyExactText, copyUsingSelection, readClipboardWriter } from '../../utils/clipboard';
@@ -13,7 +13,7 @@ import { formatBytes } from '../../utils/format';
 import type { DirectoryItem } from '../../types';
 
 type CheckedFiles = Map<string, DirectoryItem>;
-interface Selection { scope: string; files: CheckedFiles }
+interface Selection { scope: string; files: CheckedFiles; receipt?: RemovalReceipt }
 let renameReturn: { selection: Selection; locationKey: string; href: string } | undefined;
 
 /** Keep checked files across pages of one directory and search, scoped to the current account. */
@@ -32,7 +32,7 @@ export function useWorkspaceFileSelection(scope: string, currentPage?: Directory
     setSelection(previous => {
       const active = restore ?? previous;
       if (!active || active.scope !== scope) return null;
-      if (!currentPage || !active.files.size) return active;
+      if (!currentPage || (!active.files.size && !active.receipt)) return active;
       let updated: CheckedFiles | undefined;
       const visible = new Map(currentPage.map(row => [row.path, row]));
       for (const [path, before] of active.files) {
@@ -43,7 +43,18 @@ export function useWorkspaceFileSelection(scope: string, currentPage?: Directory
         if (row?.type === 'file') updated.set(path, row);
         else updated.delete(path);
       }
-      return updated ? { scope, files: updated } : active;
+      let receipt = active.receipt;
+      if (receipt) {
+        const row = visible.get(receipt.file.path);
+        if (row ? row.type !== 'file' || row.size !== receipt.file.size || row.mtime_ns !== receipt.file.mtime_ns : complete) {
+          receipt = undefined;
+        } else if (!receipt.restored && updated && updated.size < active.files.size) {
+          // If the listing lost other files too, keep the restored tile amongst its original neighbours.
+          const originalPrefix = [...active.files.keys()].slice(0, receipt.index);
+          receipt = { ...receipt, index: originalPrefix.filter(path => updated.has(path)).length };
+        }
+      }
+      return updated || receipt !== active.receipt ? { scope, files: updated ?? active.files, receipt } : active;
     });
   }, [scope, currentPage, complete, explicitReturn, href, key, navigation]);
 
@@ -61,11 +72,34 @@ export function useWorkspaceFileSelection(scope: string, currentPage?: Directory
       return { scope, files: next };
     });
   }
+  /** Keep only the last single removal and its selection order, independent of the visible page. */
+  function removeFromReview(file: DirectoryItem) {
+    setSelection(previous => {
+      if (previous?.scope !== scope || !previous.files.has(file.path)) return previous;
+      const index = [...previous.files.keys()].indexOf(file.path);
+      const next = new Map(previous.files);
+      next.delete(file.path);
+      return { scope, files: next, receipt: { file, index, restored: false } };
+    });
+  }
+  /** Reinsert just the reviewed item; a stale callback may never revive an older selection. */
+  function restoreRemoval(receipt: RemovalReceipt) {
+    setSelection(previous => {
+      if (previous?.scope !== scope || previous.receipt !== receipt || receipt.restored) return previous;
+      const ordered = Array.from(previous.files);
+      ordered.splice(receipt.index, 0, [receipt.file.path, receipt.file]);
+      return { scope, files: new Map(ordered), receipt: { ...receipt, restored: true } };
+    });
+  }
+  function clearReceipt(receipt: RemovalReceipt) {
+    setSelection(previous => previous?.receipt === receipt ? { ...previous, receipt: undefined } : previous);
+  }
   /** Keep one short-lived handoff in this tab for Back and the rename page's explicit return link. */
   function rememberForRename() {
-    if (selection && files) renameReturn = { selection, href, locationKey: key };
+    if (selection && files) renameReturn = { selection: { scope, files }, href, locationKey: key };
   }
-  return { files, change, clear: () => setSelection({ scope, files: new Map() }), exit: () => setSelection(null), rememberForRename };
+  return { files, change, removeFromReview, restoreRemoval, clearReceipt, receipt: selection?.scope === scope ? selection.receipt : undefined,
+    clear: () => setSelection({ scope, files: new Map() }), exit: () => setSelection(null), rememberForRename };
 }
 
 interface ListProps {
@@ -139,11 +173,15 @@ interface ActionsProps {
   fileWorkspaceReturn: string;
   onClear: () => void;
   onRemove: (file: DirectoryItem) => void;
+  receipt?: RemovalReceipt;
+  onUndo: (receipt: RemovalReceipt) => void;
+  onExpire: (receipt: RemovalReceipt) => void;
   onNavigate: () => void;
 }
 
 /** Display the exact selection handed to rename and copy its literal paths, one per line. */
-export function WorkspaceSelectionActions({ selected, directory, mobile, disabled, fileWorkspaceReturn, onClear, onRemove, onNavigate }: ActionsProps) {
+export function WorkspaceSelectionActions({ selected, directory, mobile, disabled, fileWorkspaceReturn, onClear, onRemove,
+  receipt, onUndo, onExpire, onNavigate }: ActionsProps) {
   const [feedback, setFeedback] = useState<{ selection: CheckedFiles; copied: boolean }>();
   const files = [...selected.values()];
   const paths = files.map(row => row.path);
@@ -166,7 +204,8 @@ export function WorkspaceSelectionActions({ selected, directory, mobile, disable
   const copyButton = <ConsoleButton size="sm" disabled={disabled} onClick={() => { void copy(); }}
     leadingIcon={<ConsoleIcon name={copied ? 'check' : 'copy'} size={14} />}>{copied ? '已复制' : '复制路径'}</ConsoleButton>;
   return <footer className="nfc-file-check-actions" aria-label="所选文件操作">
-    <WorkspaceSelectionReview files={files} size={size} mobile={mobile} onRemove={onRemove} />
+    <WorkspaceSelectionReview files={files} size={size} mobile={mobile} onRemove={onRemove}
+      receipt={receipt} onUndo={onUndo} onExpire={onExpire} disabled={disabled} />
     {paths.length > 0 && <div className="nfc-file-check-buttons">{!mobile && copyButton}
       {disabled ? <ConsoleButton variant="primary" size="sm" disabled>批量重命名</ConsoleButton> :
         <Link to="/rename?mode=selected" state={{ fileWorkspaceReturn, workspaceRename: { directory, paths, sizes: files.map(file => file.size ?? null) } }} onClick={onNavigate}

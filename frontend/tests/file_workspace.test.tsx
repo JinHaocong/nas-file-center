@@ -31,6 +31,78 @@ async function waitForRenderedFile(view: ReactTestRenderer, name: string) {
   assert.fail(`Expected the directory listing to render ${name}`);
 }
 
+test('the inspector copies literal container and NAS paths with feedback on the chosen format', async t => {
+  const file = { name: ' 拍摄 #1 &.JPG ', path: album + '/ 拍摄 #1 &.JPG ', type: 'file' as const };
+  const nas = 'SATA/照片 & 旅行 /' + file.name;
+  const copied: string[] = [];
+  const reads: string[] = [];
+  let networkStatus = 200;
+  let alias: string | null = nas;
+  let denyClipboard = false;
+  t.mock.method(filesystemApi, 'listDirectory', async () => ({
+    path: album, items: [file], page: 1, page_size: 50, total: 1, has_more: false, allowed_roots: [root],
+  }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const request = new URL(url, 'http://localhost');
+    if (request.pathname !== '/api/filesystem/path-formats') return Response.json({});
+    reads.push(request.searchParams.get('path')!);
+    return Response.json(networkStatus === 200 ? { container_path: file.path, nas_path: alias } : { detail: '读取失败' },
+      { status: networkStatus });
+  });
+  const originals = ['navigator', 'document', 'window'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (s: string) => {
+    if (denyClipboard) throw new Error('denied');
+    copied.push(s);
+  } } } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { title: '' }) });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 1440 }) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    client.clear();
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const url = '/dashboard?' + new URLSearchParams({ directory: album, selected: file.path });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={[url]}><QueryClientProvider client={client}>
+      <DashboardPage /></QueryClientProvider></MemoryRouter>);
+    await settle();
+  });
+  await waitForRenderedFile(view, file.name);
+  const button = (label: string) => view.root.findByProps({ type: 'button', 'aria-label': label });
+  await act(async () => { button('复制路径').props.onClick(); await settle(); });
+  assert.deepEqual(copied, [file.path]);
+  assert.deepEqual(reads, []);
+  await act(async () => { button('选择路径格式').props.onClick(); await settle(); });
+  await waitForRenderedFile(view, nas);
+  assert.deepEqual(reads, [file.path]);
+  await act(async () => { button('复制 NAS 路径').props.onClick(); await settle(); });
+  assert.deepEqual(copied, [file.path, nas]);
+  assert.equal(button('复制 NAS 路径').props['data-copied'], true);
+  assert.ok(!button('复制容器路径').props['data-copied']);
+  await act(async () => { button('复制容器路径').props.onClick(); await settle(); });
+  assert.equal(button('复制容器路径').props['data-copied'], true);
+  assert.ok(!button('复制 NAS 路径').props['data-copied']);
+  assert.equal(copied.at(-1), file.path);
+  denyClipboard = true;
+  await act(async () => { button('复制 NAS 路径').props.onClick(); await settle(); });
+  assert.ok(!button('复制 NAS 路径').props['data-copied']);
+  assert.match(JSON.stringify(view.toJSON()), /复制失败/);
+  networkStatus = 503;
+  await act(async () => { await client.invalidateQueries({ queryKey: ['filesystem', 'path-formats'] }); await settle(); });
+  assert.equal(view.root.findAllByProps({ type: 'button', 'aria-label': '复制 NAS 路径' }).length, 0);
+  networkStatus = 200;
+  alias = null;
+  await act(async () => { button('重试读取路径格式').props.onClick(); await settle(); });
+  assert.match(JSON.stringify(view.toJSON()), /未配置 NAS 路径映射/);
+  assert.ok(button('复制容器路径'));
+});
+
 test('mobile file details opens a resizable sheet for the selected item', async t => {
   const photo = { name: '海岸公路.jpg', path: root + '/海岸公路.jpg', type: 'file' as const };
   t.mock.method(filesystemApi, 'listDirectory', async () => ({
@@ -572,16 +644,38 @@ test('selection review removes only the chosen file, including off-page files, a
   const rename = () => view.root.findByProps({ to: '/rename?mode=selected' }).props.state.workspaceRename.paths;
   assert.ok(tray().findAllByType('button').filter(node => node.props['aria-label']?.startsWith('从选择中移除')).length < 51);
   assert.match(JSON.stringify(view.toJSON()), /50.00 KB · 1 项大小未知/);
-  remove(files[0].name);
+  remove(files[7].name);
   assert.equal(rename().length, 50);
-  assert.ok(!rename().includes(files[0].path));
+  assert.ok(!rename().includes(files[7].path));
+  click('撤销取消选择');
+  assert.deepEqual(rename(), files.map(file => file.path), 'undo puts an off-page file back at its original position');
+  remove(files[0].name);
   click('显示更多所选文件');
   remove(files[50].name);
   assert.equal(rename().length, 49);
   assert.ok(!view.root.findByProps({ type: 'checkbox', 'aria-label': '选择 ' + files[50].name }).props.checked);
+  click('撤销取消选择');
+  assert.deepEqual(rename(), files.slice(1).map(file => file.path), 'only the most recent removal is restored');
+  assert.match(JSON.stringify(view.toJSON()), /49.00 KB · 1 项大小未知/);
+  remove(files[50].name);
   click('收起所选文件');
   assert.equal(view.root.findAllByProps({ role: 'region', 'aria-label': '所选文件' }).length, 0);
   assert.match(JSON.stringify(view.toJSON()), /49.00 KB/);
+  // The final pick can be recovered from the still-open tray even at zero selections.
+  click('退出多选');
+  click('多选文件');
+  act(() => view.root.findByProps({ 'aria-label': '选择 ' + files[50].name }).props
+    .onChange({ currentTarget: { checked: true }, nativeEvent: {} }));
+  click('核对已选文件');
+  remove(files[50].name);
+  assert.equal(view.root.findAllByProps({ to: '/rename?mode=selected' }).length, 0);
+  click('撤销取消选择');
+  assert.deepEqual(rename(), [files[50].path]);
+  remove(files[50].name);
+  files[50] = { ...files[50], size: 2048 };
+  await act(async () => { await query.invalidateQueries({ queryKey: ['filesystem', 'workspace'] }); await settle(); });
+  assert.equal(view.root.findAllByProps({ type: 'button', 'aria-label': '撤销取消选择' }).length, 0,
+    'a refreshed source can invalidate a removal even when nothing else is checked');
 });
 
 test('picks made in quick look join the file list selection and survive closing and reopening', async t => {

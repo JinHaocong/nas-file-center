@@ -579,7 +579,6 @@
 .nfc-file-workspace-detail-actions .nfc-file-workspace-action { flex: 1 1 auto; min-height: 36px; padding-inline: 9px; }
 .nfc-file-workspace-detail-actions .nfc-overflow-panel > button,
 .nfc-file-workspace-sheet .nfc-overflow-panel > button { justify-content: flex-start; }
-.nfc-file-workspace-copy-action .nfc-console-button-icon { inline-size: 16px; block-size: 16px; }
 .nfc-file-workspace-path-status { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 .nfc-file-workspace-copy-error { color: var(--studio-danger-ink); margin: 4px 8px; font-size: 11px; overflow-wrap: anywhere; }
 .nfc-file-workspace-preview-hint { color: var(--studio-muted); font-size: 11px; white-space: nowrap; }
@@ -1792,4 +1791,84 @@
   .nfc-selection-review-sheet .nfc-v2-sheet-footer { display: flex; align-items: center; justify-content: space-between; }
   .nfc-selection-review-sheet .nfc-v2-sheet-footer > .nfc-console-button { flex: 0 0 auto; width: auto; }
   .nfc-selection-review-sheet .nfc-v2-sheet-footer strong { color: var(--nfc-tint); font-size: 12px; }
+}
+
+/* Keep the last selection change in the review surface, adjacent to its undo action. */
+.nfc-selection-undo {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 48px;
+  padding: 6px 12px;
+  color: var(--nfc-tint);
+  background: var(--nfc-tint-soft);
+  border-block-start: 1px solid var(--nfc-tint-line);
+  font-size: 12px;
+}
+.nfc-selection-undo-symbol {
+  display: grid; place-items: center; flex: none;
+  width: 25px; height: 25px; border: 1px solid var(--nfc-tint-line);
+  border-radius: 5px; background: var(--studio-paper);
+}
+.nfc-selection-undo [role='status'] { min-width: 0; overflow-wrap: anywhere; }
+.nfc-selection-undo [role='status'] strong { color:var(--studio-ink); font-size: inherit; }
+.nfc-selection-undo .nfc-console-button { margin-inline-start: auto; flex: none; color: var(--nfc-tint); }
+.nfc-selection-review-tile[data-restored='true'] .nfc-selection-review-photo { outline: 2px solid var(--nfc-tint); outline-offset: 1px; }
+@media (prefers-reduced-motion:no-preference) {
+  .nfc-selection-undo, .nfc-selection-review-tile[data-restored='true'] { animation: nfc-file-selection-in 150ms var(--nfc-motion-ease); }
+}
+@media (max-width:767px) {
+  .nfc-selection-review-sheet .nfc-v2-sheet-footer:has(.nfc-selection-undo) {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; row-gap: 6px;
+  }
+  .nfc-selection-review-sheet .nfc-v2-sheet-footer > .nfc-selection-undo {
+    grid-column: 1/-1; margin: -7px -12px 0; padding: 5px 12px; border-block: 1px solid var(--nfc-tint-line);
+  }
+  .nfc-selection-review-sheet .nfc-selection-undo .nfc-console-button { min-height: 44px; }
+}
+
+/* Keep both literal path formats next to the inspector's primary copy action. */
+.nfc-workspace-path-copy { min-inline-size: 0; color: var(--studio-ink); }
+.nfc-workspace-path-buttons { display: inline-flex; align-items: stretch; }
+.nfc-workspace-path-buttons button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-block-size: 32px;
+  padding: 5px 10px; color: var(--nfc-tint); font: inherit; font-size: 12px; font-weight: 650;
+  background: var(--studio-paper); border: 1px solid var(--studio-line); cursor: pointer;
+}
+.nfc-workspace-path-buttons button:first-child { border-radius: 7px 0 0 7px; }
+.nfc-workspace-path-buttons button:last-child { border-inline-start: 0; border-radius: 0 7px 7px 0; min-inline-size: 31px; padding-inline: 5px; }
+.nfc-workspace-path-buttons button:hover, .nfc-workspace-path-buttons button[aria-expanded=true] {
+  background: var(--nfc-tint-soft); border-color: var(--nfc-tint-line);
+}
+.nfc-workspace-path-buttons button[aria-expanded=true] svg { transform: rotate(180deg); }
+.nfc-workspace-path-formats {
+  inline-size: min(290px,100%); box-sizing: border-box; margin-block-start: 6px; padding: 4px; border-radius: 9px;
+  border: 1px solid var(--nfc-tint-line); background: var(--studio-paper); box-shadow: 0 5px 15px rgb(29 45 32 / 10%);
+}
+.nfc-workspace-path-formats > header { padding: 4px 8px; font-size: 11px; color: var(--studio-muted); }
+.nfc-workspace-path-formats button[data-format] {
+  inline-size: 100%; min-inline-size: 0; min-block-size: 41px; display: grid; grid-template-columns: 29px minmax(0,1fr) 16px;
+  align-items: center; gap: 9px; box-sizing: border-box; padding: 5px 7px; text-align: start;
+  font: inherit; border-radius: 6px; border: 1px solid transparent; color: inherit; background: transparent; cursor: pointer;
+}
+.nfc-workspace-path-formats button[data-format]:is(:hover,:focus-visible,[data-copied]) { background: var(--nfc-tint-soft); color: var(--nfc-tint); }
+.nfc-workspace-path-formats button > i { display: grid; place-items: center; inline-size: 29px; block-size: 29px; border-radius: 6px; color: var(--studio-muted); background: var(--studio-soft); }
+.nfc-workspace-path-formats button > span { display: grid; min-inline-size: 0; gap: 2px; }
+.nfc-workspace-path-formats strong { font-size: 11px; }
+.nfc-workspace-path-formats code { font: 550 12px/1.45 ui-monospace,monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.nfc-workspace-path-formats button > svg { color: var(--studio-muted); }
+.nfc-workspace-path-formats button[data-copied] > svg { color: var(--nfc-tint); }
+.nfc-workspace-path-formats p { margin: 3px 7px; color: var(--studio-muted); font-size: 11px; }
+.nfc-workspace-path-formats p button { border: 0; color: var(--nfc-tint); background: transparent; text-decoration: underline; cursor: pointer; }
+.nfc-workspace-path-copy button:focus-visible { outline: 2px solid var(--nfc-tint); outline-offset: 1px; z-index: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .nfc-workspace-path-buttons svg { transition: transform 140ms ease-out; }
+  .nfc-workspace-path-formats { animation: nfc-workspace-copy-open 140ms ease-out; }
+  @keyframes nfc-workspace-copy-open { from { opacity: .45; transform: translateY(-3px); } }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .nfc-workspace-path-buttons button, .nfc-workspace-path-formats button[data-format] { min-block-size: 44px; }
+  .nfc-workspace-path-buttons button:last-child { min-inline-size: 44px; }
+  .nfc-workspace-path-formats { inline-size: 100%; }
 }

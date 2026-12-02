@@ -1,12 +1,15 @@
-"""Resolve a pasted NAS folder name against the deployment's mount table, without listing its contents."""
+"""Translate pasted and copied paths using the deployment's mount aliases."""
 from __future__ import annotations
 
 import errno
 import os
 from pathlib import Path
+import stat
 
-from app.batch.file_rename import _open_directory_nofollow
+from app.batch.file_rename import _DIRECTORY_FLAGS, _open_directory_nofollow
 from app.config import Settings
+
+_UNAVAILABLE = frozenset((errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.ELOOP, errno.ENAMETOOLONG))
 
 
 def _valid_input(value: str) -> bool:
@@ -20,11 +23,49 @@ def _can_browse(path: Path) -> bool:
     try:
         fd = _open_directory_nofollow(path)
     except OSError as exc:
-        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.ELOOP, errno.ENAMETOOLONG):
+        if exc.errno in _UNAVAILABLE:
             return False
         raise
     os.close(fd)
     return True
+
+
+def _permitted(path: Path, allowed: list[Path], excluded: tuple[Path, ...]) -> bool:
+    return any(path.is_relative_to(root) for root in allowed) and not any(path.is_relative_to(root) for root in excluded)
+
+
+def path_formats(value: str, settings: Settings) -> dict[str, str | None] | None:
+    """Return the literal container path and its most specific configured NAS spelling."""
+    if not value.startswith("/") or not _valid_input(value):
+        return None
+    path = Path(value)
+    if not _permitted(path, settings.allowed_roots, (settings.config_dir.resolve(), settings.quarantine_root.resolve())):
+        return None
+    # Resolve metadata relative to the checked parent. Never follow a link or open the file's contents.
+    try:
+        parent = _open_directory_nofollow(path.parent)
+        try:
+            name = path.name or "."
+            mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+            directory = stat.S_ISDIR(mode)
+            if directory:
+                os.close(os.open(name, _DIRECTORY_FLAGS, dir_fd=parent))
+            elif not stat.S_ISREG(mode) or value.endswith("/"):
+                return None
+        finally:
+            os.close(parent)
+    except OSError as exc:
+        if exc.errno in _UNAVAILABLE:
+            return None
+        raise
+
+    # If aliases share a root, max() keeps the first one in configuration order.
+    mounts = ((alias, Path(root)) for alias, root in settings.directory_mount_aliases.items())
+    folder = path if directory else path.parent
+    match = max((mount for mount in mounts if folder.is_relative_to(mount[1])),
+                key=lambda mount: len(mount[1].parts), default=None)
+    nas_path = "/".join((match[0], *path.relative_to(match[1]).parts)) if match else None
+    return {"container_path": str(path), "nas_path": nas_path}
 
 
 def resolve_directory(value: str, scope: str | None, settings: Settings) -> list[dict]:
@@ -62,9 +103,8 @@ def resolve_directory(value: str, scope: str | None, settings: Settings) -> list
     matches = []
     seen: set[Path] = set()
     for candidate, root, alias in candidates:
-        if (candidate in seen or not any(candidate.is_relative_to(parent) for parent in allowed)
-                or (bounds and not candidate.is_relative_to(bounds))
-                or any(candidate.is_relative_to(parent) for parent in excluded)):
+        if (candidate in seen or not _permitted(candidate, allowed, excluded)
+                or (bounds and not candidate.is_relative_to(bounds))):
             continue
         seen.add(candidate)
         if _can_browse(candidate):

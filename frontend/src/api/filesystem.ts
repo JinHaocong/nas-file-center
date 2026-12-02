@@ -35,6 +35,11 @@ export function directoryHistoryKey(kind: 'favorites' | 'recent', userId: User['
 }
 
 export const filesystemApi = {
+  /** Obtain only the copyable spellings of the inspected entry, preserving its exact name. */
+  pathFormats: (path: string) => api.get<{ container_path: string; nas_path: string | null }>(
+    '/api/filesystem/path-formats?' + new URLSearchParams({ path }),
+  ),
+
   /** Resolve a pasted path inside the server's mounts and the picker's optional narrower scope. */
   resolveDirectory: (path: string, scope?: string) => {
     const params = new URLSearchParams({ path });

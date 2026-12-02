@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Hand, Images, Link2, Maximize2, Minus } from 'lucide-react';
 
 import { CodePath } from '../../components/ui/CodePath';
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
-import { StatusBadge } from '../../components/ui/StatusBadge';
+import { ConflictHoldButton } from './ConflictHoldButton';
 
 import { getStructuredApiError } from '../../api/errors';
 import { loadConflictImage, type ConflictImageSide, type MediaConflictEntry, type OrganizerJobId } from '../../api/mediaOrganizerBatch';
@@ -15,11 +15,13 @@ import { formatBytes } from '../../utils/format';
 
 type Size = { width: number; height: number };
 type View = { scale: number; x: number; y: number };
-type ImageLoad = { url: string; dimensions: string; format: string } | { error: string };
+type LoadedImage = { url: string; dimensions: string; format: string; natural: Size };
+type ImageLoad = LoadedImage | { error: string };
 type Photo = { side: ConflictImageSide; entry: MediaConflictEntry };
 
 const sides = ['source', 'target'] as const;
-const labels = { source: '拟移动的文件', target: '目标已有的文件' };
+const labels = { source: '拟移动的图片', target: '目标已有的图片' };
+const opposite: Record<ConflictImageSide, ConflictImageSide> = { source: 'target', target: 'source' };
 const fitted: View = { scale: 1, x: 0, y: 0 };
 const keyboardOffsets: Partial<Record<string, [number, number]>> = {
   ArrowLeft: [.14, 0], ArrowRight: [-.14, 0], ArrowUp: [0, .14], ArrowDown: [0, -.14],
@@ -44,10 +46,15 @@ function useConflictImage(job: OrganizerJobId, unit: string, side: ConflictImage
     const controller = new AbortController();
     let url = '';
     setImage(undefined);
-    void loadConflictImage(job, unit, side, controller.signal).then(({ blob, ...details }) => {
+    void loadConflictImage(job, unit, side, controller.signal).then(async ({ blob, ...details }) => {
       if (controller.signal.aborted) return;
       url = URL.createObjectURL(blob);
-      setImage({ url, ...details });
+      const decoder = new Image();
+      decoder.src = url;
+      await decoder.decode();
+      if (!controller.signal.aborted) {
+        setImage({ url, ...details, natural: { width: decoder.naturalWidth, height: decoder.naturalHeight } });
+      }
     }).catch(error => {
       if (!controller.signal.aborted) setImage({ error: getStructuredApiError(error).message });
     });
@@ -65,9 +72,13 @@ function useConflictImage(job: OrganizerJobId, unit: string, side: ConflictImage
 
 interface PhotoPanelProps {
   photo: Photo;
-  job: OrganizerJobId;
+  peer: Photo;
+  images: Record<ConflictImageSide, ReturnType<typeof useConflictImage>>;
   unit: string;
   view: View;
+  held: boolean;
+  onHold: (side: ConflictImageSide, held: boolean) => void;
+  onZoom: (side: ConflictImageSide, scale: number) => void;
   mobile: boolean;
   hidden: boolean;
   active: boolean;
@@ -76,15 +87,20 @@ interface PhotoPanelProps {
 }
 
 /** Move the photo within its fitted frame. On mobile an outward edge swipe changes sides. */
-function ComparisonPhoto({ photo, job, unit, view, mobile, hidden, active, onPan, onSelect }: PhotoPanelProps) {
-  const { side, entry } = photo;
-  const { image, retry, fail } = useConflictImage(job, unit, side);
+function ComparisonPhoto({ photo, peer, images, unit, view, held, mobile, hidden, active, onPan, onSelect, onHold, onZoom }: PhotoPanelProps) {
+  const side = photo.side;
+  const ready = sides.every(key => {
+    const state = images[key].image;
+    return state && 'url' in state;
+  });
+  const showing = held && ready ? peer : photo;
+  const { entry } = showing;
+  const { image, retry } = images[showing.side];
   const rect = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState<Size>({ width: 0, height: 0 });
-  const [natural, setNatural] = useState<Size>();
   const drag = useRef<{ id: number; x: number; y: number; from: View; swipe: boolean } | null>(null);
   const loaded = image && 'url' in image ? image : undefined;
-  const geometry = natural ? photoGeometry(natural, viewport, view) : undefined;
+  const geometry = loaded ? photoGeometry(loaded.natural, viewport, view) : undefined;
 
   useEffect(() => {
     const element = rect.current;
@@ -108,7 +124,7 @@ function ComparisonPhoto({ photo, job, unit, view, mobile, hidden, active, onPan
 
   /** A swipe at fit or from the edge switches photos without changing their shared position. */
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (!loaded || !geometry || !event.isPrimary || event.button !== 0) return;
+    if (held || !loaded || !geometry || !event.isPrimary || event.button !== 0) return;
     onSelect(side);
     const position = event.currentTarget.getBoundingClientRect();
     const touch = mobile && event.pointerType !== 'mouse';
@@ -143,14 +159,13 @@ function ComparisonPhoto({ photo, job, unit, view, mobile, hidden, active, onPan
 
   const shortPath = entry.path.startsWith(unit + '/') ? '…/' + entry.path.slice(unit.length + 1) : undefined;
   const canPan = !!geometry && (geometry.xLimit > 0 || geometry.yLimit > 0);
-  return <section className="nfc-conflict-compare-photo" data-side={side} data-active={active || undefined}
+  return <section className="nfc-conflict-compare-photo" data-side={side} data-showing={showing.side} data-active={active || undefined}
     hidden={hidden} aria-label={labels[side]}>
     <header>
       <span className="nfc-conflict-compare-icon"><ConsoleIcon name="image" size={18} /></span>
       <div><h3>{entry.name}</h3><CodePath value={entry.path} displayValue={shortPath} copy={false} /></div>
-      <StatusBadge status={side === 'source' ? 'ready' : 'partial'} label={labels[side]} />
     </header>
-    <div className="nfc-conflict-compare-viewport" ref={rect} data-pannable={canPan || undefined}
+    <div className="nfc-conflict-compare-viewport" ref={rect} data-pannable={canPan || undefined} data-loaded={!!loaded || undefined}
       aria-label={`图片预览 ${entry.name}`} tabIndex={loaded ? 0 : undefined}
       onFocus={() => onSelect(side)} onPointerDown={start} onPointerMove={move} onPointerUp={end}
       onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}
@@ -163,20 +178,41 @@ function ComparisonPhoto({ photo, job, unit, view, mobile, hidden, active, onPan
           y: geometry.yLimit > 0 ? clamp(view.y + step[1], -1, 1) : view.y,
         });
       }}>
-      {loaded ? <img src={loaded.url} alt={entry.name} draggable={false}
-        style={geometry ? { width: geometry.width, height: geometry.height, translate: `${geometry.x}px ${geometry.y}px` } : { visibility: 'hidden' }}
-        onLoad={event => setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
-        onError={fail} />
-        : image && 'error' in image ? <div role="alert" className="nfc-conflict-compare-message">
+      {sides.map(key => {
+        const data = images[key].image;
+        if (!data || !('url' in data)) return null;
+        const shown = key === showing.side;
+        const frame = photoGeometry(data.natural, viewport, view);
+        return <img key={key} src={data.url} alt={shown ? entry.name : ''} aria-hidden={!shown} draggable={false}
+          style={{ width: frame.width, height: frame.height, translate: `${frame.x}px ${frame.y}px`, visibility: shown ? 'visible' : 'hidden' }}
+          onError={images[key].fail} />;
+      })}
+      {loaded ? <>
+        <span className="nfc-conflict-side-label" aria-live="polite">{labels[showing.side]}</span>
+        <span className="nfc-conflict-scale-label">{Math.round(view.scale * 100)}%</span>
+      </> : image && 'error' in image ? <div role="alert" className="nfc-conflict-compare-message">
           <ConsoleIcon name="image-off" size={23} /><span>{image.error}</span><ConsoleButton size="sm" onClick={retry}>重试</ConsoleButton>
         </div> : <div role="status" className="nfc-conflict-compare-message">
           <ConsoleIcon name="image" size={23} />正在读取图片…
         </div>}
     </div>
     <footer>
-      <span>{[entry.bytes === undefined ? '' : formatBytes(entry.bytes), loaded?.dimensions].filter(Boolean).join(' · ')}</span>
-      <span>{loaded?.format}</span>
+      <div className="nfc-conflict-peer-zoom" role="group" aria-label={labels[side] + '缩放'}>
+        <ConsoleButton size="sm" variant="ghost" aria-label="缩小" disabled={!loaded || view.scale <= 1}
+          leadingIcon={<Minus size={15} />} onClick={() => onZoom(side, view.scale - .25)} />
+        <ConsoleButton size="sm" variant="ghost" aria-label="适应窗口" disabled={!loaded}
+          leadingIcon={<Maximize2 size={14} />} onClick={() => onZoom(side, 1)} />
+        <ConsoleButton size="sm" variant="ghost" aria-label="放大" disabled={!loaded || view.scale >= 3}
+          leadingIcon={<ConsoleIcon name="plus" size={15} />} onClick={() => onZoom(side, view.scale + .25)} />
+      </div>
+      <ConflictHoldButton disabled={!ready || hidden} held={held && ready} side={side} onChange={onHold} />
     </footer>
+    <details className="nfc-conflict-image-facts">
+      <summary>图片信息</summary>
+      <dl><div><dt>大小</dt><dd>{entry.bytes === undefined ? '—' : formatBytes(entry.bytes)}</dd></div>
+        <div><dt>尺寸</dt><dd>{loaded?.dimensions || '—'}</dd></div>
+        <div><dt>格式</dt><dd>{loaded?.format || '—'}</dd></div></dl>
+    </details>
   </section>;
 }
 
@@ -196,7 +232,17 @@ export function OrganizerConflictCompare({ job, unit, source, target, initialSid
   const [active, setActive] = useState(initialSide);
   const [linked, setLinked] = useState(true);
   const [views, setViews] = useState({ source: fitted, target: fitted });
+  const [heldSide, setHeldSide] = useState<ConflictImageSide | null>(null);
+  const images = {
+    source: useConflictImage(job, unit, 'source'),
+    target: useConflictImage(job, unit, 'target'),
+  };
   const view = views[active];
+  const mobileShown = heldSide === active ? opposite[active] : active;
+  /** Release only the pane that owns the hold; preserve the user's active side and both views. */
+  const onHold = useCallback((side: ConflictImageSide, down: boolean) => {
+    setHeldSide(previous => down ? side : previous === side ? null : previous);
+  }, []);
   const unitName = unit.split('/').filter(Boolean).at(-1) ?? unit;
 
   /** Preserve the active side's state when resynchronizing or switching on mobile. */
@@ -208,15 +254,18 @@ export function OrganizerConflictCompare({ job, unit, source, target, initialSid
   }
 
   /** Keep the zoom within the displayed controls and recenter at the fit level. */
-  function zoomBy(scaleDelta: number) {
-    const scale = clamp(view.scale + scaleDelta, 1, 3);
-    changeView(active, scale === 1 ? fitted : { scale });
+  function zoom(side: ConflictImageSide, value: number) {
+    const scale = clamp(value, 1, 3);
+    setActive(side);
+    changeView(side, scale === 1 ? fitted : { scale });
   }
 
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="nfc-v2-dialog-overlay nfc-conflict-compare-overlay" />
-      <Dialog.Content className="nfc-conflict-compare" onCloseAutoFocus={event => {
+      <Dialog.Content className="nfc-conflict-compare" onEscapeKeyDown={event => {
+        if (heldSide !== null) { event.preventDefault(); setHeldSide(null); }
+      }} onCloseAutoFocus={event => {
         if (!opener.isConnected) return;
         event.preventDefault();
         opener.focus({ preventScroll: true });
@@ -225,46 +274,36 @@ export function OrganizerConflictCompare({ job, unit, source, target, initialSid
         if (event.key === '+' || event.key === '=' || event.key === '-' || event.key === '0') {
           event.preventDefault();
           if (event.key === '0') changeView(active, fitted);
-          else zoomBy(event.key === '-' ? -.25 : .25);
+          else zoom(active, view.scale + (event.key === '-' ? -.25 : .25));
         }
       }}>
         <header className="nfc-conflict-compare-heading">
           <span className="nfc-conflict-compare-icon"><Images size={22} strokeWidth={1.8} aria-hidden="true" /></span>
           <div><Dialog.Title>对比冲突图片</Dialog.Title><Dialog.Description>{unitName}</Dialog.Description></div>
+          <ConsoleButton size="sm" className="nfc-conflict-linked" aria-pressed={linked} leadingIcon={<Link2 size={15} aria-hidden="true" />}
+            onClick={() => {
+              if (!linked) setViews(current => ({ source: current[active], target: current[active] }));
+              setLinked(!linked);
+            }}>同步缩放</ConsoleButton>
           <Dialog.Close asChild><ConsoleButton size="sm" variant="ghost" aria-label="关闭图片对照"
             leadingIcon={<ConsoleIcon name="x" size={18} />} /></Dialog.Close>
         </header>
         {isMobile && <div className="nfc-conflict-compare-switch" role="group" aria-label="选择对照图片">
-          {sides.map(side => <button key={side} type="button" aria-pressed={active === side} onClick={() => setActive(side)}>
+          {sides.map(side => <button key={side} type="button" aria-pressed={mobileShown === side} onClick={() => setActive(side)}>
             {side === 'source' ? '拟移动的图片' : '目标已有的图片'}
           </button>)}
         </div>}
         <div className="nfc-conflict-compare-photos">
-          {sides.map(side => <ComparisonPhoto key={side} job={job} unit={unit}
+          {sides.map(side => <ComparisonPhoto key={side} unit={unit} images={images} held={heldSide === side}
+            peer={side === 'source' ? { side: 'target', entry: target } : { side: 'source', entry: source }}
             photo={{ side, entry: side === 'source' ? source : target }} view={views[side]}
             hidden={isMobile && active !== side} mobile={isMobile} active={!linked && active === side}
-            onPan={changeView} onSelect={setActive} />)}
+            onPan={changeView} onSelect={setActive} onHold={onHold} onZoom={zoom} />)}
         </div>
         <footer className="nfc-conflict-compare-controls">
           <small><Hand size={15} strokeWidth={1.8} aria-hidden="true" />
-            {isMobile ? view.scale > 1 ? '从边缘滑动切换图片' : '左右滑动切换图片' : '拖动查看细节'}
+            {isMobile ? view.scale > 1 ? '从边缘滑动切换图片' : '左右滑动切换图片' : '拖动查看细节'} · 按住对照，松开返回
           </small>
-          <div className="nfc-conflict-compare-tools">
-            <ConsoleButton size="sm" aria-pressed={linked} leadingIcon={<Link2 size={15} aria-hidden="true" />}
-              onClick={() => {
-                if (!linked) setViews(current => ({ source: current[active], target: current[active] }));
-                setLinked(!linked);
-              }}>同步缩放</ConsoleButton>
-            <div className="nfc-conflict-compare-zoom">
-              <ConsoleButton size="sm" variant="ghost" aria-label="缩小" disabled={view.scale <= 1}
-                leadingIcon={<Minus size={14} aria-hidden="true" />} onClick={() => zoomBy(-.25)} />
-              <output aria-live="polite">{Math.round(view.scale * 100)}%</output>
-              <ConsoleButton size="sm" variant="ghost" aria-label="放大" disabled={view.scale >= 3}
-                leadingIcon={<ConsoleIcon name="plus" size={15} />} onClick={() => zoomBy(.25)} />
-            </div>
-            <ConsoleButton size="sm" leadingIcon={<Maximize2 size={14} aria-hidden="true" />}
-              onClick={() => changeView(active, fitted)}>适应窗口</ConsoleButton>
-          </div>
           <Dialog.Close asChild><ConsoleButton variant="primary" size="sm">完成</ConsoleButton></Dialog.Close>
         </footer>
       </Dialog.Content>

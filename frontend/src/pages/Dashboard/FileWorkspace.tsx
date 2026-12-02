@@ -16,6 +16,7 @@ import { StoragePreview } from '../../components/ui/StoragePreview';
 import { WorkflowQuickRunSheet } from '../../components/workflows/WorkflowQuickRunSheet';
 import { DirectoryRecentTaskCard, directoryRecentTaskKey } from './DirectoryRecentTask';
 import { WorkspaceBreadcrumbSegment } from './WorkspaceBreadcrumbSegment';
+import { WorkspaceCopyPath } from './WorkspaceCopyPath';
 import { useWorkspaceFileSelection, WorkspaceSelectionActions, WorkspaceSelectionList } from './WorkspaceFileSelection';
 import { canQuickLook, WorkspaceEntries, WorkspaceEntriesLoading, workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
 import { WorkspaceQuickLook } from './WorkspaceQuickLook';
@@ -28,11 +29,10 @@ import { useDisplayPreferences } from '../../contexts/DisplayPreferencesContext'
 import { useResponsive } from '../../hooks/useResponsive';
 import { useTitle } from '../../hooks/useTitle';
 import { useWorkspaceMotionEnabled } from '../../hooks/useWorkspaceMotion';
-import { copyExactText, copyUsingSelection, readClipboardWriter } from '../../utils/clipboard';
 import { formatBytes } from '../../utils/format';
 import { useFileWorkspacePosition } from './useFileWorkspacePosition';
 
-import type { DirectoryItem } from '../../types';
+import type { DirectoryItem, User } from '../../types';
 
 const pageSizes = [25, 50, 100];
 const recentLimit = 8;
@@ -74,6 +74,7 @@ function WorkspaceSearch({ initialValue, onSearch }: { initialValue: string; onS
 }
 
 interface WorkspaceInspectionProps {
+  account: User['id'] | null;
   current: string;
   entry?: DirectoryItem;
   onClose?: () => void;
@@ -106,7 +107,7 @@ function inspectionType(entry: DirectoryItem | undefined) {
 }
 
 /** Keep a readable identity, cover and verified facts in both inspector layouts. */
-function WorkspaceInspection({ current, entry, onClose, titleActions, actions, actionError,
+function WorkspaceInspection({ current, entry, account, onClose, titleActions, actions, actionError,
   storageRoot, overview, recentTask, pointerArea, mobile = false }: WorkspaceInspectionProps) {
   const detailArea = useRef<HTMLDivElement>(null);
   const path = entry?.path ?? current;
@@ -160,8 +161,9 @@ function WorkspaceInspection({ current, entry, onClose, titleActions, actions, a
         {modified && <div className="nfc-file-workspace-detail-fact"><dt>修改时间</dt><dd>
           <time dateTime={modified.iso} title={modified.label}>{onClose ? modified.label.slice(0, 16) : modified.label}</time>
         </dd></div>}
-        <div><dt>所在路径</dt><dd><CodePath value={path} copy={Boolean(onClose) || !directory} /></dd></div>
+        <div><dt>所在路径</dt><dd><CodePath value={path} copy={false} /></dd></div>
       </dl>
+      <WorkspaceCopyPath key={JSON.stringify(['path-copy', account, path])} path={path} account={account} />
       {recentTask}
     </div>
     {actions && <footer className="nfc-file-workspace-detail-actions">{actions}</footer>}
@@ -209,31 +211,6 @@ function FileDetailBackdrop({ directory, entries, selection, workspace }: {
       </div>
     </div>
   </div>;
-}
-
-/** Keep clipboard feedback on the action that copied this exact filesystem path. */
-function CopyWorkspacePath({ path }: { path: string }) {
-  const [result, setResult] = useState<'copied' | 'failed' | 'unsupported'>();
-  const control = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (result !== 'copied') return;
-    const timer = setTimeout(() => setResult(undefined), 2200);
-    return () => clearTimeout(timer);
-  }, [result]);
-  async function copy() {
-    setResult(await copyExactText(path, {
-      writer: readClipboardWriter(() => navigator.clipboard),
-      fallback: value => copyUsingSelection(value, control.current?.closest<HTMLElement>('.nfc-overflow-panel') ?? undefined),
-    }));
-  }
-  return <>
-    <ConsoleButton ref={control} size="sm" variant="ghost" className="nfc-file-workspace-copy-action" title={result === 'copied' ? '已复制完整路径' : undefined}
-      onClick={() => { void copy(); }} leadingIcon={<ConsoleIcon name={result === 'copied' ? 'check' : 'copy'} size={16} />}>
-      复制完整路径
-    </ConsoleButton>
-    <span className="nfc-file-workspace-path-status" role="status">{result === 'copied' ? '已复制完整路径' : ''}</span>
-    {result && result !== 'copied' && <span className="nfc-file-workspace-copy-error" role="alert">复制失败，请手动选择路径</span>}
-  </>;
 }
 
 /** Browse directories and retain selection, search, and pagination in browser history. */
@@ -544,17 +521,16 @@ export function FileWorkspace() {
       </> : openOverview}
     </section>
   </div>;
-  const extraActions = directoryInspection && inspectedPath &&
+  const extraActions = directoryInspection && inspectedPath && favorites.isSuccess &&
     <ConsoleOverflowActions key={inspectedPath} placement={isDesktop ? 'top' : 'bottom'}>{() => <>
-      {favorites.isSuccess && <ConsoleButton size="sm" variant="ghost" aria-pressed={Boolean(favoriteItem)} disabled={favorite.isPending}
+      <ConsoleButton size="sm" variant="ghost" aria-pressed={Boolean(favoriteItem)} disabled={favorite.isPending}
         leadingIcon={<ConsoleIcon name="star" size={16} />}
         onClick={() => favorite.mutate({ path: inspectedPath, existing: favoriteItem })}>
         {favoriteItem ? '取消收藏' : '收藏目录'}
-      </ConsoleButton>}
+      </ConsoleButton>
       {favorite.isError && favorite.variables?.path === inspectedPath && <p className="nfc-file-workspace-copy-error" role="alert">
         {getStructuredApiError(favorite.error).message}
       </p>}
-      <CopyWorkspacePath path={inspectedPath} />
     </>}</ConsoleOverflowActions>;
   const inspectionActions = directoryInspection && inspectedPath ? <>
     {selection && <ConsoleButton size="sm" variant={isDesktop ? 'primary' : 'secondary'} onClick={() => openDirectory(inspectedPath)}
@@ -562,13 +538,8 @@ export function FileWorkspace() {
     <Link className="nfc-file-workspace-action" to={organizerLink(inspectedPath)} state={returnState} onClick={savePosition}>
       <ConsoleIcon name="layers" size={16} /> 预览整理
     </Link>
-  </> : selection && (isMobile || quickLookEntries.includes(selection)) ? <>
-    {quickLookEntries.includes(selection) && <ConsoleButton variant="primary" size="sm"
-      leadingIcon={<ConsoleIcon name="image" size={16} />} onClick={() => openQuickLook(selection)}>快速查看</ConsoleButton>}
-    {isMobile && <ConsoleOverflowActions key={selection.path} label="更多">
-      {() => <CopyWorkspacePath path={selection.path} />}
-    </ConsoleOverflowActions>}
-  </> : null;
+  </> : selection && quickLookEntries.includes(selection) ? <ConsoleButton variant="primary" size="sm"
+    leadingIcon={<ConsoleIcon name="image" size={16} />} onClick={() => openQuickLook(selection)}>快速查看</ConsoleButton> : null;
 
   const cachedOverview = canReadOverview ? directoryOverview.data?.overview : undefined;
   const actualOverview = (isDesktop ? keepDesktopInspection : showInspectionSheet) ? cachedOverview : undefined;
@@ -582,7 +553,7 @@ export function FileWorkspace() {
       onClick={() => favorite.mutate({ path: inspectedPath, existing: favoriteItem })}>
       <ConsoleIcon name="star" size={16} />
     </button>;
-  const inspection = current && <WorkspaceInspection current={current} entry={selection}
+  const inspection = current && <WorkspaceInspection current={current} entry={selection} account={ownerId}
     overview={actualOverview} titleActions={inspectorFavorite}
     recentTask={overviewRequested && ownerId !== null && inspectedPath &&
       <DirectoryRecentTaskCard key={JSON.stringify([ownerId, inspectedPath])} path={inspectedPath} account={String(ownerId)}
@@ -768,7 +739,8 @@ export function FileWorkspace() {
           </div>
           {multi.files ? <>
             {currentQuery.data && currentQuery.data.total > pageSize && pagination}
-            <WorkspaceSelectionActions onRemove={file => multi.change([file], false)} selected={multi.files} directory={current ?? ''} mobile={isMobile}
+            <WorkspaceSelectionActions onRemove={multi.removeFromReview} receipt={multi.receipt} onUndo={multi.restoreRemoval} onExpire={multi.clearReceipt}
+              selected={multi.files} directory={current ?? ''} mobile={isMobile}
               disabled={!current || awaitingListing || currentQuery.isError} fileWorkspaceReturn={fileWorkspaceReturn}
               onClear={() => {
                 multi.clear();

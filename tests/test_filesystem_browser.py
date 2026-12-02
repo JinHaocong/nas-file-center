@@ -123,6 +123,81 @@ def test_pasted_directory_preserves_names_and_rejects_non_directory_matches(tmp_
         "matches": [{"path": str(disk), "root": str(disk), "alias": None}]}
 
 
+def test_copy_formats_follow_the_closest_configured_mount_and_roundtrip(tmp_path):
+    app, disk, settings = _create_test_app(tmp_path, allow_mutation=False)
+    album = disk / "Else" / "2611"
+    album.mkdir(parents=True)
+    picture = album / " 旅行 #1 & 2 .JPG "
+    picture.write_bytes(b"sample")
+    client = _get_auth_client(app)
+    route = "/api/filesystem/path-formats"
+
+    def formats(path):
+        reply = client.get(route, params={"path": str(path)})
+        assert reply.status_code == 200, reply.text
+        assert "no-store" in reply.headers["cache-control"]
+        return reply.json()
+
+    assert formats(album) == {"container_path": str(album), "nas_path": None}
+    settings.directory_mount_aliases = {"SATA": str(disk), "照片盘": str(disk), "当月": str(album)}
+    assert formats(disk) == {"container_path": str(disk), "nas_path": "SATA"}
+    assert formats(disk / "Else")["nas_path"] == "SATA/Else"
+    assert formats(album)["nas_path"] == "当月"
+    assert formats(picture) == {"container_path": str(picture), "nas_path": "当月/ 旅行 #1 & 2 .JPG "}
+    # A stale mount that was replaced by a file cannot act as a directory alias.
+    settings.directory_mount_aliases["旧挂载"] = str(picture)
+    assert formats(picture)["nas_path"] == "当月/ 旅行 #1 & 2 .JPG "
+    sibling = album.with_name("26110")
+    sibling.mkdir()
+    for directory in [disk, disk / "Else", album, sibling]:
+        nas_path = formats(directory)["nas_path"]
+        reply = client.get("/api/filesystem/resolve-directory", params={"path": nas_path})
+        assert [row["path"] for row in reply.json()["matches"]] == [str(directory)]
+    assert formats(sibling)["nas_path"] == "SATA/Else/26110"
+    assert TestClient(app).get(route, params={"path": str(album)}).status_code == 401
+
+
+def test_copy_formats_reject_unavailable_or_reserved_items(tmp_path):
+    app, disk, settings = _create_test_app(tmp_path, allow_mutation=False)
+    private = disk / "私有配置"
+    private.mkdir()
+    settings.config_dir = private
+    settings.quarantine_root.mkdir()
+    inside = disk / "作品"
+    inside.mkdir()
+    (disk / "跳转").symlink_to(inside, target_is_directory=True)
+    (disk / "链接").symlink_to(inside / "原图.jpg")
+    (inside / "原图.jpg").write_bytes(b"sample")
+    special = disk / "pipe"
+    os.mkfifo(special)
+    client = _get_auth_client(app)
+    for path in [private, settings.quarantine_root, tmp_path, disk / "跳转", disk / "跳转/原图.jpg",
+                 disk / "链接", disk / "不存在", special, f"{disk}/../data", f"{disk}//作品", "SATA/Else/2611"]:
+        response = client.get("/api/filesystem/path-formats", params={"path": str(path)})
+        assert response.status_code == 404, (path, response.text)
+        assert "nas_path" not in response.json()
+        assert "no-store" in response.headers.get("cache-control", "")
+
+
+def test_copy_formats_transient_storage_error_can_be_retried(tmp_path, monkeypatch):
+    import errno
+    from app import filesystem_location
+
+    app, disk, _ = _create_test_app(tmp_path, allow_mutation=False)
+    client = _get_auth_client(app)
+    endpoint = "/api/filesystem/path-formats"
+    params = {"path": str(disk)}
+
+    def unavailable(_directory):
+        raise OSError(errno.EIO, "temporary storage failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(filesystem_location, "_open_directory_nofollow", unavailable)
+        response = client.get(endpoint, params=params)
+        assert response.status_code == 503 and "no-store" in response.headers.get("cache-control", "")
+    assert client.get(endpoint, params=params).json() == {"container_path": str(disk), "nas_path": None}
+
+
 def test_directory_recent_task_matches_path_segments_and_returns_exact_batch_id(tmp_path: Path):
     app, data_dir, _ = _create_test_app(tmp_path, allow_mutation=False)
     directory = (data_dir / '相册 %_').resolve()

@@ -18,7 +18,7 @@ from app.batch.directory_compare import compare_directories, verify_directory_pa
 from app.exceptions import PlanStaleError
 from app.execution.luolcy_assignment import LUOLCY_ASSIGNMENT_KIND
 from app.filesystem_overview import directory_overview
-from app.filesystem_location import resolve_directory
+from app.filesystem_location import path_formats, resolve_directory
 from app.filters.schema import FilterPreviewRequest, FilterPreviewResponse
 from app.filters.validation import FilterValidationError
 from app.resource_control import ResourcePolicyValidationError
@@ -580,6 +580,19 @@ def resolve_pasted_directory(request: Request, response: Response, path: str = Q
         return {"matches": resolve_directory(path, scope, request.app.state.settings)}
     except OSError as exc:
         raise HTTPException(503, "暂时无法核对挂载目录，请稍后重试") from exc
+
+
+@router.get("/filesystem/path-formats")
+def filesystem_path_formats(request: Request, response: Response, path: str = Query(min_length=1, max_length=4096)):
+    headers = {"Cache-Control": "private, no-store"}
+    response.headers.update(headers)
+    try:
+        result = path_formats(path, request.app.state.settings)
+    except OSError as exc:
+        raise HTTPException(503, "暂时无法读取路径格式，请稍后重试", headers=headers) from exc
+    if result is None:
+        raise HTTPException(404, "路径不可用", headers=headers)
+    return result
 
 
 @router.get("/filesystem/directory-overview")

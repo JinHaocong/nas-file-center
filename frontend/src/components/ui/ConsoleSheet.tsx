@@ -52,7 +52,7 @@ export const ConsoleSheet: React.FC<Props> = ({
           aria-busy={dismissDisabled || undefined}
           onEscapeKeyDown={event => {
             // Let an open secondary-actions panel consume Escape before its sheet.
-            if (dismissDisabled || document.activeElement?.closest('.nfc-overflow-actions[data-open]')) event.preventDefault();
+            if (dismissDisabled || document.activeElement?.closest('.nfc-overflow-actions[data-open], .nfc-workspace-path-copy[data-open]')) event.preventDefault();
           }}
           onPointerDownOutside={event => { if (dismissDisabled) event.preventDefault(); }}
           onOpenAutoFocus={event => {
