@@ -6,11 +6,12 @@ interface PathBreadcrumbProps {
   currentPath: string;
   allowedRoots?: string[];
   onNavigate: (path: string) => void;
+  renderSegment?: (segment: { name: string; path: string }, parent: string, current: boolean) => React.ReactNode;
 }
 
 /** Breadcrumb navigation derives only from the server-reported allowed roots. */
 export const PathBreadcrumb: React.FC<PathBreadcrumbProps> = ({
-  currentPath, allowedRoots = [], onNavigate,
+  currentPath, allowedRoots = [], onNavigate, renderSegment,
 }) => {
   const location = buildDirectoryBreadcrumb(currentPath, allowedRoots);
   if (!location) return null;
@@ -37,8 +38,10 @@ export const PathBreadcrumb: React.FC<PathBreadcrumbProps> = ({
       )}
       {location.segments.map((segment, index) => (
         <React.Fragment key={segment.path}>
-          <ConsoleIcon name="chevron-right" size={13} className="nfc-v2-breadcrumb-separator" />
-          {index === location.segments.length - 1 ? (
+          {renderSegment ? <span className="nfc-sibling-separator" aria-hidden="true">/</span>
+            : <ConsoleIcon name="chevron-right" size={13} className="nfc-v2-breadcrumb-separator" />}
+          {renderSegment ? renderSegment(segment, location.segments[index - 1]?.path ?? location.baseRoot,
+            index === location.segments.length - 1) : index === location.segments.length - 1 ? (
             <span className="nfc-path-breadcrumb-current" aria-current="location">
               {segment.name}
             </span>

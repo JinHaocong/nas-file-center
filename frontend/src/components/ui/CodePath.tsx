@@ -5,7 +5,7 @@ import { copyExactText, copyUsingSelection, readClipboardWriter } from '../../ut
 interface CodePathProps {
   value?: string | null;
   /** An optional reading label. The title and clipboard always use the full value. */
-  displayValue?: string;
+  displayValue?: React.ReactNode;
   muted?: boolean;
   copy?: boolean;
 }

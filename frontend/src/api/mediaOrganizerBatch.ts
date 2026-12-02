@@ -38,6 +38,18 @@ interface MediaPreviewConflict {
 
 type OrganizerMappingKind = MediaKind | 'Directory';
 
+export interface DirectoryFlow {
+  source: string;
+  target: string;
+  counts: Partial<Record<OrganizerMappingKind, number>>;
+}
+
+export interface DirectoryFlowReport {
+  unit: string;
+  relations: DirectoryFlow[];
+  too_many_relations: boolean;
+}
+
 export interface MediaBatchPreviewUnit {
   unit: string;
   status: MediaUnitStatus;
@@ -55,6 +67,7 @@ export interface MediaBatchPreviewUnit {
   recycle_reason?: 'url_shortcut' | 'links_only' | 'promotion' | 'text_file';
   total_proposals: number;
   mapping_id: string | null;
+  mapping_cursor?: string;
   loose_id?: string;
   contents_cursor?: string;
   conflicts: MediaPreviewConflict[];
@@ -271,6 +284,9 @@ export const mediaOrganizerBatchApi = {
     api.get<MediaMappingPage>(
       `${base}/previews/${id}/mappings/${encodeURIComponent(mappingId)}?${pagination(page, pageSize)}`,
     ),
+  /** Read one selected unit's directory-to-directory counts from its complete stored mapping. */
+  getDirectoryFlows: (id: OrganizerJobId, unit: string, cursor: string) =>
+    api.get<DirectoryFlowReport>(`${base}/previews/${id}/directory-flows?${new URLSearchParams({ unit, cursor })}`),
   /** Read the files directly inside one author directory and its existing package choices. */
   getLooseFiles: (id: OrganizerJobId, looseId: string, page: number, pageSize: number) =>
     api.get<MediaLooseFilesPage>(

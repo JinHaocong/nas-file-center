@@ -163,7 +163,7 @@ export function WorkspaceSelectionActions({ selected, directory, mobile, disable
     </div>
     {paths.length > 0 && <div className="nfc-file-check-buttons">{!mobile && copyButton}
       {disabled ? <ConsoleButton variant="primary" size="sm" disabled>批量重命名</ConsoleButton> :
-        <Link to="/rename?mode=selected" state={{ fileWorkspaceReturn, workspaceRename: { directory, paths } }} onClick={onNavigate}
+        <Link to="/rename?mode=selected" state={{ fileWorkspaceReturn, workspaceRename: { directory, paths, sizes: files.map(file => file.size ?? null) } }} onClick={onNavigate}
           className="nfc-file-check-rename">批量重命名</Link>}
       <ConsoleOverflowActions placement="top">{close => <>
         {mobile && copyButton}

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
 import { DirectoryPicker } from '../src/components/DirectoryPicker';
@@ -221,6 +221,38 @@ async function openBatch(location: string, page = <BatchPage />,
   return { view, client, dispose: () => { view.unmount(); client.clear(); } };
 }
 
+test('directory trees show the complete split and reverse lookup by actual folder path', async t => {
+  const camera = readyUnit.unit + '/相机原图', phone = readyUnit.unit + '/手机补拍';
+  const p = readyUnit.unit + '/P [200 760MiB]', p1 = readyUnit.unit + '/P_1 [60 212MiB]';
+  const unit = { ...readyUnit, status: 'ready' as const, mapping_cursor: '9007199254740995',
+    sample_moves: [{ source: camera + '/cover.jpg', target: p + '/001.jpg', kind: 'P' as const, bytes: 15 }],
+    groups: [{ name: 'P [200 760MiB]', destination: p, count: 200, bytes: 1024 }] };
+  const requests: URL[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(new URL(url, 'https://synthetic.test'));
+    return Response.json({ unit: unit.unit, too_many_relations: false, relations: [
+      { source: camera, target: p, counts: { P: 200 } }, { source: camera, target: p1, counts: { P: 36 } },
+      { source: phone, target: p1, counts: { P: 24 } },
+    ] });
+  });
+  const { view, client } = await openBatch('/batch', <MediaOrganizerPreviewReport
+    preview={{ ...preview, units: [unit] }} selected={unit} onSelect={() => {}} onDetails={() => {}}
+    action={null} footer={null}>{null}</MediaOrganizerPreviewReport>);
+  t.after(() => { act(() => view.unmount()); client.clear(); });
+  await waitForRenderedText(view, '236 张');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].pathname, `/api/media-organizer/previews/${previewId}/directory-flows`);
+  assert.equal(requests[0].searchParams.get('cursor'), '9007199254740995');
+  assert.equal(requests[0].searchParams.get('unit'), unit.unit);
+  const nodes = () => view.root.findAllByType('button').filter(node => node.props['data-flow-path']);
+  assert.deepEqual(nodes().filter(n => n.props['data-linked']).map(n => n.props['data-flow-path']), [p, p1]);
+  act(() => nodes().find(n => n.props['data-flow-path'] === p1)!.props.onClick());
+  assert.deepEqual(nodes().filter(n => n.props['data-linked']).map(n => n.props['data-flow-path']), [camera, phone]);
+  assert.match(JSON.stringify(view.toJSON()), /相机原图 36 张/);
+  assert.match(JSON.stringify(view.toJSON()), /手机补拍 24 张/);
+  assert.equal(requests.length, 1);
+});
+
 test('scan panel shows the active stage and cumulative work as the preview updates', async t => {
   const pending = { ...preview, units: [], summary: null, filtered_total: 0 };
   let response = Response.json({ ...pending, status: 'queued', progress: { current: 0, total: 0, message: '等待扫描' } });
@@ -242,7 +274,8 @@ test('scan panel shows the active stage and cumulative work as the preview updat
   const output = JSON.stringify(view.toJSON());
   assert.doesNotMatch(output, /等待扫描|扫描附带文件|进度未知|ETA/);
   assert.equal(view.root.findByProps({ title: selection + '/author/package' }).children.join(''), 'author/package');
-  assert.deepEqual(view.root.findAllByType('dd').map(node => node.children.join('')), ['34', '47', '128', '28', '2', '4']);
+  assert.deepEqual(view.root.findAllByType('dd').map(node => node.children.join('')), ['34', '128', '28', '2', '4']);
+  assert.match(output, /本阶段已访问目录 47/);
   assert.match(output, /已用时/);
   assert.match(output, /最近更新/);
 });
@@ -259,6 +292,73 @@ test('scan panel reports scanned units for running previews without detailed sca
   assert.match(output, /已扫描单元/);
   assert.match(output, /3,750/);
   assert.doesNotMatch(output, /等待扫描|进度未知|ETA|已用时/);
+});
+
+test('a live scan folds into a receipt in place, then opens its actionable previews', async t => {
+  let done = false;
+  const visited: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    visited.push(url);
+    const summary = { ...preview.summary, ready_count: 4, recycle_count: 1, blocked_count: 2, unit_count: 6 };
+    return Response.json(done ? { ...preview, summary } : { ...preview, units: [], summary: null, status: 'running' });
+  });
+  const { view, client, dispose } = await openBatch(`/batch?operation=media-organize&preview=${previewId}`);
+  t.after(() => act(dispose));
+  await waitForRenderedText(view, '正在扫描目录');
+  const scan = view.root.findByProps({ 'aria-label': '目录扫描进度' });
+  done = true;
+  await act(async () => { await client.refetchQueries({ queryKey: ['mediaOrganizerPreview'] }); });
+  await waitForRenderedText(view, '扫描完成');
+  assert.ok(view.root.findByProps({ 'aria-label': '目录扫描进度' }) === scan, 'the scan header stays mounted');
+  const receipt = scan.findByProps({ 'aria-label': '扫描结果摘要' });
+  for (const text of ['3 个待整理', '2 个冲突', '1 个待回收']) {
+    assert.ok(receipt.findAll(node => node.children.includes(text)).length, text);
+  }
+  assert.equal(view.root.findByProps({ 'data-preview-filter': 'ready' }).props['aria-pressed'], true);
+  assert.ok(visited.some(url => url.includes('status_filter=ready')));
+  assert.equal(view.root.findAllByType('aside').filter(node => node.props['aria-label'] === '整理详情').length, 0);
+});
+
+test('only a completed preview can show the completed scan receipt', async t => {
+  let response = { ...preview, summary: null, units: [], status: 'failed', error: '挂载目录无法读取' } as MediaBatchPreview;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  const { view, client, dispose } = await openBatch(`/batch?operation=media-organize&preview=${previewId}`);
+  t.after(() => act(dispose));
+  await waitForRenderedText(view, '挂载目录无法读取');
+  assert.equal(view.root.findAllByProps({ 'aria-label': '扫描结果摘要' }).length, 0);
+  response = { ...preview, units: [], filtered_total: 0, error: null, summary: {
+    ...preview.summary, ready_count: 0, blocked_count: 0, unit_count: 0, file_count: 0,
+  } };
+  await act(async () => { await client.refetchQueries({ queryKey: ['mediaOrganizerPreview'] }); });
+  await waitForRenderedText(view, '未发现整理单元');
+  assert.equal(view.root.findAllByProps({ 'aria-label': '扫描结果摘要' }).length, 1);
+  assert.equal(view.root.findAllByProps({ 'aria-label': '确认整理全部' }).length, 0);
+});
+
+test('switching previews drops the watched scan and its initial conflict filter', async t => {
+  const second = '9007199254740998';
+  let done = false;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes(`/previews/${second}?`)) return Response.json({ ...preview, job_id: second });
+    return Response.json(done ? { ...preview, summary: { ...preview.summary, ready_count: 0, blocked_count: 2 } }
+      : { ...preview, units: [], summary: null, status: 'running' });
+  });
+  const next = `/batch?operation=media-organize&preview=${second}`;
+  const { view, client, dispose } = await openBatch(`/batch?operation=media-organize&preview=${previewId}`,
+    <><Link to={next}>打开另一预览</Link><BatchPage /></>);
+  t.after(() => act(dispose));
+  await waitForRenderedText(view, '正在扫描目录');
+  done = true;
+  await act(async () => { await client.refetchQueries({ queryKey: ['mediaOrganizerPreview'] }); });
+  await waitForRenderedText(view, '2 个冲突');
+  assert.equal(view.root.findByProps({ 'data-preview-filter': 'blocked' }).props['aria-pressed'], true);
+  const link = view.root.findByProps({ href: next });
+  await act(async () => {
+    link.props.onClick({ button: 0, preventDefault() {} });
+    await settle();
+  });
+  await waitForRenderedText(view, '1 个冲突');
+  assert.equal(view.root.findByProps({ 'data-preview-filter': 'all' }).props['aria-pressed'], true);
 });
 
 test('a scan keeps its last known stage and counters across a failed connection', async t => {
@@ -279,7 +379,8 @@ test('a scan keeps its last known stage and counters across a failed connection'
   disconnected = true;
   await act(async () => { await client.refetchQueries({ queryKey: ['mediaOrganizerPreview'] }); });
   await waitForRenderedText(view, '正在重新连接');
-  assert.match(JSON.stringify(view.toJSON()), /扫描 Luolcy 目录.*6,002/);
+  assert.ok(JSON.stringify(view.toJSON()).includes('扫描 Luolcy 目录'));
+  assert.ok(JSON.stringify(view.toJSON()).includes('6,002'));
   assert.equal(view.root.findByProps({ title: selection + '/Luolcy/摄影' }).children.join(''), 'Luolcy/摄影');
   disconnected = false;
   current = 6148;

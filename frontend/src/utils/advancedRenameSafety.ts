@@ -3,6 +3,7 @@ import type { RenameProposal } from '../types';
 export interface WorkspaceRenameSelection {
   directory: string;
   paths: string[];
+  sizes?: (number | null)[];
 }
 
 /** Accept the complete sibling-file selection, preserving spaces and punctuation in NAS filenames. */
@@ -19,6 +20,11 @@ export function workspaceRenameSelection(state: unknown): WorkspaceRenameSelecti
     const name = path.slice(prefix.length);
     return !name || name === '.' || name === '..' || name.includes('/') || name.includes('\0');
   }) || new Set(paths).size !== paths.length) return;
+  const sizes = 'sizes' in selection ? selection.sizes : undefined;
+  if (Array.isArray(sizes) && sizes.length === paths.length
+      && sizes.every(size => size === null || (Number.isSafeInteger(size) && size >= 0))) {
+    return { directory, paths, sizes };
+  }
   return { directory, paths };
 }
 

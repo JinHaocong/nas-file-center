@@ -519,7 +519,9 @@ test('file multi-select carries only checked regular files into rename and updat
   check(files[0].name);
   check(files[2].name, true);
   assert.equal(view.root.findAllByProps({ 'aria-label': '选择 子目录' }).length, 0);
-  assert.deepEqual(rename().props.state.workspaceRename, { directory: root, paths: files.map(file => file.path) });
+  assert.deepEqual(rename().props.state.workspaceRename, {
+    directory: root, paths: files.map(file => file.path), sizes: files.map(file => file.size),
+  });
   assert.match(JSON.stringify(view.toJSON()), /6.00 KB/);
   check(files[1].name);
   assert.deepEqual(rename().props.state.workspaceRename.paths, [files[0].path, files[2].path]);
@@ -582,4 +584,99 @@ test('checked files survive pagination and an explicit rename return, and a chan
   replaced = true;
   await act(async () => { await query.invalidateQueries({ queryKey: ['filesystem', 'workspace'] }); await settle(); });
   assert.deepEqual(rename().props.state.workspaceRename.paths, [first.path]);
+});
+
+test('breadcrumb sibling switcher loads only the opened parent and navigates to the exact sibling without stale page data', async t => {
+  const month = root + '/Else/2611';
+  const current = month + '/261123';
+  const sibling = month + '/261122';
+  const directory = (name: string) => ({ name, type: 'directory' as const, path: month + '/' + name });
+  const calls: string[] = [];
+  let pageTwoFails = true;
+  t.mock.method(filesystemApi, 'listDirectory', async (path?: string, foldersOnly = true, page = 1, pageSize = 50) => {
+    if (foldersOnly) {
+      calls.push(`${path} ${page}`);
+      if (page === 2 && pageTwoFails) throw new Error('temporarily offline');
+      assert.equal(path, month);
+      return { path, items: page === 1 ? [directory('261123')] : [directory('261122')],
+        page, page_size: pageSize, total: pageSize + 1, has_more: page === 1, allowed_roots: [root] };
+    }
+    return { path: path ?? root, parent: month, items: [{ name: '当日素材-' + path?.slice(-2), path: path + '/素材', type: 'file' as const }],
+      page, page_size: pageSize, total: 1, has_more: false, allowed_roots: [root] };
+  });
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { title: '' }) });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 390 }) });
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount()); cache.clear();
+    Reflect.deleteProperty(globalThis, 'document'); Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard?' + new URLSearchParams({ directory: current })]}>
+      <QueryClientProvider client={cache}><DashboardPage /></QueryClientProvider></MemoryRouter>);
+    await settle();
+  });
+  await waitForRenderedFile(view, '当日素材-23');
+  assert.deepEqual(calls, [], 'closed siblings do not start a directory scan');
+  const dayTrigger = view.root.findByProps({ type: 'button', 'aria-label': '切换 261123 的同级日期' });
+  await act(async () => { dayTrigger.props.onClick(); await settle(); });
+  await waitForRenderedFile(view, '同级目录下一页');
+  const nav = view.root.findByProps({ role: 'group', 'aria-label': '同级日期' });
+  assert.equal(nav.findByProps({ 'data-sibling-path': current }).props['aria-current'], 'true');
+  assert.deepEqual(calls, [month + ' 1']);
+  await act(async () => { nav.findByProps({ 'aria-label': '同级目录下一页' }).props.onClick(); await settle(); });
+  await waitForRenderedFile(view, '重试读取同级目录');
+  assert.equal(nav.findAllByProps({ 'data-sibling-path': current }).length, 0);
+  pageTwoFails = false;
+  await act(async () => { nav.findByProps({ 'aria-label': '重试读取同级目录' }).props.onClick(); await settle(); });
+  await waitForRenderedFile(view, '11 月 22 日');
+  act(() => nav.findByProps({ 'data-sibling-path': sibling }).props.onClick());
+  await waitForRenderedFile(view, '当日素材-22');
+  assert.equal(view.root.findAllByProps({ role: 'group', 'aria-label': '同级日期' }).length, 0);
+  assert.deepEqual(calls, [month + ' 1', month + ' 2', month + ' 2']);
+});
+
+test('sibling navigation stays inside the nearest allowed root and keeps generic directory names literal', async t => {
+  const subtree = root + '/归档资料';
+  const work = subtree + '/山野短片';
+  const next = subtree + '/海边 & 旅行 ';
+  const reads: string[] = [];
+  t.mock.method(filesystemApi, 'listDirectory', async (path: string, directoriesOnly: boolean) => {
+    const rows = directoriesOnly ? [
+      { name: '海边 & 旅行 ', path: next, type: 'directory' as const },
+      { name: '不在当前层', path: root + '/不在当前层', type: 'directory' as const },
+    ] : [{ name: path === next ? '海岸.jpg' : '树林.jpg', path: path + '/图.jpg', type: 'file' as const }];
+    if (directoriesOnly) reads.push(path);
+    return { path, items: rows, parent: path === subtree ? null : subtree, page: 1, page_size: 50,
+      total: rows.length, has_more: false, allowed_roots: [root, subtree] };
+  });
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { title: '' }) });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 390 }) });
+  let view!: ReactTestRenderer;
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  t.after(() => {
+    act(() => view?.unmount()); cache.clear();
+    Reflect.deleteProperty(globalThis, 'document'); Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard?' + new URLSearchParams({ directory: work })]}>
+      <QueryClientProvider client={cache}><DashboardPage /></QueryClientProvider></MemoryRouter>);
+    await settle();
+  });
+  await waitForRenderedFile(view, '树林.jpg');
+  const crumbs = view.root.findByProps({ 'aria-label': '目录位置' });
+  assert.deepEqual(crumbs.findAllByType('button').filter(node => node.props['aria-controls'] || node.props['aria-expanded'] !== undefined)
+    .map(node => node.props['aria-label']), ['切换 山野短片 的同级目录']);
+  await act(async () => { crumbs.findByProps({ 'aria-label': '切换 山野短片 的同级目录' }).props.onClick(); await settle(); });
+  await waitForRenderedFile(view, '海边 & 旅行 ');
+  const menu = crumbs.findByProps({ role: 'group' });
+  const options = menu.findAllByType('button').filter(node => node.props['data-sibling-path']);
+  assert.deepEqual(options.map(option => option.props['data-sibling-path']), [next]);
+  assert.deepEqual(reads, [subtree]);
+  act(() => options[0].props.onClick());
+  await waitForRenderedFile(view, '海岸.jpg');
+  assert.equal(view.root.findByType('h1').children[0], '海边 & 旅行 ');
 });

@@ -34,6 +34,16 @@ def test_exact_duplicate_work_title_keeps_the_version_and_volume_boundaries(tmp_
 
     preview = _preview(client, settings, author)
     assert preview["summary"]["ready_count"] == 1
+    if with_volumes:
+        row, = [row for row in preview["units"] if row["status"] == "ready"]
+        response = client.get(f"/api/media-organizer/previews/{preview['job_id']}/directory-flows",
+                              params={"unit": row["unit"], "cursor": row["mapping_cursor"]})
+        assert response.status_code == 200, response.text
+        assert {(edge["source"], edge["target"]): edge["counts"] for edge in response.json()["relations"]} == {
+            (str(inner / "1"), str(outer / "1")): {"Directory": 1},
+            (str(inner / "2"), str(outer / "2")): {"Directory": 1},
+            (str(inner), str(outer)): {"V": 1},
+        }
     job_id = _batch(client, preview)
     assert _run_next(settings, job_id)
     result = client.get(f"/api/media-organizer/batches/{job_id}").json()

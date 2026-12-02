@@ -33,6 +33,7 @@ const previewFilters: readonly [MediaPreviewFilter, string][] = [
 ];
 
 interface FilterHighlight { x: number; y: number; width: number; height: number }
+const primaryFilters = new Set<MediaPreviewFilter>(['ready', 'blocked', 'already_organized']);
 
 interface ReviewedBatch {
   previewId: OrganizerJobId;
@@ -42,18 +43,19 @@ interface ReviewedBatch {
 }
 
 /** Measure the current button so the active surface follows filtering and responsive wrapping. */
-function OrganizerFilters({ value, counts, onChange, disabled }: {
+function OrganizerFilters({ value, counts, onChange, disabled, hasRecycle }: {
   value: MediaPreviewFilter;
   counts: Record<MediaPreviewFilter, number | undefined>;
   onChange: (filter: MediaPreviewFilter) => void;
   disabled: boolean;
+  hasRecycle: boolean;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const active = useRef<HTMLButtonElement>(null);
   const more = useRef<HTMLDetailsElement>(null);
   const [highlight, setHighlight] = useState<FilterHighlight | null>(null);
   const hasUnassigned = Boolean(counts.needs_assignment) || value === 'needs_assignment';
-  const primary = value === 'all' || value === 'blocked';
+  const primary = primaryFilters.has(value);
   const options = previewFilters.filter(([key]) => key !== 'needs_assignment' || hasUnassigned);
 
   useLayoutEffect(() => {
@@ -73,7 +75,7 @@ function OrganizerFilters({ value, counts, onChange, disabled }: {
     observer.observe(container);
     for (const candidate of container.querySelectorAll('button')) observer.observe(candidate);
     return () => observer.disconnect();
-  }, [value]);
+  }, [value, counts.ready, counts.blocked, counts.already_organized, hasRecycle]);
 
   /** Select from the main filters or close the expanded list after choosing a secondary status. */
   function filterButton([key, label]: (typeof previewFilters)[number], isPrimary: boolean) {
@@ -85,7 +87,7 @@ function OrganizerFilters({ value, counts, onChange, disabled }: {
         }
         onChange(key);
       }}>
-      {label} <span>{counts[key] ?? 0}</span>
+      {key === 'ready' && !hasRecycle ? '待整理' : label} <span>{counts[key] ?? 0}</span>
     </button>;
   }
 
@@ -95,14 +97,14 @@ function OrganizerFilters({ value, counts, onChange, disabled }: {
       {primary && highlight && <span aria-hidden="true" className="nfc-organizer-filter-highlight" style={{
         width: highlight.width, height: highlight.height, transform: `translate(${highlight.x}px, ${highlight.y}px)`,
       }} />}
-      {options.filter(([key]) => key === 'all' || key === 'blocked').map(option => filterButton(option, true))}
+      {options.filter(([key]) => primaryFilters.has(key)).map(option => filterButton(option, true))}
     </div>
     <details ref={more} className="nfc-organizer-more-filters">
       <summary><ConsoleIcon name="sliders" size={14} />
         {primary ? '更多筛选' : options.find(([key]) => key === value)?.[1]}
       </summary>
       <div className="nfc-organizer-workspace-filters">
-        {options.filter(([key]) => key !== 'all' && key !== 'blocked').map(option => filterButton(option, false))}
+        {options.filter(([key]) => !primaryFilters.has(key)).map(option => filterButton(option, false))}
       </div>
     </details>
   </div>;
@@ -131,7 +133,9 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   const viewingLinkedPreview = Boolean(batchId && (params.get('view') === 'preview' || showingAcceptedConfirmation));
   const [problem, setProblem] = useState('');
   const [previewPage, setPreviewPage] = useState({ page: 1, size: 25 });
-  const [filter, setFilter] = useState<MediaPreviewFilter>('all');
+  const [previewFilter, setPreviewFilter] = useState<{ job: OrganizerJobId; value: MediaPreviewFilter }>();
+  const watchedScan = useRef<OrganizerJobId | null>(null);
+  const [justCompleted, setJustCompleted] = useState<OrganizerJobId | null>(null);
   const [resultView, setResultView] = useState<{
     id: OrganizerJobId; page: number; size: number; filter: MediaBatchResultFilter; dateDirectory?: string;
   }>();
@@ -180,6 +184,7 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   // The batch determines whether its historical preview can still be read.
   const previewId = batchId && !showingAcceptedConfirmation && (!result || result.report_cleanup_status)
     ? null : savedPreviewId ?? result?.preview_job_id ?? null;
+  const filter = previewFilter && previewFilter.job === previewId ? previewFilter.value : 'all';
   const previewQuery = useQuery({
     queryKey: ['mediaOrganizerPreview', previewId, previewPage.page, previewPage.size, filter],
     queryFn: () => mediaOrganizerBatchApi.getPreview(previewId!, previewPage.page, previewPage.size, filter),
@@ -188,6 +193,25 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
     refetchInterval: query => isActive(query.state.data?.status) ? 1200 : false,
   });
   const preview = previewQuery.data;
+  const liveHandoff = Boolean(previewId && !batchId && (watchedScan.current === previewId || justCompleted === previewId));
+  useLayoutEffect(() => {
+    if (watchedScan.current !== previewId) watchedScan.current = null;
+    if (justCompleted && justCompleted !== previewId) setJustCompleted(null);
+    if (!preview || !previewId || batchId || preview.job_id !== previewId) return;
+    if (isActive(preview.status)) {
+      watchedScan.current = previewId;
+      return;
+    }
+    if (watchedScan.current !== previewId) return;
+    watchedScan.current = null;
+    const summary = preview.summary;
+    if (preview.status !== 'completed' || !summary) return;
+    // Select the initial result group once, using final totals. Later filter changes belong to the reader.
+    const initial = summary.ready_count ? 'ready' : summary.blocked_count ? 'blocked'
+      : summary.needs_assignment_count ? 'needs_assignment' : summary.already_organized_count ? 'already_organized' : 'all';
+    setJustCompleted(previewId);
+    setPreviewFilter({ job: previewId, value: initial });
+  }, [preview, previewId, batchId, justCompleted]);
   const refreshFailed = previewQuery.isRefetchError || previewQuery.failureCount > 0 || previewQuery.fetchStatus === 'paused';
   const refreshStatus = getStructuredApiError(previewQuery.error ?? previewQuery.failureReason).status;
   const scanReconnecting = isActive(preview?.status) && refreshFailed &&
@@ -290,7 +314,8 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
     const receipt = await mediaOrganizerBatchApi.startPreview(path);
     if (signal.aborted) return;
     setPreviewPage({ page: 1, size: 25 });
-    setFilter('all');
+    watchedScan.current = receipt.job_id;
+    setPreviewFilter(undefined);
     setInspectedUnit(null);
     setDetails(null);
     setResultView(undefined);
@@ -341,6 +366,11 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   const currentPreview = selectedPath === null && preview?.selection === selection ? preview : undefined;
   const comparing = Boolean(!batchId && compareBatchId && previewId && currentPreview?.status === 'completed' && params.get('view') !== 'preview');
   const currentResult = selectedPath === null && !viewingLinkedPreview ? result : undefined;
+  const showScanContext = !showingFinishedResult && !comparing;
+  const scanProblem = previewQuery.isError && !scanReconnecting ? getStructuredApiError(previewQuery.error).message || '无法读取预览'
+    : currentPreview?.status === 'failed' ? currentPreview.error || '目录扫描失败' : undefined;
+  const scanCancelled = currentPreview?.status === 'cancelled';
+  const readingPreview = !currentPreview && (action === 'preview' || scanning);
   const canConfirm = currentPreview?.status === 'completed' &&
     currentPreview.execution_enabled && Boolean(currentPreview.summary?.ready_count) &&
     batchId === null && !existingBatchId;
@@ -417,10 +447,10 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
 
   /** A different filter starts on page one and keeps detail tied to visible data. */
   function changeFilter(nextFilter: MediaPreviewFilter) {
-    if (nextFilter === filter || assignmentBusy) return;
+    if (nextFilter === filter || assignmentBusy || !previewId) return;
     setDetails(null);
     setInspectedUnit(null);
-    setFilter(nextFilter);
+    setPreviewFilter({ job: previewId, value: nextFilter });
     setPreviewPage(previous => ({ ...previous, page: 1 }));
   }
 
@@ -481,22 +511,17 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
       {comparing && <OrganizerRescanReport key={previewId!} batchId={compareBatchId!} previewId={previewId!}
         previousPreviewId={previousRescanId ?? undefined} />}
 
-      {(action === 'preview' || (!showingFinishedResult && (scanning || previewQuery.isError ||
-        currentPreview?.status === 'failed' || currentPreview?.status === 'cancelled'))) && (
-        <DataPanel title="目录扫描" variant="dense" className={panelClass}
-          action={currentPreview?.status === 'running' && <StatusBadge status="running" label="运行中" />}>
-          {previewQuery.isError && !scanReconnecting ? (
-            <p role="alert">{getStructuredApiError(previewQuery.error).message || '无法读取预览'}</p>
-          ) : currentPreview?.status === 'failed' ? (
-            <p role="alert">{currentPreview.error || '目录扫描失败'}</p>
-          ) : currentPreview?.status === 'cancelled' ? (
-            <p role="status">目录扫描已取消</p>
-          ) : currentPreview ? (
-            <MediaOrganizerScanProgress key={currentPreview.job_id} preview={currentPreview}
-              reconnecting={scanReconnecting} updatedAt={previewQuery.dataUpdatedAt} />
-          ) : <p role="status">正在读取目录预览…</p>}
+      {showScanContext && (scanProblem || scanCancelled || readingPreview) && (
+        <DataPanel title="目录扫描" variant="dense" className={panelClass}>
+          <p role={scanProblem ? 'alert' : 'status'}>{scanProblem || (scanCancelled ? '目录扫描已取消' : '正在读取目录预览…')}</p>
+          {previewQuery.isError && !scanReconnecting &&
+            <ConsoleButton size="sm" onClick={() => void previewQuery.refetch()}>重新读取预览</ConsoleButton>}
         </DataPanel>
       )}
+      {showScanContext && !scanProblem && currentPreview && (scanning ||
+        (currentPreview.status === 'completed' && currentPreview.summary && !currentResult)) &&
+        <MediaOrganizerScanProgress key={currentPreview.job_id} preview={currentPreview}
+          reconnecting={scanReconnecting} updatedAt={previewQuery.dataUpdatedAt} />}
 
       {currentResult ? (
         <MediaOrganizerResultReport report={currentResult} resultFilter={resultPage.filter}
@@ -526,7 +551,8 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
       )}
 
       {!showingFinishedResult && !comparing && currentPreview?.status === 'completed' && currentPreview.summary && (
-        <MediaOrganizerPreviewReport preview={currentPreview} selected={currentUnit} onSelect={inspectUnit} onDetails={openDetails}
+        <MediaOrganizerPreviewReport key={'report/' + previewId} preview={currentPreview} selected={currentUnit} onSelect={inspectUnit} onDetails={openDetails}
+          scanHandoff={liveHandoff}
           detail={detailReport} onDismissDetails={() => setDetails(null)} pending={previewQuery.isPlaceholderData}
           detailBusy={assignmentBusy} confirmationOpen={confirmationOpen}
           onRescan={selection && !busy ? () => chooseDirectory(selection) : undefined}
@@ -551,7 +577,7 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
           {!!currentPreview.summary.needs_assignment_count && (
             <p className="nfc-form-note">批量整理会跳过待确认归属的散件。可逐个作者选择文件和目标资源包。</p>
           )}
-          <OrganizerFilters value={filter} counts={filterCounts} onChange={changeFilter} disabled={assignmentBusy} />
+          <OrganizerFilters value={filter} counts={filterCounts} onChange={changeFilter} disabled={assignmentBusy} hasRecycle={recycleCount > 0} />
         </MediaOrganizerPreviewReport>
       )}
       <ConsoleConfirmDialog open={confirmationOpen} onOpenChange={reviewBatch}

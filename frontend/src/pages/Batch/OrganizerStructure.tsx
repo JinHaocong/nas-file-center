@@ -1,5 +1,6 @@
 import { ConsoleIcon, type ConsoleIconName } from '../../components/ui/ConsoleIcon';
 import { commonDirectoryPrefix, relativePathLabel } from '../../components/ui/PathPrefixDisclosure';
+import { OrganizerDirectoryFlows } from './OrganizerDirectoryFlows';
 
 import type { MediaBatchPreviewUnit } from '../../api/mediaOrganizerBatch';
 
@@ -103,9 +104,8 @@ function changeFacts(unit: MediaBatchPreviewUnit): ChangeFact[] {
   return facts;
 }
 
-/** Pair actual source locations and configured destinations without guessing missing folders. */
-export function OrganizerStructure({ unit }: { unit: MediaBatchPreviewUnit }) {
-  if (unit.status !== 'ready' || unit.recycle_reason) return null;
+/** Show confirmed groups and labelled examples when a complete directory graph is unavailable. */
+function StructureExample({ unit }: { unit: MediaBatchPreviewUnit }) {
   const before = new Map<string, TreeEntry>();
   const after = new Map<string, TreeEntry>();
   const moves = unit.sample_moves ?? [];
@@ -152,10 +152,18 @@ export function OrganizerStructure({ unit }: { unit: MediaBatchPreviewUnit }) {
         <div><strong>{fact.title}</strong><span>{fact.note}</span></div>
       </li>)}
     </ul>}
-    <h4>目录结构</h4>
+    <h4>目录结构示例</h4>
     <div className="nfc-organizer-structure-pair">
       <DirectoryTree root={treeRoot(unitRoot, [...before.keys()])} entries={[...before.values()]} />
       <DirectoryTree root={treeRoot(unitRoot, [...after.keys()])} entries={[...after.values()]} target />
     </div>
   </section>;
+}
+
+/** A ready report row can be opened directly at its original byte cursor. */
+export function OrganizerStructure({ unit, previewId }: { unit: MediaBatchPreviewUnit; previewId: string }) {
+  if (unit.status !== 'ready' || unit.recycle_reason) return null;
+  const fallback = <StructureExample unit={unit} />;
+  if (!unit.mapping_id || !unit.mapping_cursor) return fallback;
+  return <OrganizerDirectoryFlows unit={unit} previewId={previewId} cursor={unit.mapping_cursor} fallback={fallback} />;
 }

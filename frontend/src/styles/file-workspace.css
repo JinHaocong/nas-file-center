@@ -1247,6 +1247,9 @@
     gap: 6px;
   }
   .nfc-organizer-workspace-report:has(> .nfc-unit-confirmation) { padding-block-end: 70px; }
+  /* A short preview keeps its action after the last row so every folder can be tapped. */
+  .nfc-organizer-workspace-report[data-short-page]:has(> .nfc-unit-confirmation) { padding-block-end: 0; }
+  .nfc-organizer-workspace-report[data-short-page] > .nfc-unit-confirmation { position: static; }
   .nfc-organizer-workspace-report .nfc-unit-confirmation > span { flex: 1 1 85px; font-size: 11px; }
   .nfc-studio .nfc-page-content .nfc-batch-page[data-media-organizer='true'] > .nfc-page-header {
     margin-block-end: 0 !important;
@@ -1648,4 +1651,56 @@
   .nfc-file-check-buttons :is(.nfc-console-button,.nfc-file-check-rename) { min-height: 44px; }
   .nfc-file-check-buttons .nfc-overflow-trigger { min-width: 44px; }
   .nfc-file-workspace[data-multi-select] .nfc-file-workspace-location-bar > button { display: none; }
+}
+
+/* The file browser keeps the path strip and its sibling directories separate from list actions. */
+.nfc-file-workspace-context { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 4px; color: var(--studio-muted); font-size: 11px; }
+.nfc-file-workspace-path-strip {
+  flex: none; min-width: 0; padding: 7px 15px; border-radius: inherit; border-end-start-radius: 0; border-end-end-radius: 0;
+  border-bottom: 1px solid var(--studio-line); background: var(--studio-ground);
+}
+.nfc-file-workspace-toolbar-line:has(> .nfc-file-workspace-toolbar-title) { justify-content: space-between; }
+.nfc-file-workspace-breadcrumb .nfc-v2-path-breadcrumb { gap: 5px; }
+.nfc-sibling-separator { color: var(--studio-muted); opacity: .75; font-size: 12px; }
+.nfc-sibling-segment { display: inline-flex; position: relative; align-items: stretch; flex: none; border: 1px solid transparent; border-radius: 6px; }
+.nfc-file-workspace-breadcrumb .nfc-sibling-segment > .nfc-v2-breadcrumb-link { display: inline-block; min-height: 29px; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 5px; }
+.nfc-file-workspace-breadcrumb .nfc-sibling-segment > .nfc-path-breadcrumb-current { color: var(--studio-ink); font-weight: 750; }
+.nfc-sibling-trigger { width: 25px; min-height: 29px; padding: 0; display: grid; place-items: center; border: 0; border-inline-start: 1px solid transparent; border-radius: 0 5px 5px 0; background: transparent; color: var(--nfc-tint); }
+.nfc-sibling-trigger:hover { background: var(--nfc-tint-soft); }
+.nfc-sibling-segment[data-open] { background: var(--nfc-tint-soft); border-color: var(--nfc-tint-line); }
+.nfc-sibling-trigger[aria-expanded='true'] { border-inline-start-color: var(--nfc-tint-line); }
+.nfc-sibling-trigger[aria-expanded='true'] svg { rotate: 180deg; }
+.nfc-sibling-menu { position: fixed; inset: auto; z-index: 1040; display: flex; flex-direction: column; overflow: visible; width: min(244px,calc(100vw - 16px)); max-height: min(410px,65vh); margin: 0; padding: 5px;
+  border: 1px solid var(--nfc-tint-line); border-radius: 11px; background: var(--studio-paper); color: var(--studio-ink);
+  box-shadow: 0 11px 28px color-mix(in srgb,var(--studio-ink) 14%,transparent),0 3px 8px color-mix(in srgb,var(--studio-ink) 4%,transparent);
+  font: inherit; white-space: normal; }
+.nfc-sibling-menu::before { position: absolute; content: ''; left: var(--sibling-tip,35px); top: -5px; width: 8px; height: 8px; rotate: 45deg; border: solid var(--nfc-tint-line); border-width: 1px 0 0 1px; background: var(--studio-paper); }
+.nfc-sibling-menu[data-side='above']::before { top: auto; bottom: -5px; rotate: 225deg; }
+.nfc-sibling-menu > header,.nfc-sibling-menu > footer,.nfc-sibling-message { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; padding: 8px 9px; }
+.nfc-sibling-menu > header > strong { font-size: 13px; }
+.nfc-sibling-menu small,.nfc-sibling-menu p,.nfc-sibling-message { color: var(--studio-muted); font-size: 11px; }
+.nfc-sibling-menu p { margin: 0; padding: 12px 9px; }
+.nfc-sibling-options { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.nfc-sibling-menu button { border: 0; border-radius: 6px; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+.nfc-sibling-options button { display: grid; align-items: center; grid-template-columns: 24px minmax(0,1fr) auto 15px; column-gap: 8px; width: 100%; min-height: 39px; padding: 4px 8px; text-align: start; }
+.nfc-sibling-options strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 680; }
+.nfc-sibling-options svg { justify-self: center; color: var(--nfc-tint); }
+.nfc-sibling-menu button:hover:not(:disabled),.nfc-sibling-options button[aria-current='true'] { background: var(--nfc-tint-soft); color: var(--nfc-tint); }
+.nfc-sibling-options button:focus-visible,.nfc-sibling-menu footer button:focus-visible { outline: 2px solid var(--nfc-tint); outline-offset: -2px; }
+.nfc-sibling-menu > footer { justify-content: end; padding-block: 3px; border-top: 1px solid var(--studio-line); }
+.nfc-sibling-menu > footer small { margin-inline-end: auto; }
+.nfc-sibling-menu > footer button,.nfc-sibling-message button { min-width: 29px; min-height: 29px; border: 1px solid var(--studio-line); }
+.nfc-sibling-menu button:disabled { opacity: .4; cursor: default; }
+@media(prefers-reduced-motion:no-preference) {
+  .nfc-sibling-menu { animation: nfc-sibling-show 130ms var(--nfc-motion-ease) both; }
+  .nfc-sibling-trigger svg { transition: rotate 130ms var(--nfc-motion-ease); }
+}
+@keyframes nfc-sibling-show { from { opacity: .3; transform: translateY(-3px); } }
+@media(max-width:767px) {
+  .nfc-file-workspace-path-strip { padding: 3px 6px; }
+  .nfc-file-workspace-breadcrumb .nfc-v2-path-breadcrumb { gap: 1px; }
+  .nfc-file-workspace-breadcrumb .nfc-sibling-segment > .nfc-v2-breadcrumb-link { min-height: 44px; max-width: 16ch; padding-inline: 3px; }
+  .nfc-sibling-trigger { min-height: 44px; width: 27px; }
+  .nfc-sibling-options button,.nfc-sibling-menu > footer button,.nfc-sibling-message button { min-height: 44px; }
+  .nfc-file-workspace-toolbar-line > .nfc-file-workspace-toolbar-title { font-size: 14px; }
 }

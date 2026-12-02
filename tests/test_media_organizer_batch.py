@@ -72,6 +72,64 @@ def test_already_organized_contents_are_bound_to_the_selected_unit_and_read_curr
     assert client.get(endpoint, params={**binding, "unit": str(sibling), "directory": str(sibling)}).status_code == 404
 
 
+def test_ready_unit_directory_flows_count_all_reviewed_rows_and_validate_the_unit(tmp_path, monkeypatch):
+    client, settings, package_root = _fixture(tmp_path)
+    unit = package_root / "2611/261123/素材/海岸线随拍"
+    for folder, count, suffix in (("相机原图", 236, "jpg"), ("补拍", 24, "jpg"), ("视频", 4, "mp4")):
+        source = unit / folder
+        source.mkdir(parents=True)
+        for index in range(count):
+            (source / f"{index:03}.{suffix}").write_bytes(b"x")
+    preview = _preview(client, settings, unit)
+    row, = preview["units"]
+    assert row["total_proposals"] == 264 and len(row["sample_moves"]) == 10
+    endpoint = f"/api/media-organizer/previews/{preview['job_id']}/directory-flows"
+    params = {"unit": str(unit), "cursor": row["mapping_cursor"]}
+    response = client.get(endpoint, params=params)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["unit"] == str(unit)
+    assert not result["too_many_relations"]
+    assert {
+        (Path(edge["source"]).name, Path(edge["target"]).name): edge["counts"]
+        for edge in result["relations"]
+    } == {
+        ("相机原图", "P [200 200B]"): {"P": 200}, ("相机原图", "P_1 [60 60B]"): {"P": 36},
+        ("补拍", "P_1 [60 60B]"): {"P": 24}, ("视频", "V [4 4B]"): {"V": 4},
+    }
+    assert client.get(endpoint, params={**params, "unit": str(unit.parent)}).status_code == 404
+    assert client.get(endpoint, params={**params, "cursor": "1"}).status_code == 404
+    # If a preview has more distinct relationships than the graph supports, never
+    # publish a partially counted graph. The original paged file mapping still works.
+    with monkeypatch.context() as patch:
+        patch.setattr("app.batch.media_organizer_jobs.MAX_DIRECTORY_FLOW_RELATIONS", 2)
+        assert client.get(endpoint, params=params).json() == {
+            "unit": str(unit), "too_many_relations": True, "relations": [],
+        }
+        mapping = client.get(f"/api/media-organizer/previews/{preview['job_id']}/mappings/{row['mapping_id']}")
+        assert mapping.status_code == 200 and mapping.json()["total_moves"] == 264
+    archive = settings.reports_dir / "organizer-v1-previews" / preview["job_id"] / f'{row["mapping_id"]}.jsonl'
+    rows = archive.read_bytes().splitlines(keepends=True)
+    archive.write_bytes(b"".join(rows[:-1]))
+    assert client.get(endpoint, params=params).status_code == 409
+    archive.unlink()
+    assert client.get(endpoint, params=params).status_code == 404
+
+
+def test_directory_flows_keep_in_place_renames_at_the_unit_root(tmp_path):
+    client, settings, _ = _fixture(tmp_path)
+    unit = settings.data_mount / "海岸线照片"
+    unit.mkdir()
+    for filename in ("IMG_001.JPG", "IMG_002.JPG"):
+        (unit / filename).write_bytes(b"image")
+    preview = _preview(client, settings, unit)
+    row, = preview["units"]
+    response = client.get(f"/api/media-organizer/previews/{preview['job_id']}/directory-flows",
+                          params={"unit": str(unit), "cursor": row["mapping_cursor"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["relations"] == [{"source": str(unit), "target": str(unit), "counts": {"P": 2}}]
+
+
 def test_author_single_video_child_flattens_with_unnumbered_root_in_one_pass(tmp_path):
     client, settings, _ = _fixture(tmp_path)
     month = settings.data_mount / "Else/2604"

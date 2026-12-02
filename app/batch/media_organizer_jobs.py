@@ -64,6 +64,8 @@ PREVIEW_PHASE_LABELS = {
 RESULT_STATUSES = ("success", "skipped", "conflict", "failed")
 RESULT_COMMIT_SIZE = 100
 RESULT_COMMIT_INTERVAL = 0.8
+# Keep the interactive graph bounded even for a unit with a different folder per file.
+MAX_DIRECTORY_FLOW_RELATIONS = 2048
 _CONTENTS_EXCLUDES = frozenset(name.casefold() for name in DEFAULT_EXCLUDE_DIR_NAMES)
 
 
@@ -232,6 +234,8 @@ def get_preview(session_factory, settings: Settings, job_id: int, *,
                 unit.pop("_empty_bucket_after", None)
                 if unit["status"] == "already_organized":
                     unit["contents_cursor"] = str(cursor)
+                elif unit.get("mapping_id") and unit["status"] == "ready":
+                    unit["mapping_cursor"] = str(cursor)
                 result["units"].append(unit)
             result["filtered_total"] += 1
     return result
@@ -328,6 +332,45 @@ def get_mapping(session_factory, settings: Settings, job_id: int, mapping_id: st
         "job_id": str(job_id), "mapping_id": mapping_id, "page": page, "page_size": page_size,
         "total_moves": unit["total_proposals"], "read_only": True,
         "moves": list(islice(_rows(path), offset, offset + page_size)),
+    }
+
+
+def get_directory_flows(session_factory, settings: Settings, job_id: int, *, unit: str, cursor: int) -> dict:
+    """Aggregate just the selected unit's recorded mapping, including legacy preview reports."""
+    with session_factory() as session:
+        job, _ = _job(session, PREVIEW_KIND, job_id)
+        if job.status != "completed":
+            raise ValueError("预览尚未完成")
+    report = _report_dir(settings, job_id)
+    row = _read_indexed_unit(report / "units.jsonl", cursor, unit)
+    mapping_id = hashlib.sha256(unit.encode()).hexdigest()
+    if row.get("status") != "ready" or row.get("mapping_id") != mapping_id:
+        raise KeyError(unit)
+    relations: dict[tuple[str, str], dict[str, int]] = {}
+    count = 0
+    with closing(_rows(report / f"{mapping_id}.jsonl")) as moves:
+        for move in moves:
+            if not isinstance(move, dict):
+                raise ValueError("目录映射记录不完整")
+            kind, source, target = move.get("kind"), move.get("source"), move.get("target")
+            if (kind not in ("P", "V", "Other", "Directory")
+                    or not isinstance(source, str) or not source.startswith("/")
+                    or not isinstance(target, str) or not target.startswith("/")):
+                raise ValueError("目录映射记录不完整")
+            # A directory move represents that whole child. A file contributes one item
+            # between its actual parent folders, including a rename in the same folder.
+            pair = (source, target) if kind == "Directory" else (os.path.dirname(source), os.path.dirname(target))
+            if pair not in relations and len(relations) >= MAX_DIRECTORY_FLOW_RELATIONS:
+                return {"unit": unit, "too_many_relations": True, "relations": []}
+            counts = relations.setdefault(pair, {})
+            counts[kind] = counts.get(kind, 0) + 1
+            count += 1
+    if count != row.get("total_proposals"):
+        raise ValueError("目录映射统计与原预览不一致，请重新扫描")
+    return {
+        "unit": unit, "too_many_relations": False,
+        "relations": [{"source": source, "target": target, "counts": counts}
+                      for (source, target), counts in relations.items()],
     }
 
 

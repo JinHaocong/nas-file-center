@@ -119,6 +119,17 @@ function unitMediaLabel(row: MediaBatchPreviewUnit) {
   return counts.join(' · ') || '0 个文件';
 }
 
+/** Describe the proposed layout in the newly revealed list using the unit's actual plan. */
+function unitLayoutLabel(row: MediaBatchPreviewUnit) {
+  const media = unitMediaLabel(row);
+  if (row.status !== 'ready' || row.recycle_reason) return media;
+  if (row.groups.length) {
+    const photosOnly = row.groups.every(group => /^P(?:_\d+)? \[/.test(group.name));
+    return `${media} · 整理成 ${row.groups.length.toLocaleString()} 个${photosOnly ? '图片桶' : '分类桶'}`;
+  }
+  return row.operation === 'flatten_pure_media' ? `${media}在作品根目录编号` : media;
+}
+
 /** Preserve the complete unit path for inspection while keeping gallery captions readable. */
 function unitName(path: string) {
   return path.split('/').filter(Boolean).pop() ?? path;
@@ -163,7 +174,7 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
         </div>
       </header>
       {organized ? <OrganizerCurrentStructure previewId={previewId} unit={row.unit} cursor={row.contents_cursor} /> : <>
-      <OrganizerStructure unit={row} />
+      <OrganizerStructure unit={row} previewId={previewId} />
       {samples.length > 0 && <section className="nfc-organizer-path-samples">
         <div className="nfc-organizer-path-samples-heading">
           <h4>{archiveLift ? '目录上提示例' : '路径变化示例'}</h4>
@@ -191,7 +202,7 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
             <span>移动 {row.needed_moves.toLocaleString()} · 改名 {row.renamed_count.toLocaleString()}</span>
             {row.wrapper_cleanup_count !== undefined && <span>清空旧分类 {row.wrapper_cleanup_count}</span>}
           </div>
-          {row.total_proposals > (row.sample_moves?.length ?? 0) &&
+          {!row.mapping_cursor && row.total_proposals > (row.sample_moves?.length ?? 0) &&
             <p className="nfc-organizer-structure-note">目录结构根据预览示例和目标分类展示。</p>}
           {row.groups.length > 0 && <>
             <h4>全部目标分类（{row.groups.length.toLocaleString()}）</h4>
@@ -207,7 +218,7 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
 
 /** Display a preview's aggregated totals and the current page of independent units. */
 export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDetails, action, children, footer,
-  detail, onDismissDetails, onRescan, confirmationOpen = false, pending = false, detailBusy = false }: {
+  detail, onDismissDetails, onRescan, confirmationOpen = false, pending = false, detailBusy = false, scanHandoff = false }: {
   preview: MediaBatchPreview;
   selected?: MediaBatchPreviewUnit;
   onSelect: (row: MediaBatchPreviewUnit) => void;
@@ -221,12 +232,13 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
   confirmationOpen?: boolean;
   pending?: boolean;
   detailBusy?: boolean;
+  scanHandoff?: boolean;
 }) {
   const { showThumbnails } = useDisplayPreferences();
   const { isMobile } = useResponsive();
   const [view, setView] = useState<'grid' | 'list'>('list');
   const [selectionKey, setSelectionKey] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(scanHandoff);
   const selectedCard = useRef<HTMLButtonElement>(null);
   const selectedKey = selected ? preview.job_id + '/' + selected.unit : null;
   const listView = !showThumbnails || view === 'list';
@@ -285,12 +297,14 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
       } }) : null;
 
   return (
-    <section className="nfc-organizer-workspace-report nfc-v2-batch-organizer-report" aria-label="整理预览工作台">
+    <section className="nfc-organizer-workspace-report nfc-v2-batch-organizer-report" data-scan-handoff={scanHandoff || undefined}
+      data-short-page={preview.units.length <= 4 || undefined} aria-label="整理预览工作台">
       <div className={'nfc-organizer-workspace-body' + (desktopOpen ? ' has-inspector' : '')}>
         <div className="nfc-organizer-workspace-list">
           <header className="nfc-organizer-preview-header">
             <div className="nfc-organizer-preview-heading">
               <h2>整理预览</h2>
+              {scanHandoff && <small className="nfc-organizer-handoff-total">共 {summary.unit_count.toLocaleString()} 个单元</small>}
               <details className="nfc-organizer-preview-options">
                 <summary aria-label="预览显示与统计" title="预览显示与统计">
                   <ConsoleIcon name="sliders" size={15} />
@@ -331,7 +345,7 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
                 row.sample_moves?.find(move => move.kind === 'V');
               return (
                 <li key={preview.job_id + '/' + row.unit}>
-                  <button type="button" className="nfc-unit-card" aria-pressed={selected?.unit === row.unit}
+                  <button type="button" className="nfc-unit-card" aria-pressed={selected?.unit === row.unit && (!scanHandoff || !collapsed)}
                     disabled={detailBusy}
                     ref={selected?.unit === row.unit ? selectedCard : undefined}
                     title={row.unit} aria-haspopup={isMobile ? 'dialog' : undefined}
@@ -343,7 +357,7 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
                       <strong>{unitName(row.unit)}</strong>
                       <small>{row.status === 'blocked'
                         ? conflictLabels[row.conflicts[0]?.reason] ?? row.reason ?? '需要核对目标路径'
-                        : unitMediaLabel(row)}</small>
+                        : scanHandoff ? unitLayoutLabel(row) : unitMediaLabel(row)}</small>
                       <StatusBadge status={previewTones[row.status]} label={row.recycle_reason ? '待回收' : previewLabels[row.status]} />
                     </span>
                   </button>

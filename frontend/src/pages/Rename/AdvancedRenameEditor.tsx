@@ -8,6 +8,7 @@ import {
   type AdvancedRenameDraft, type AdvancedRenameRequest, type WorkspaceRenameSelection,
   DEFAULT_ADVANCED_RENAME_DRAFT, buildAdvancedRenameRequest, canGenerateAdvancedRenamePlan,
 } from '../../utils/advancedRenameSafety';
+import { SelectedFileRename, highlightedAffixes } from './SelectedFileRename';
 import { DirectoryPicker } from '../../components/DirectoryPicker';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { DataPanel } from '../../components/ui/DataPanel';
@@ -156,22 +157,80 @@ export const AdvancedRenameEditor: React.FC<{ selection?: WorkspaceRenameSelecti
       label={proposal.conflict ? `冲突: ${proposal.conflict_reason || '目标已存在'}` : '安全'} />
   );
 
+  const advanced = Boolean(draft.regex_pattern || draft.source_extension || draft.target_extension || draft.include_parent || draft.number_start.trim());
+  const invalidAffix = /[/\0]/.test(draft.prefix + draft.suffix);
+  const previewLabel = selection ? `预览全部 ${selection.paths.length} 项` : '生成重命名 Preview';
+  const previewDisabled = planLoading || Boolean(selection && (invalidAffix || (!advanced && !draft.prefix && !draft.suffix)));
+
+  const affixControls = (
+    <div className={selection ? 'nfc-rename-affix-controls' : 'nfc-form-grid'}>
+      {field('prefix', selection ? '添加前缀' : '添加前缀 (Prefix)', '例如：2026_')}
+      {field('suffix', selection ? '添加后缀' : '添加后缀 (Suffix)', selection ? '可选' : '例如：_backup')}
+    </div>
+  );
+  const advancedControls = <div className="nfc-v2-advanced-rename-form">
+    <div className="nfc-form-grid">
+      {field('regex_pattern', '正则查找 (Regex Pattern)', String.raw`例如：^DSC_(\d+)`)}
+      {field('regex_replacement', '正则替换 (Replacement)', '例如：Photo_$1')}
+    </div>
+    <div className="nfc-form-grid">
+      {field('source_extension', '原扩展名过滤', '例如：.webp',
+        '可填写 webp 或 .webp；匹配不区分大小写')}
+      {field('target_extension', '目标扩展名', '例如：.jpg', '必须与原扩展名过滤同时填写')}
+    </div>
+    <div className="nfc-v2-advanced-rename-notice nfc-page-alert" role="note">
+      <ConsoleIcon name="info" size={18} />
+      <div><strong>扩展名替换仅执行重命名</strong>
+        <p>只修改文件名后缀，不会转换图片格式，也不会进行 WebP → JPEG 转码。</p>
+      </div>
+    </div>
+    <div className="nfc-form-grid">
+      {field('number_start', '起始数字序号 (可选，如 1)', '留空不添加序号')}
+      {field('number_width', '序号补零宽度 (位数)', '3')}
+    </div>
+    <label className="nfc-v2-advanced-rename-check">
+      <input name="include_parent" type="checkbox" checked={draft.include_parent}
+        disabled={planLoading}
+        onChange={event => patch('include_parent', event.target.checked)} />
+      <span>在文件名前拼入直接父文件夹名称</span>
+    </label>
+  </div>;
+  const actionButtons = <>
+    <ConsoleButton variant="primary" loading={previewLoading} aria-label={selection ? previewLabel : undefined} disabled={previewDisabled}
+      leadingIcon={<ConsoleIcon name="file-search" size={17}/>}
+      onClick={handlePreview}>{previewLabel}</ConsoleButton>
+    {proposals && proposals.length > 0 && (
+      <ConsoleButton loading={planLoading} disabled={!canPlan}
+        leadingIcon={<ConsoleIcon name="calendar" size={17}/>}
+        onClick={() => { void handleGeneratePlan(); }}>
+        生成执行 Plan ({proposals.length} 项)
+      </ConsoleButton>
+    )}
+  </>;
+
+  /** Decorate the server-confirmed basename while keeping full paths available for copying. */
+  function targetDisplay(proposal: RenameProposal) {
+    const label = paths.displayPath(proposal.target);
+    if (!selection || advanced || proposal.conflict) return label;
+    return highlightedAffixes(proposal.source, label, draft.prefix, draft.suffix);
+  }
+
   return (
     <div className="nfc-v2-advanced-rename">
-      <PageHeader title="批量重命名"
-        description={selection ? `本次仅处理从文件空间选中的 ${selection.paths.length} 个文件。` :
-          '组合正则、扩展名替换、前后缀、父目录名与编号规则；必须先 Preview，并在无冲突时生成 Rename Plan。'}
-        actions={returnTo && <Link className="nfc-console-button nfc-console-button-secondary nfc-console-button-sm"
-          to={returnTo} state={{ restoreFileWorkspace: true }}><ConsoleIcon name="arrow-left" size={14} />返回文件空间</Link>} />
-      <DataPanel title="重命名规则"
+      {selection && <div className="nfc-rename-origin"><ConsoleIcon name="hard-drive" size={14} />
+        <Link to={returnTo ?? '/dashboard'} aria-label="返回文件空间" state={{ restoreFileWorkspace: true }}>文件空间</Link>
+        <ConsoleIcon name="chevron-right" size={12} /><span title={selection.directory}>{selection.directory}</span>
+      </div>}
+      <PageHeader title="批量重命名" className={selection ? 'nfc-selected-rename-header' : undefined}
+        description={selection ? undefined : '组合正则、扩展名替换、前后缀、父目录名与编号规则；必须先 Preview，并在无冲突时生成 Rename Plan。'}
+        actions={selection ? <small>已选 {selection.paths.length} 个文件</small> : undefined} />
+      {selection ? <SelectedFileRename selection={selection} prefix={draft.prefix} suffix={draft.suffix}
+        advanced={advanced} invalidAffix={invalidAffix} proposals={proposals} affixControls={affixControls}
+        advancedControls={advancedControls} actions={<div className="nfc-rename-selection-actions">{actionButtons}</div>} /> : <DataPanel title="重命名规则"
         description="Preview 只计算目标路径与冲突；不会直接修改任何文件名。"
         className="nfc-complex-form-panel nfc-file-tool-form nfc-tool-workbench">
         <div className="nfc-rename-form nfc-v2-advanced-rename-form">
-          {selection ? <details className="nfc-rename-selection">
-            <summary>查看所选文件（{selection.paths.length} 项）</summary>
-            <CodePath value={selection.directory} />
-            <ul>{selection.paths.map(path => <li key={path}>{path.slice(path.lastIndexOf('/') + 1)}</li>)}</ul>
-          </details> : <div className="nfc-v2-advanced-rename-field">
+          <div className="nfc-v2-advanced-rename-field">
             <span>文件或目录绝对路径清单</span>
             <DirectoryPicker multiple value={draft.paths} disabled={planLoading}
               placeholder="点击选择或添加待重命名目录..."
@@ -180,50 +239,12 @@ export const AdvancedRenameEditor: React.FC<{ selection?: WorkspaceRenameSelecti
                 else patch('paths', paths ? [paths] : []);
               }} />
             <small>支持可视化选择目录或高级手动多行输入；路径必须符合后端白名单。</small>
-          </div>}
-          <div className="nfc-form-grid">
-            {field('regex_pattern', '正则查找 (Regex Pattern)', String.raw`例如：^DSC_(\d+)`)}
-            {field('regex_replacement', '正则替换 (Replacement)', '例如：Photo_$1')}
           </div>
-          <div className="nfc-form-grid">
-            {field('source_extension', '原扩展名过滤', '例如：.webp',
-              '可填写 webp 或 .webp；匹配不区分大小写')}
-            {field('target_extension', '目标扩展名', '例如：.jpg', '必须与原扩展名过滤同时填写')}
-          </div>
-          <div className="nfc-v2-advanced-rename-notice nfc-page-alert" role="note">
-            <ConsoleIcon name="info" size={18} />
-            <div><strong>扩展名替换仅执行重命名</strong>
-              <p>只修改文件名后缀，不会转换图片格式，也不会进行 WebP → JPEG 转码。</p>
-            </div>
-          </div>
-          <div className="nfc-form-grid">
-            {field('prefix', '添加前缀 (Prefix)', '例如：2026_')}
-            {field('suffix', '添加后缀 (Suffix)', '例如：_backup')}
-          </div>
-          <div className="nfc-form-grid">
-            {field('number_start', '起始数字序号 (可选，如 1)', '留空不添加序号')}
-            {field('number_width', '序号补零宽度 (位数)', '3')}
-          </div>
-          <label className="nfc-v2-advanced-rename-check">
-            <input name="include_parent" type="checkbox" checked={draft.include_parent}
-              disabled={planLoading}
-              onChange={event => patch('include_parent', event.target.checked)} />
-            <span>在文件名前拼入直接父文件夹名称</span>
-          </label>
-          <ActionBar className="nfc-file-tool-primary-actions">
-            <ConsoleButton variant="primary" loading={previewLoading} disabled={planLoading}
-              leadingIcon={<ConsoleIcon name="file-search" size={17}/>}
-              onClick={() => { void handlePreview(); }}>生成重命名 Preview</ConsoleButton>
-            {proposals && proposals.length > 0 && (
-              <ConsoleButton loading={planLoading} disabled={!canPlan}
-                leadingIcon={<ConsoleIcon name="calendar" size={17}/>}
-                onClick={() => { void handleGeneratePlan(); }}>
-                生成执行 Plan ({proposals.length} 项)
-              </ConsoleButton>
-            )}
-          </ActionBar>
+          {affixControls}
+          {advancedControls}
+          <ActionBar className="nfc-file-tool-primary-actions">{actionButtons}</ActionBar>
         </div>
-      </DataPanel>
+      </DataPanel>}
       {hasConflicts && (
         <div className="nfc-v2-advanced-rename-warning nfc-page-alert" role="alert">
           <ConsoleIcon name="info" size={18}/>
@@ -252,7 +273,7 @@ export const AdvancedRenameEditor: React.FC<{ selection?: WorkspaceRenameSelecti
                         <td><CodePath value={proposal.source} displayValue={paths.displayPath(proposal.source)} /></td>
                         <td><div className="nfc-target-path nfc-v2-advanced-rename-target">
                           <ConsoleIcon name="arrow-right" size={16}/>
-                          <CodePath value={proposal.target} displayValue={paths.displayPath(proposal.target)} muted={proposal.conflict} />
+                          <CodePath value={proposal.target} displayValue={targetDisplay(proposal)} muted={proposal.conflict} />
                         </div></td>
                         <td>{status(proposal)}</td>
                       </tr>
@@ -273,7 +294,7 @@ export const AdvancedRenameEditor: React.FC<{ selection?: WorkspaceRenameSelecti
                           <span>源路径</span><CodePath value={proposal.source} displayValue={paths.displayPath(proposal.source)} />
                         </div>
                         <div className="nfc-plan-item-path-row">
-                          <span>目标</span><CodePath value={proposal.target} displayValue={paths.displayPath(proposal.target)} muted={proposal.conflict} />
+                          <span>目标</span><CodePath value={proposal.target} displayValue={targetDisplay(proposal)} muted={proposal.conflict} />
                         </div>
                       </div>
                       {proposal.conflict &&

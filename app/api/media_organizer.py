@@ -95,6 +95,19 @@ def read_current_entries(request: Request, job_id: int,
         raise HTTPException(409, str(exc)) from exc
 
 
+@router.get("/previews/{job_id}/directory-flows")
+def read_directory_flows(request: Request, job_id: int, unit: str = Query(min_length=1, max_length=4096),
+                         cursor: int = Query(ge=0, le=2**63 - 1)):
+    try:
+        return jobs.get_directory_flows(
+            request.app.state.service.SessionLocal, request.app.state.settings, job_id, unit=unit, cursor=cursor,
+        )
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(404, "此整理单元的目录映射已不可用") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.get("/previews/{job_id}/loose-files/{loose_id}")
 def read_loose_files(request: Request, job_id: int, loose_id: str,
                      page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100)):

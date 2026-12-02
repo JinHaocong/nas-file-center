@@ -15,6 +15,7 @@ import { MediaThumbnail, mediaThumbnailKind, ThumbnailSwitch } from '../../compo
 import { StoragePreview } from '../../components/ui/StoragePreview';
 import { WorkflowQuickRunSheet } from '../../components/workflows/WorkflowQuickRunSheet';
 import { DirectoryRecentTaskCard, directoryRecentTaskKey } from './DirectoryRecentTask';
+import { WorkspaceBreadcrumbSegment } from './WorkspaceBreadcrumbSegment';
 import { useWorkspaceFileSelection, WorkspaceSelectionActions, WorkspaceSelectionList } from './WorkspaceFileSelection';
 import { canQuickLook, WorkspaceEntries, WorkspaceEntriesLoading, workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
 import { WorkspaceQuickLook } from './WorkspaceQuickLook';
@@ -589,12 +590,14 @@ export function FileWorkspace() {
     aria-label="返回上一级" title="返回上一级" onClick={() => openDirectory(parent)}>
     <ConsoleIcon name="arrow-left" size={15} /><span>返回上一级</span>
   </button>;
+  const locationsAction = <ConsoleButton size="sm" variant="ghost" onClick={() => setLocationsOpen(true)}
+    leadingIcon={<ConsoleIcon name="hard-drive" size={15} />}>位置</ConsoleButton>;
   const locationBar = <div className="nfc-file-workspace-location-bar">
-    {isMobile && <ConsoleButton size="sm" variant="ghost" onClick={() => setLocationsOpen(true)}
-      leadingIcon={<ConsoleIcon name="hard-drive" size={15} />}>位置</ConsoleButton>}
-    {!isDesktop && parentAction}
+    {!isMobile && !isDesktop && parentAction}
     <div className="nfc-file-workspace-breadcrumb" ref={breadcrumbRef}>
-      {shownDirectory && <PathBreadcrumb currentPath={shownDirectory} allowedRoots={displayedRoots} onNavigate={openDirectory} />}
+      {shownDirectory && <PathBreadcrumb key={JSON.stringify([ownerId, shownDirectory])} currentPath={shownDirectory}
+        allowedRoots={displayedRoots} onNavigate={openDirectory} renderSegment={(segment, parentPath, currentSegment) =>
+          <WorkspaceBreadcrumbSegment {...segment} current={currentSegment} parent={parentPath} account={ownerId} onNavigate={openDirectory} />} />}
     </div>
     {awaitingListing && <span className="nfc-file-workspace-location-status" role="status">
       <i aria-hidden="true" />{currentQuery.isPlaceholderData ? '正在读取' : '正在打开'}
@@ -653,10 +656,11 @@ export function FileWorkspace() {
     <div className="nfc-file-workspace-controls">{!isMobile && search}{multiToggle}</div>
   </div> : <div className="nfc-file-workspace-toolbar" role="group" aria-label="文件空间工具">
     {isMobile ? <>
-      <div className="nfc-file-workspace-toolbar-line">{locationBar}<div className="nfc-file-workspace-controls">{refreshControl}{viewControls}</div></div>
+      <div className="nfc-file-workspace-toolbar-line"><h2 className="nfc-file-workspace-toolbar-title">文件清单</h2>
+        <div className="nfc-file-workspace-controls">{locationsAction}{parentAction}{refreshControl}{viewControls}</div></div>
       <div className="nfc-file-workspace-toolbar-line">{search}<div className="nfc-file-workspace-controls">{multiToggle}{thumbnailControl}{detailControl}</div></div>
     </> : <>
-      {isDesktop ? <h2 className="nfc-file-workspace-toolbar-title">文件清单</h2> : locationBar}
+      <h2 className="nfc-file-workspace-toolbar-title">文件清单</h2>
       <div className="nfc-file-workspace-tools">{isDesktop && parentAction}{search}
         <div className="nfc-file-workspace-controls">{multiToggle}{refreshControl}{viewControls}{thumbnailControl}{detailControl}</div>
       </div>
@@ -697,7 +701,7 @@ export function FileWorkspace() {
     }}>
     <header className="nfc-file-workspace-page-heading">
       <div>
-        {(isDesktop || selectingFiles) && locationBar}
+        {selectingFiles ? locationBar : shownDirectory && directory && <small className="nfc-file-workspace-context"><ConsoleIcon name="hard-drive" size={13} /> 文件空间</small>}
         <h1 ref={headingRef} tabIndex={-1}>{shownDirectory && (!isDesktop || directory) ? pathName(shownDirectory) : '文件空间'}</h1>
         {!isDesktop && !selectingFiles && count}
       </div>
@@ -715,6 +719,7 @@ export function FileWorkspace() {
       </div>}
     </header>
     <div className="nfc-file-workspace-window" data-loading={awaitingListing || undefined}>
+      {!selectingFiles && <div className="nfc-file-workspace-path-strip">{locationBar}</div>}
       {!isDesktop && toolbar}
       <div className={'nfc-file-workspace-panes' + (showDesktopInspector ? ' has-inspector' : '')}
         onTransitionEnd={event => {

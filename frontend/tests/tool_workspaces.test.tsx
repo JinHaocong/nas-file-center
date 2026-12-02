@@ -11,12 +11,63 @@ import { ConsoleConfirmDialog } from '../src/components/ui/ConsoleConfirmDialog'
 import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { DirectoryDiffPage } from '../src/pages/DirectoryDiff';
+import { AdvancedRenameEditor } from '../src/pages/Rename/AdvancedRenameEditor';
 import { SettingsPage } from '../src/pages/Settings';
 
 import { authApi } from '../src/api/auth';
-import { auditApi, dataLifecycleApi, directoryDiffApi } from '../src/api/domain';
+import { auditApi, batchApi, dataLifecycleApi, directoryDiffApi } from '../src/api/domain';
 
 import type { AuditRetentionPreview } from '../src/types';
+
+test('selected rename shows literal affixes immediately and previews only on request', async t => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    innerWidth: 1440, setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {},
+  } });
+  const paths = ['/data/DSC_0431.JPG', '/data/.hidden', '/data/archive.tar.gz', '/data/end.'];
+  const request = t.mock.method(batchApi, 'previewRename', async () => ({
+    items: paths.map(source => ({ source, target: '/data/新-' + source.slice(6), conflict: false, selected_file_revision: 'r' })),
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    client.clear();
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  act(() => {
+    view = TestRenderer.create(<MemoryRouter><QueryClientProvider client={client}><ConsoleToastProvider>
+      <AdvancedRenameEditor selection={{ directory: '/data', paths }} />
+    </ConsoleToastProvider></QueryClientProvider></MemoryRouter>);
+  });
+  const after = () => view.root.findByProps({ 'aria-label': '样例的新文件名' });
+  const set = (field: string, value: string) => act(() =>
+    view.root.findByProps({ name: field }).props.onChange({ target: { value } }));
+  const next = () => act(() => view.root.findByProps({ 'aria-label': '下一个样例', type: 'button' }).props.onClick());
+  set('prefix', '新-');
+  set('suffix', '-精选');
+  assert.deepEqual(after().findAllByType('mark').map(mark => mark.children.join('')), ['新-', '-精选']);
+  assert.equal(after().props.title, '新-DSC_0431-精选.JPG');
+  next();
+  assert.equal(after().props.title, '新-.hidden-精选');
+  next();
+  assert.equal(after().props.title, '新-archive.tar-精选.gz');
+  next();
+  assert.equal(after().props.title, '新-end.-精选');
+  const preview = () => view.root.findByProps({ 'aria-label': '预览全部 4 项', type: 'button' });
+  set('prefix', '/');
+  assert.equal(preview().props.disabled, true);
+  set('prefix', '新-');
+  set('suffix', '');
+  assert.equal(request.mock.callCount(), 0);
+  await act(async () => { await preview().props.onClick(); await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(request.mock.calls[0].arguments[0].paths, paths);
+  assert.ok(view.root.findAllByType('h2').some(node => node.children.includes('批量重命名预览')));
+  set('prefix', '另-');
+  assert.ok(!view.root.findAllByType('h2').some(node => node.children.includes('批量重命名预览')));
+});
 
 test('reversing comparison directories discards the directional result and uses the swapped paths next', async t => {
   const descriptors = ['window', 'document'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
