@@ -18,6 +18,7 @@ from app.batch.directory_compare import compare_directories, verify_directory_pa
 from app.exceptions import PlanStaleError
 from app.execution.luolcy_assignment import LUOLCY_ASSIGNMENT_KIND
 from app.filesystem_overview import directory_overview
+from app.filesystem_location import resolve_directory
 from app.filters.schema import FilterPreviewRequest, FilterPreviewResponse
 from app.filters.validation import FilterValidationError
 from app.resource_control import ResourcePolicyValidationError
@@ -569,6 +570,16 @@ def list_filesystem(
         raise HTTPException(400, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
+
+
+@router.get("/filesystem/resolve-directory")
+def resolve_pasted_directory(request: Request, response: Response, path: str = Query(max_length=4096),
+                             scope: str | None = Query(default=None, max_length=4096)):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return {"matches": resolve_directory(path, scope, request.app.state.settings)}
+    except OSError as exc:
+        raise HTTPException(503, "暂时无法核对挂载目录，请稍后重试") from exc
 
 
 @router.get("/filesystem/directory-overview")

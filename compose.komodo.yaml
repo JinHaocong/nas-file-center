@@ -12,6 +12,7 @@ services:
       - CONFIG_DIR=/config
       - DATA_MOUNT=/data
       - ALLOWED_ROOTS=/data
+      - 'DIRECTORY_MOUNT_ALIASES={"SATA":"/data"}'
       - QUARANTINE_ROOT=/data/.nas-file-center-trash
       - ALLOW_MUTATION=true
       - ALLOW_DELETE=true

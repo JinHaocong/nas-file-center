@@ -536,6 +536,54 @@ test('file multi-select carries only checked regular files into rename and updat
   assert.ok(toggleMode('多选文件'));
 });
 
+test('selection review removes only the chosen file, including off-page files, and keeps bulk actions in sync', async t => {
+  const files = Array.from({ length: 51 }, (_, i) => ({
+    name: `photo ${i}.jpg`, path: `${root}/photo ${i}.jpg`, type: 'file' as const, size: i === 50 ? null : 1024,
+  }));
+  t.mock.method(filesystemApi, 'listDirectory', async (_p?: string, _d?: boolean, page = 1) => ({
+    path: root, items: files.slice((page - 1) * 50, page * 50), page, page_size: 50, total: 51,
+    has_more: page === 1, allowed_roots: [root],
+  }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { title: '' }) });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 1280 }) });
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount()); query.clear();
+    Reflect.deleteProperty(globalThis, 'document'); Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard?directory=' + encodeURIComponent(root)]}>
+      <QueryClientProvider client={query}><DashboardPage /></QueryClientProvider></MemoryRouter>);
+    await settle();
+  });
+  await waitForRenderedFile(view, files[0].name);
+  const click = (name: string) => act(() => view.root.findByProps({ 'aria-label': name, type: 'button' }).props.onClick());
+  click('多选文件');
+  act(() => view.root.findByProps({ 'aria-label': '全选本页文件', type: 'checkbox' }).props.onChange({ currentTarget: { checked: true } }));
+  click('下一页');
+  await waitForRenderedFile(view, files[50].name);
+  act(() => view.root.findByProps({ 'aria-label': '选择 ' + files[50].name }).props
+    .onChange({ currentTarget: { checked: true }, nativeEvent: {} }));
+  click('核对已选文件');
+  const tray = () => view.root.findByProps({ role: 'region', 'aria-label': '所选文件' });
+  const remove = (name: string) => act(() => tray().findByProps({ type: 'button', 'aria-label': '从选择中移除 ' + name }).props.onClick());
+  const rename = () => view.root.findByProps({ to: '/rename?mode=selected' }).props.state.workspaceRename.paths;
+  assert.ok(tray().findAllByType('button').filter(node => node.props['aria-label']?.startsWith('从选择中移除')).length < 51);
+  assert.match(JSON.stringify(view.toJSON()), /50.00 KB · 1 项大小未知/);
+  remove(files[0].name);
+  assert.equal(rename().length, 50);
+  assert.ok(!rename().includes(files[0].path));
+  click('显示更多所选文件');
+  remove(files[50].name);
+  assert.equal(rename().length, 49);
+  assert.ok(!view.root.findByProps({ type: 'checkbox', 'aria-label': '选择 ' + files[50].name }).props.checked);
+  click('收起所选文件');
+  assert.equal(view.root.findAllByProps({ role: 'region', 'aria-label': '所选文件' }).length, 0);
+  assert.match(JSON.stringify(view.toJSON()), /49.00 KB/);
+});
+
 test('picks made in quick look join the file list selection and survive closing and reopening', async t => {
   const photos = ['A.jpg', 'B.jpg', 'C.jpg'].map(name => ({ name, path: `${root}/${name}`, type: 'file' as const, size: 100 }));
   t.mock.method(filesystemApi, 'listDirectory', async () => ({

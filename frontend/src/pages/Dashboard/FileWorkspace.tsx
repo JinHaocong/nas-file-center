@@ -768,7 +768,7 @@ export function FileWorkspace() {
           </div>
           {multi.files ? <>
             {currentQuery.data && currentQuery.data.total > pageSize && pagination}
-            <WorkspaceSelectionActions selected={multi.files} directory={current ?? ''} mobile={isMobile}
+            <WorkspaceSelectionActions onRemove={file => multi.change([file], false)} selected={multi.files} directory={current ?? ''} mobile={isMobile}
               disabled={!current || awaitingListing || currentQuery.isError} fileWorkspaceReturn={fileWorkspaceReturn}
               onClear={() => {
                 multi.clear();

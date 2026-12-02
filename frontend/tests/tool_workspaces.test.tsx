@@ -6,6 +6,9 @@ import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useNavigate, type NavigateFunction } from 'react-router-dom';
 
+import { DirectoryPickerModal } from '../src/components/DirectoryPicker';
+import { usePastedDirectory } from '../src/components/DirectoryPicker/PastedDirectory';
+import { filesystemApi } from '../src/api/filesystem';
 import { ConsoleButton } from '../src/components/ui/ConsoleButton';
 import { ConsoleConfirmDialog } from '../src/components/ui/ConsoleConfirmDialog';
 import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
@@ -333,4 +336,121 @@ test('the enabled resource window renders its saved IANA time zone outside the c
   assert.ok(timeZone, 'the saved time zone is in the form');
   assert.ok(timeZone.findAllByType('option').some(option => option.props.value === 'Asia/Seoul'),
     'the saved time zone has a corresponding native option');
+});
+
+
+test('pasting a literal NAS path locates only the explicitly chosen live directory before confirmation', async t => {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '', get body() { return this.activeElement; }, activeElement: {} } });
+  const paths: string[] = [];
+  const recent = t.mock.method(filesystemApi, 'recordRecent', async () => ({ items: [] }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  t.mock.method(filesystemApi, 'listRecent', async () => ({ items: [] }));
+  t.mock.method(filesystemApi, 'listDirectory', async (path = '/data') => {
+    paths.push(path);
+    return { path, parent: '/data', allowed_roots: ['/data'], items: [], page: 1, page_size: 100, total: 0, has_more: false };
+  });
+  const match = (path: string) => ({ path, alias: 'SATA', root: '/data' });
+  let finishSlow!: (response: Response) => void;
+  let tries = 0;
+  const fetches = t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const request = new URL(url, 'http://app.test');
+    assert.equal(request.pathname, '/api/filesystem/resolve-directory');
+    assert.equal(request.searchParams.get('scope'), '/data');
+    const name = request.searchParams.get('path');
+    if (name === 'old') return await new Promise<Response>(resolve => { finishSlow = resolve; });
+    if (name === 'missing') return Response.json({ matches: [] });
+    if (name === 'bad') return tries++ ? Response.json({ matches: [match('/data/again')] }) : Response.json({}, { status: 503 });
+    return Response.json({ matches: [match('/data/一个'), match('/data/有空格 ')] });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const onConfirm = t.mock.fn();
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    client.clear();
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const inline = { rootPath: '/data' };
+  await act(async () => {
+    view = TestRenderer.create(<QueryClientProvider client={client}><ConsoleToastProvider>
+      <DirectoryPickerModal open inline={inline} selectedValues="/data/old" onCancel={() => {}} onConfirm={onConfirm} />
+    </ConsoleToastProvider></QueryClientProvider>);
+  });
+  const openPaste = () => act(() => view.root.findByProps({ id: 'nfc-directory-tab-paste' }).props.onClick());
+  const input = (value: string) => act(() => view.root.findByProps({ 'aria-label': 'NAS 路径' }).props.onChange({ target: { value } }));
+  const locate = () => view.root.findAllByType('button').find(button => button.props['aria-label'] === '定位目录')!;
+  const wait = async (condition: () => boolean) => {
+    const stop = Date.now() + 2200;
+    while (!condition() && Date.now() < stop) await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    assert.ok(condition());
+  };
+  openPaste();
+  assert.equal(fetches.mock.callCount(), 0);
+  input('old');
+  await wait(() => Boolean(finishSlow));
+  input('Else/有空格 ');
+  await wait(() => view.root.findAllByType('input').some(node => node.props.type === 'radio'));
+  assert.equal(locate().props.disabled, true);
+  assert.equal(new URL(String(fetches.mock.calls.at(-1)!.arguments[0]), 'http://app.test').searchParams.get('path'), 'Else/有空格 ');
+  await act(async () => finishSlow(Response.json({ matches: [match('/data/wrong')] })));
+  assert.ok(!JSON.stringify(view.toJSON()).includes('/data/wrong'));
+  act(() => view.root.findByProps({ type: 'radio', value: '/data/有空格 ' }).props.onChange());
+  act(() => locate().props.onClick());
+  await wait(() => paths.includes('/data/有空格 '));
+  assert.equal(view.root.findByProps({ id: 'nfc-directory-tab-browser' }).props['aria-selected'], true);
+  assert.equal(onConfirm.mock.callCount(), 0);
+  assert.equal(recent.mock.callCount(), 0);
+  openPaste();
+  input('missing');
+  await wait(() => JSON.stringify(view.toJSON()).includes('没有匹配的目录'));
+  assert.equal(locate().props.disabled, true);
+  input('bad');
+  await wait(() => view.root.findAllByType('button').some(button => button.props['aria-label'] === '重试匹配路径'));
+  act(() => view.root.findByProps({ 'aria-label': '重试匹配路径', type: 'button' }).props.onClick());
+  await wait(() => locate().props.disabled === false);
+  act(() => locate().props.onClick());
+  await wait(() => paths.includes('/data/again'));
+  assert.equal(onConfirm.mock.callCount(), 0);
+  // The picker previously had /data/old selected. Only the user's subsequent confirm accepts the new directory.
+  const confirm = () => view.root.findAllByType(ConsoleButton).find(button => button.props.children === '确认选择')!;
+  await wait(() => !confirm().props.disabled);
+  await act(async () => confirm().props.onClick());
+  assert.equal(onConfirm.mock.calls[0].arguments[0], '/data/again');
+});
+
+
+test('ambiguous path choice must be confirmed again when the picker scope or account changes', async t => {
+  const matches = [{ root: '/data/base', alias: 'SATA', path: '/data/base/one' },
+    { root: '/data/base', alias: 'SATA', path: '/data/base/two' }];
+  t.mock.method(filesystemApi, 'resolveDirectory', async () => ({ matches }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } } });
+  let current!: ReturnType<typeof usePastedDirectory>;
+  function Probe({ scope, account }: { scope: string; account: string }) {
+    current = usePastedDirectory(true, scope, account);
+    return null;
+  }
+  const render = (scope: string, account: string) =>
+    <QueryClientProvider client={client}><Probe scope={scope} account={account} /></QueryClientProvider>;
+  const wait = async () => {
+    for (let i = 0; current.matches.length !== 2 && i < 90; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    }
+    assert.equal(current.matches.length, 2);
+  };
+  let view!: ReactTestRenderer;
+  act(() => { view = TestRenderer.create(render('/data', 'a')); });
+  t.after(() => { act(() => view.unmount()); client.clear(); });
+  act(() => current.edit('photos'));
+  await wait();
+  act(() => current.choose(matches[0].path));
+  assert.equal(current.match?.path, matches[0].path);
+  act(() => view.update(render('/data/base', 'a')));
+  await wait();
+  assert.equal(current.match, undefined);
+  act(() => current.choose(matches[0].path));
+  act(() => view.update(render('/data/base', 'b')));
+  await wait();
+  assert.equal(current.match, undefined);
 });

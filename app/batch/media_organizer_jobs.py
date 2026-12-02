@@ -691,6 +691,7 @@ def _preview_row(record: dict, report: Path) -> dict:
            if recycling and "_recycle_bucket_identity" in record else {}),
         **({key: record[key] for key in ("_empty_bucket_identity", "_empty_bucket_after") if key in record}),
         "total_bytes": record.get("total_bytes", 0), "groups": record.get("groups", []),
+        **({"bucket_rule": record["bucket_rule"]} if mapping_id and "bucket_rule" in record else {}),
         "needed_moves": record.get("actual_moves", 0),
         "renamed_count": record.get("renamed_count", 0),
         "wrapper_cleanup_count": len(cleanup_paths),

@@ -64,6 +64,65 @@ def _get_auth_client(app: any) -> TestClient:
     return client
 
 
+def test_pasted_directory_matches_only_existing_permitted_mounts(tmp_path):
+    disk = tmp_path / "data"
+    archive = tmp_path / "archive"
+    app, _, settings = _create_test_app(tmp_path, allow_mutation=False,
+                                        allowed_roots_raw=f"{disk},{archive}")
+    directory = "Else/2611"
+    for root in (disk, archive):
+        (root / directory).mkdir(parents=True)
+    settings.directory_mount_aliases = {"SATA": str(disk), "M.2": str(archive)}
+    client = _get_auth_client(app)
+    route = "/api/filesystem/resolve-directory"
+
+    def lookup(path, **params):
+        response = client.get(route, params={"path": path, **params})
+        assert response.status_code == 200, response.text
+        assert "no-store" in response.headers["cache-control"]
+        return response.json()["matches"]
+
+    sata = {"path": str(disk / directory), "root": str(disk), "alias": "SATA"}
+    m2 = {"path": str(archive / directory), "root": str(archive), "alias": "M.2"}
+    assert lookup("sata/Else/2611/") == [sata]
+    assert lookup("M.2/Else/2611") == [m2]
+    assert lookup(directory) == [sata, m2]
+    assert lookup(str(disk / directory)) == [sata]
+    assert lookup(directory, scope=str(archive)) == [m2]
+    assert lookup("SATA/Else/2611", scope=str(archive)) == []
+    assert lookup("2611", scope=str(disk / "Else"))[0]["path"] == str(disk / directory)
+    settings.directory_mount_aliases["照片盘"] = str(disk)
+    assert lookup(directory) == [sata, m2]
+    assert lookup("照片盘/Else/2611") == [{**sata, "alias": "照片盘"}]
+    outside = tmp_path / "outside"
+    (outside / directory).mkdir(parents=True)
+    settings.directory_mount_aliases["未授权磁盘"] = str(outside)
+    assert lookup("未授权磁盘/Else/2611") == []
+    assert lookup(directory, scope=str(outside)) == []
+    assert TestClient(app).get(route, params={"path": "SATA"}).status_code == 401
+
+
+def test_pasted_directory_preserves_names_and_rejects_non_directory_matches(tmp_path):
+    app, disk, settings = _create_test_app(tmp_path)
+    (disk / " 作品 #1 ").mkdir()
+    (disk / "文档.txt").write_bytes(b"test")
+    settings.quarantine_root.mkdir()
+    (disk / "外部链接").symlink_to(tmp_path, target_is_directory=True)
+    settings.directory_mount_aliases = {"磁盘": str(disk)}
+    client = _get_auth_client(app)
+    route = "/api/filesystem/resolve-directory"
+    for invalid in ("磁盘/外部链接/config", "磁盘/文档.txt", "磁盘/.quarantine",
+                    "磁盘/../config", "磁盘/./", "磁盘//", "磁盘/不存在", "//server/share",
+                    str(settings.config_dir), "磁盘/换\n行"):
+        response = client.get(route, params={"path": invalid})
+        assert response.status_code == 200 and response.json() == {"matches": []}, invalid
+    for path in ("磁盘/ 作品 #1 ", " 作品 #1 ", str(disk / " 作品 #1 ")):
+        assert client.get(route, params={"path": path}).json()["matches"][0]["path"] == str(disk / " 作品 #1 ")
+    settings.directory_mount_aliases = {}
+    assert client.get(route, params={"path": str(disk)}).json() == {
+        "matches": [{"path": str(disk), "root": str(disk), "alias": None}]}
+
+
 def test_directory_recent_task_matches_path_segments_and_returns_exact_batch_id(tmp_path: Path):
     app, data_dir, _ = _create_test_app(tmp_path, allow_mutation=False)
     directory = (data_dir / '相册 %_').resolve()

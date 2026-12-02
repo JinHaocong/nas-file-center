@@ -376,7 +376,7 @@ try {
               document.activeElement === selected &&
               selected.getAttribute('aria-selected') === 'true' &&
               selected.getAttribute('tabindex') === '0' &&
-              tabs.length === 3 &&
+              tabs.length === 4 &&
               tabs.every(other => other.getAttribute('aria-controls') === panel.id &&
                 other.getAttribute('tabindex') === (other === selected ? '0' : '-1')) &&
               panel.getAttribute('aria-labelledby') === selected.id);
@@ -386,12 +386,14 @@ try {
         await checkTab('browser');
         await page.keyboard.press('ArrowRight');
         await checkTab('favorites');
-        await page.keyboard.press('End');
+        await page.keyboard.press('ArrowRight');
         await checkTab('recent');
+        await page.keyboard.press('End');
+        await checkTab('paste');
         await page.keyboard.press('ArrowRight');
         await checkTab('browser');
         await page.keyboard.press('ArrowLeft');
-        await checkTab('recent');
+        await checkTab('paste');
         await page.keyboard.press('Home');
         await checkTab('browser');
         await page.keyboard.press('Tab');

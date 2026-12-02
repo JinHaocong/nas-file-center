@@ -44,6 +44,59 @@ function branchName(path: string, unit: string) {
   return path;
 }
 
+/** Explain the bucket actually planned, using only the decision and groups stored in that report. */
+function bucketReason(unit: MediaBatchPreviewUnit, group: MediaBatchPreviewUnit['groups'][number]) {
+  const rule = unit.bucket_rule;
+  if (rule?.mode === 'lift_existing_buckets') return '识别到已经整理的分类桶，整桶上提到作者目录，保留原桶内的文件。';
+  if (rule?.mode === 'preserve_numbered_groups') return '保留原有编号分组，将各组提到作品根目录，并在各组内独立编号。';
+  if (rule?.mode !== 'type_and_capacity' || !group.kind) return;
+  const totals = { P: 0, V: 0, Other: 0 };
+  for (const item of unit.groups) {
+    if (!item.kind) return;
+    totals[item.kind] += item.count;
+  }
+  if (group.kind === 'Other') return `本次有 ${group.count.toLocaleString()} 个其他文件，集中归入 Other 目录。`;
+  const kind = group.kind;
+  const limit = rule.limits[kind];
+  if (!Number.isSafeInteger(limit) || limit < 1) return;
+  const media = kind === 'P' ? '图片' : '视频';
+  const suffix = kind === 'P' ? '张' : '个';
+  const amount = (count: number) => `${count.toLocaleString()} ${suffix}`;
+  const sameKind = unit.groups.filter(item => item.kind === kind);
+  if (sameKind.length === 1) {
+    const mediaSummary = (['P', 'V', 'Other'] as const).filter(k => totals[k])
+      .map(k => quantity({ [k]: totals[k] }, true)).join('、');
+    return `本单元含 ${mediaSummary}，按类型分桶。${media}未超过每桶 ${amount(limit)}的上限，归入一个 ${kind} 桶。`;
+  }
+  const index = sameKind.indexOf(group);
+  const ordinal = ['第一桶', '第二桶', '第三桶'][index] ?? `第 ${index + 1} 桶`;
+  const allocation = index === sameKind.length - 1 && group.count < limit
+    ? `余下 ${amount(group.count)}进入${ordinal}。` : `${ordinal}装入 ${amount(group.count)}。`;
+  return `本单元共 ${amount(totals[kind])}${media}，每桶上限 ${amount(limit)}。${allocation}`;
+}
+
+/** Show the selected reason together with the exact incoming contributions, also for legacy reports. */
+function BucketReceipt({ unit, group, active, links }: {
+  unit: MediaBatchPreviewUnit; group: MediaBatchPreviewUnit['groups'][number]; active: FlowNode; links: DirectoryFlow[];
+}) {
+  const reason = bucketReason(unit, group);
+  const name = group.name.replace(/ \[.*\]$/, '');
+  const shown = links.slice(0, 8);
+  const explanation = reason ?? `本桶共 ${quantity(active.counts)}。这份预览未记录当时使用的分桶规则。`;
+  return <section className="nfc-bucket-receipt" aria-label="目标桶说明" aria-live="polite">
+    <header><i><ConsoleIcon name="file-search" size={16} /></i><h4>{reason ? '为什么这样整理' : '可核对的数量'}</h4><code title={group.name}>{name}</code></header>
+    <dl>
+      <div><dt>{reason ? '分桶依据' : '目标数量'}</dt>
+        <dd>{explanation.split(/([\d,]+ [张个])/).map((part, index) => index % 2 ? <b key={index}>{part}</b> : part)}</dd></div>
+      <div><dt>文件来源</dt><dd className="nfc-bucket-origins">
+        {shown.map((flow, index) => <span key={flow.source}>{index > 0 && <small aria-hidden="true">+</small>}
+          <span className="nfc-bucket-origin" title={flow.source}>{branchName(flow.source, unit.unit) + ' ' + quantity(flow.counts)}</span></span>)}
+        {links.length > shown.length && <small>另有 {links.length - shown.length} 个来源，详见全部目录映射</small>}
+      </dd></div>
+    </dl>
+  </section>;
+}
+
 /** Measure the row ends after wrapping, pagination and resizing; draw only currently visible links. */
 function FlowLines({ flows }: { flows: DirectoryFlow[] }) {
   const svg = useRef<SVGSVGElement>(null);
@@ -127,6 +180,7 @@ function DirectoryFlowGraph({ unit, flows }: { unit: MediaBatchPreviewUnit; flow
   const links = useMemo(() => flows.filter(flow => flow[picked.side] === picked.path), [flows, picked]);
   const matches = new Set(links.map(flow => flow[opposite]));
   const active = nodes[picked.side].find(node => node.path === picked.path)!;
+  const targetGroup = picked.side === 'target' ? unit.groups.find(group => group.destination === picked.path) : undefined;
   const targetBuckets = links.every(flow => destinations.has(flow.target));
   const counterpart = picked.side === 'target' ? '来源目录' : targetBuckets ? '目标桶' : '目标位置';
   const same = links.length === 1 && links[0].source === links[0].target;
@@ -141,12 +195,13 @@ function DirectoryFlowGraph({ unit, flows }: { unit: MediaBatchPreviewUnit; flow
   useLayoutEffect(() => {
     if (!revealMatch.current) return;
     revealMatch.current = false;
-    const target = canvas.current?.querySelector<HTMLElement>('button[data-linked]');
+    const target = picked.side === 'target' && targetGroup ? canvas.current?.parentElement?.querySelector<HTMLElement>('.nfc-bucket-receipt')
+      : canvas.current?.querySelector<HTMLElement>('button[data-linked]');
     if (target && canvas.current!.clientWidth <= 480) {
       const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       target.scrollIntoView({ block: 'nearest', behavior: reduced ? 'instant' : 'smooth' });
     }
-  }, [picked]);
+  }, [picked, targetGroup]);
 
   /** Bring a linked page into view if the current opposite page contains no matching node. */
   function select(side: Side, path: string, pointer: boolean) {
@@ -167,10 +222,11 @@ function DirectoryFlowGraph({ unit, flows }: { unit: MediaBatchPreviewUnit; flow
       picked={picked} matches={matches} onSelect={select} destinations={destinations} />)}
       <FlowLines key={`${pages.source}/${pages.target}`} flows={links} />
     </div>
+    {targetGroup ? <BucketReceipt unit={unit} group={targetGroup} active={active} links={links} /> :
     <div className="nfc-flow-receipt" role="status"><span className="nfc-flow-receipt-icon"><ConsoleIcon name="git-compare" size={18} /></span>
       <div><strong>{branchName(picked.path, unit.unit)} {picked.side === 'source' ? '→' : '←'} {links.length.toLocaleString()} 个{counterpart}</strong>
         <p>{quantity(active.counts, true)}{same ? '在原目录内按映射编号或保留' : picked.side === 'source' ? '分配至 ' : '来自 '}{same ? '' : detail}{clipped ? ' 等，详见全部目录映射' : ''}</p></div>
-    </div>
+    </div>}
   </section>
     <details className="nfc-flow-mappings"><summary><ConsoleIcon name="list-checks" size={16} /><strong>查看全部目录映射</strong><small>{flows.length.toLocaleString()} 条</small><ConsoleIcon name="chevron-down" size={14} /></summary>
       <ul>{flows.slice((tablePage - 1) * tablePageSize, tablePage * tablePageSize).map(flow => <li key={JSON.stringify([flow.source, flow.target])}>

@@ -819,6 +819,7 @@ def _plan_luolcy_bucket_lift(
         conflicts.append({"reason": "root_media_requires_bucket_rebuild", "kinds": overlapping_kinds})
     plan = {
         "package": str(author), "operation": LIFT_LUOLCY_BUCKETS,
+        "bucket_rule": {"mode": "lift_existing_buckets"},
         "input_fingerprint": _input_fingerprint(items, author), "read_only": True,
         "status": "blocked" if conflicts else "ready",
         "reason": ("作者根已有同类型散件，需单独确认如何合并" if overlapping_kinds
@@ -951,6 +952,7 @@ def plan_media_layout(
         media_source_sort_key(row["path"], source),
     ))
     groups = []
+    capacities = {"P": MAX_FILES_PER_GROUP, "V": video_bucket_limit}
     conflicts = []
     sample = []
     planned = 0
@@ -990,9 +992,9 @@ def plan_media_layout(
                 by_number.setdefault(Path(row["path"]).parent.name, []).append(row)
             groups_of_kind = sorted(by_number.items(), key=lambda item: (len(item[0].lstrip("0")), item[0].lstrip("0")))
         else:
-            capacity = video_bucket_limit if kind == "V" else MAX_FILES_PER_GROUP
+            capacity = capacities.get(kind)
             chunks = ([files[i:i + capacity] for i in range(0, len(files), capacity)]
-                      if kind != "Other" else [files])
+                      if capacity is not None else [files])
             groups_of_kind = [(None, chunk) for chunk in chunks]
         for index, (existing_label, chunk) in enumerate(groups_of_kind):
             stem = kind if index == 0 else f"{kind}_{index}"
@@ -1068,6 +1070,9 @@ def plan_media_layout(
         "truncated": planned > max_rows,
         "read_only": True,
         "operation": PROMOTE_NUMBERED_PHOTO_GROUPS if numbered_photo_groups else operation,
+        # Capture the decision where the groups are formed. Reports outlive the release's limits.
+        **({"bucket_rule": {"mode": "preserve_numbered_groups"} if numbered_photo_groups else
+                           {"mode": "type_and_capacity", "limits": capacities}} if organizer_mode else {}),
         **({"_snapshot_items": items} if include_items else {}),
         **({"_mapping_items": sample} if include_mapping else {}),
         **({"actual_moves": needed_moves} if organizer_mode else {}),

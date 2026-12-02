@@ -221,18 +221,23 @@ async function openBatch(location: string, page = <BatchPage />,
   return { view, client, dispose: () => { view.unmount(); client.clear(); } };
 }
 
-test('directory trees show the complete split and reverse lookup by actual folder path', async t => {
+for (const legacy of [false, true]) test(`bucket decisions use the recorded limits and full origin counts (legacy=${legacy})`, async t => {
   const camera = readyUnit.unit + '/相机原图', phone = readyUnit.unit + '/手机补拍';
   const p = readyUnit.unit + '/P [200 760MiB]', p1 = readyUnit.unit + '/P_1 [60 212MiB]';
+  const clips = readyUnit.unit + '/视频素材', video = readyUnit.unit + '/V [4 640MiB]';
   const unit = { ...readyUnit, status: 'ready' as const, mapping_cursor: '9007199254740995',
     sample_moves: [{ source: camera + '/cover.jpg', target: p + '/001.jpg', kind: 'P' as const, bytes: 15 }],
-    groups: [{ name: 'P [200 760MiB]', destination: p, count: 200, bytes: 1024 }] };
+    totals: { P: 260, V: 4, Other: 0 }, operation: 'sort_mixed_media',
+    ...(legacy ? {} : { bucket_rule: { mode: 'type_and_capacity' as const, limits: { P: 200, V: 123 } } }),
+    groups: [{ name: 'P [200 760MiB]', kind: 'P' as const, destination: p, count: 200, bytes: 1024 },
+      { name: 'P_1 [60 212MiB]', kind: 'P' as const, destination: p1, count: 60, bytes: 2048 },
+      { name: 'V [4 640MiB]', kind: 'V' as const, destination: video, count: 4, bytes: 4096 }] };
   const requests: URL[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     requests.push(new URL(url, 'https://synthetic.test'));
     return Response.json({ unit: unit.unit, too_many_relations: false, relations: [
       { source: camera, target: p, counts: { P: 200 } }, { source: camera, target: p1, counts: { P: 36 } },
-      { source: phone, target: p1, counts: { P: 24 } },
+      { source: phone, target: p1, counts: { P: 24 } }, { source: clips, target: video, counts: { V: 4 } },
     ] });
   });
   const { view, client } = await openBatch('/batch', <MediaOrganizerPreviewReport
@@ -250,6 +255,18 @@ test('directory trees show the complete split and reverse lookup by actual folde
   assert.deepEqual(nodes().filter(n => n.props['data-linked']).map(n => n.props['data-flow-path']), [camera, phone]);
   assert.match(JSON.stringify(view.toJSON()), /相机原图 36 张/);
   assert.match(JSON.stringify(view.toJSON()), /手机补拍 24 张/);
+  const reason = () => view.root.findByProps({ 'aria-label': '目标桶说明' });
+  const explanation = () => reason().findAllByType('dd')[0].children.map(child =>
+    typeof child === 'string' ? child : child.children.join('')).join('');
+  if (legacy) {
+    assert.match(explanation(), /60 张/);
+    assert.doesNotMatch(explanation(), /上限|余下/);
+    assert.match(JSON.stringify(view.toJSON()), /可核对的数量/);
+  } else {
+    assert.match(explanation(), /260 张.*200 张.*60 张/);
+    act(() => nodes().find(n => n.props['data-flow-path'] === video)!.props.onClick());
+    assert.match(explanation(), /260 张图片.*4 个视频.*按类型.*123 个/);
+  }
   assert.equal(requests.length, 1);
 });
 

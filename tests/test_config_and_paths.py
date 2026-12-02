@@ -14,6 +14,16 @@ def test_settings_parse_allowed_roots_from_csv(monkeypatch, tmp_path):
     assert settings.allowed_roots == [a.resolve(), b.resolve()]
 
 
+def test_mount_alias_environment_is_an_explicit_mapping(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.setenv("DIRECTORY_MOUNT_ALIASES", '{"SATA":"/data","M.2":"/archive"}')
+    assert Settings(_env_file=None).directory_mount_aliases == {"SATA": "/data", "M.2": "/archive"}
+    monkeypatch.setenv("DIRECTORY_MOUNT_ALIASES", '{"SATA":"/data","sata":"/other"}')
+    with pytest.raises(ValueError, match="unique mount names"):
+        Settings(_env_file=None)
+
+
 def test_require_allowed_path_accepts_child(tmp_path):
     root = tmp_path / "data"
     child = root / "folder" / "file.txt"

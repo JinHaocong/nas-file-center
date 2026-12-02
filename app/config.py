@@ -4,7 +4,7 @@ from functools import lru_cache
 import ipaddress
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -37,6 +37,7 @@ class Settings(BaseSettings):
         default=None, validation_alias="MEDIA_ORGANIZER_ZSPACE_CLI_HOME",
     )
     allowed_roots_raw: str = Field(default="/data", validation_alias="ALLOWED_ROOTS")
+    directory_mount_aliases: dict[str, str] = Field(default_factory=dict, validation_alias="DIRECTORY_MOUNT_ALIASES")
     allow_delete: bool = Field(default=False, validation_alias="ALLOW_DELETE")
     allow_mutation: bool = Field(default=False, validation_alias="ALLOW_MUTATION")
     quarantine_root: Path = Field(default=Path("/data/.nas-file-center-trash"), validation_alias="QUARANTINE_ROOT")
@@ -74,6 +75,19 @@ class Settings(BaseSettings):
         default="127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
         validation_alias="TRUSTED_PROXIES",
     )
+
+    @field_validator("directory_mount_aliases")
+    @classmethod
+    def validate_directory_mount_aliases(cls, mappings: dict[str, str]) -> dict[str, str]:
+        """A mount alias is one unambiguous display name and a literal absolute container path."""
+        names: set[str] = set()
+        for name, root in mappings.items():
+            if (not name.strip() or name != name.strip() or "/" in name or name in (".", "..")
+                    or name.casefold() in names or any(ord(char) < 32 for char in name + root)
+                    or not root.startswith("/") or "//" in root or any(part in (".", "..") for part in root.split("/"))):
+                raise ValueError("DIRECTORY_MOUNT_ALIASES must map unique mount names to absolute container directories")
+            names.add(name.casefold())
+        return mappings
 
     @property
     def allowed_roots(self) -> list[Path]:

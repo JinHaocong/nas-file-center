@@ -5,6 +5,7 @@ import { directoryHistoryKey, filesystemApi } from '../../api/filesystem';
 import { useAuth } from '../../contexts/AuthContext';
 import { DirectoryPickerModalProps } from './types';
 import { PathBreadcrumb } from './PathBreadcrumb';
+import { PastedDirectory, usePastedDirectory } from './PastedDirectory';
 import { nextDirectoryTab, type DirectoryTab } from './tab_navigation';
 import { formatDateTime } from '../../utils/format';
 import { useResponsive } from '../../hooks/useResponsive';
@@ -42,10 +43,10 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   const [isAddingFavorite, setIsAddingFavorite] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>('browser');
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({
-    browser: null, favorites: null, recent: null,
+    browser: null, favorites: null, recent: null, paste: null,
   });
   const locationRow = useRef<HTMLDivElement>(null);
-  const pendingLocationFocus = useRef<{ path: string; opener: Element | null } | null>(null);
+  const pendingLocationFocus = useRef<{ path: string; opener: Element | null; fromPaste?: boolean } | null>(null);
   const [confirmFavoriteId, setConfirmFavoriteId] = useState<number | null>(null);
   const [isConfirming, setIsConfirming] = useState(false);
   const confirmingRef = useRef(false);
@@ -165,7 +166,8 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
     if (effectiveCurrentPath !== pending.path) return;
 
     const active = document.activeElement;
-    if (active === document.body || (active === pending.opener && active instanceof HTMLElement &&
+    if (active === document.body || (pending.fromPaste && active === locationRow.current?.closest('[role="dialog"]')) ||
+        (active === pending.opener && active instanceof HTMLElement &&
         !active.isContentEditable && !active.matches('input, textarea, select, [role="textbox"]'))) {
       locationRow.current?.focus({ preventScroll: true });
     }
@@ -224,6 +226,17 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   };
   const busy = isConfirming || addFavMutation.isPending || delFavMutation.isPending;
   const hasSelection = selectedPaths.length > 0 || isCurrentAllowed;
+  const pasteTab = activeTab === 'paste';
+  const lookup = usePastedDirectory(open && !disabled && pasteTab, rootPath, user?.id ?? null);
+
+  /** Browse the server-checked location; the normal browser footer handles the later confirmation. */
+  function locateMatch() {
+    const path = lookup.match?.path;
+    if (!path || busy || disabledRef.current || !openRef.current || !insideScope(path)) return;
+    if (!multiple) setSelectedPaths([]);
+    handleNavigate(path);
+    pendingLocationFocus.current = { path, opener: document.activeElement, fromPaste: true };
+  }
 
   /** Use the same guarded deletion in the modal and inline picker. */
   function confirmFavoriteRemoval() {
@@ -238,7 +251,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   const content = (
     <>
       <div className="nfc-directory-picker-body">
-        <div className="nfc-directory-browser-toolbar">
+        {!pasteTab && <div className="nfc-directory-browser-toolbar">
           <div ref={locationRow} tabIndex={-1} role="group" aria-label="当前目录位置" className="nfc-directory-browser-row">
             <PathBreadcrumb currentPath={effectiveCurrentPath || requestedPath}
               allowedRoots={allowedRoots} onNavigate={handleNavigate} />
@@ -278,13 +291,14 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
                 onClick={() => setIsAddingFavorite(false)}>取消</ConsoleButton>
             </div>
           )}
-        </div>
+        </div>}
 
         <div className="nfc-v2-directory-tabs" role="tablist" aria-label="目录来源">
           {([
             ['browser', '目录浏览', 'folder'],
             ['favorites', '收藏目录 (' + (favorites?.length || 0) + ')', 'star'],
             ['recent', '最近使用 (' + (recents?.length || 0) + ')', 'history'],
+            ['paste', '粘贴路径', 'link'],
           ] as const).map(([tab, label, icon]) => (
             <button type="button" role="tab" key={tab} id={'nfc-directory-tab-' + tab}
               ref={node => { tabRefs.current[tab] = node; }}
@@ -307,6 +321,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
         <div role="tabpanel" id="nfc-directory-active-panel"
           aria-labelledby={'nfc-directory-tab-' + activeTab}
           tabIndex={0} className="nfc-v2-directory-panel">
+          {pasteTab && <PastedDirectory lookup={lookup} busy={busy} onLocate={locateMatch} />}
           {activeTab === 'browser' && (
             <>
               <div className="nfc-directory-search-row">
@@ -455,8 +470,8 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
       </div>
 
       <footer className="nfc-directory-picker-footer">
-        <div className="nfc-directory-picker-selection">
-          {multiple ? (
+        <div className={pasteTab ? 'nfc-directory-locate-context' : 'nfc-directory-picker-selection'}>
+          {pasteTab ? <span className="nfc-directory-locate-note"><ConsoleIcon name="folder" size={14} />在选择器中打开目录</span> : multiple ? (
             <>
               <span role="status">已选 <strong>{selectedPaths.length}</strong> 个目录</span>
               <div className="nfc-directory-picker-selected-tags">
@@ -479,10 +494,12 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
         </div>
         <div className="nfc-directory-picker-footer-actions">
           <ConsoleButton disabled={busy} onClick={cancel}>{inline ? '返回' : '取消'}</ConsoleButton>
+          {pasteTab ? <ConsoleButton variant="primary" aria-label="定位目录" disabled={busy || !lookup.match}
+            onClick={locateMatch}>定位 <ConsoleIcon name="arrow-right" size={14} /></ConsoleButton> :
           <ConsoleButton variant="primary" loading={isConfirming}
             disabled={busy || isDirFetching || isDirError || !dirData || !hasSelection}
             leadingIcon={<ConsoleIcon name="check-circle" size={16} />}
-            onClick={() => { void handleConfirm(); }}>确认选择</ConsoleButton>
+            onClick={() => { void handleConfirm(); }}>确认选择</ConsoleButton>}
         </div>
       </footer>
     </>
@@ -490,7 +507,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
 
   if (inline) {
     return <section className="nfc-directory-picker-inline nfc-v2-directory-dialog nfc-reading-picker"
-      data-mobile={isMobile || undefined} aria-label="NAS 目录浏览" aria-busy={busy || undefined}>
+      data-paste={pasteTab || undefined} data-mobile={isMobile || undefined} aria-label="NAS 目录浏览" aria-busy={busy || undefined}>
       {content}
     </section>;
   }
@@ -501,7 +518,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
         <Dialog.Overlay className="nfc-v2-dialog-overlay nfc-v2-directory-overlay" />
         <Dialog.Content
           className="nfc-directory-picker-modal nfc-overlay-modal nfc-v2-directory-dialog nfc-reading-picker"
-          data-mobile={isMobile || undefined}
+          data-paste={pasteTab || undefined} data-mobile={isMobile || undefined}
           aria-busy={busy || undefined}
           onEscapeKeyDown={event => { if (busy || confirmFavoriteId !== null) event.preventDefault(); }}
           onPointerDownOutside={event => event.preventDefault()}

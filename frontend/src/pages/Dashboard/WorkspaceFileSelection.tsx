@@ -5,6 +5,7 @@ import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsoleOverflowActions } from '../../components/ui/ConsoleOverflowActions';
 import { MediaThumbnail, mediaThumbnailKind } from '../../components/ui/MediaThumbnail';
+import { WorkspaceSelectionReview } from './WorkspaceSelectionReview';
 import { canQuickLook, workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
 
 import { copyExactText, copyUsingSelection, readClipboardWriter } from '../../utils/clipboard';
@@ -137,16 +138,18 @@ interface ActionsProps {
   disabled: boolean;
   fileWorkspaceReturn: string;
   onClear: () => void;
+  onRemove: (file: DirectoryItem) => void;
   onNavigate: () => void;
 }
 
 /** Display the exact selection handed to rename and copy its literal paths, one per line. */
-export function WorkspaceSelectionActions({ selected, directory, mobile, disabled, fileWorkspaceReturn, onClear, onNavigate }: ActionsProps) {
+export function WorkspaceSelectionActions({ selected, directory, mobile, disabled, fileWorkspaceReturn, onClear, onRemove, onNavigate }: ActionsProps) {
   const [feedback, setFeedback] = useState<{ selection: CheckedFiles; copied: boolean }>();
   const files = [...selected.values()];
   const paths = files.map(row => row.path);
   const unknown = files.filter(row => row.size == null).length;
   const bytes = files.reduce((total, row) => total + (row.size ?? 0), 0);
+  const size = unknown === 0 ? formatBytes(bytes) : unknown === files.length ? '大小未知' : `${formatBytes(bytes)} · ${unknown} 项大小未知`;
   const copied = feedback?.selection === selected ? feedback.copied : undefined;
   useEffect(() => {
     if (!feedback?.copied) return;
@@ -163,12 +166,7 @@ export function WorkspaceSelectionActions({ selected, directory, mobile, disable
   const copyButton = <ConsoleButton size="sm" disabled={disabled} onClick={() => { void copy(); }}
     leadingIcon={<ConsoleIcon name={copied ? 'check' : 'copy'} size={14} />}>{copied ? '已复制' : '复制路径'}</ConsoleButton>;
   return <footer className="nfc-file-check-actions" aria-label="所选文件操作">
-    <div className="nfc-file-check-summary" role="status">
-      {!mobile && <span className="nfc-file-check-symbol"><ConsoleIcon name="list-checks" size={16} /></span>}
-      <div><strong>{paths.length ? `已选 ${paths.length.toLocaleString()} 项` : '请选择文件'}</strong>
-        {paths.length > 0 && <small>{unknown ? (unknown === paths.length ? '大小未知' : `${formatBytes(bytes)} · ${unknown} 项大小未知`) : formatBytes(bytes)}</small>}
-      </div>
-    </div>
+    <WorkspaceSelectionReview files={files} size={size} mobile={mobile} onRemove={onRemove} />
     {paths.length > 0 && <div className="nfc-file-check-buttons">{!mobile && copyButton}
       {disabled ? <ConsoleButton variant="primary" size="sm" disabled>批量重命名</ConsoleButton> :
         <Link to="/rename?mode=selected" state={{ fileWorkspaceReturn, workspaceRename: { directory, paths, sizes: files.map(file => file.size ?? null) } }} onClick={onNavigate}

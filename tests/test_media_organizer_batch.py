@@ -82,6 +82,7 @@ def test_ready_unit_directory_flows_count_all_reviewed_rows_and_validate_the_uni
             (source / f"{index:03}.{suffix}").write_bytes(b"x")
     preview = _preview(client, settings, unit)
     row, = preview["units"]
+    assert row["bucket_rule"] == {"mode": "type_and_capacity", "limits": {"P": 200, "V": 50}}
     assert row["total_proposals"] == 264 and len(row["sample_moves"]) == 10
     endpoint = f"/api/media-organizer/previews/{preview['job_id']}/directory-flows"
     params = {"unit": str(unit), "cursor": row["mapping_cursor"]}
@@ -377,6 +378,8 @@ def test_frozen_preupgrade_batch_keeps_its_approved_video_layout(tmp_path, monke
         patch.setattr(planner, "preview_organizing_unit", before_upgrade)
         preview = _preview(client, settings, unit)
     row, = preview["units"]
+    if old_groups:
+        assert row["bucket_rule"]["limits"]["V"] == 200
     assert [group["count"] for group in row["groups"]] == old_groups
     batch = _batch(client, preview)
     with client.app.state.service.SessionLocal() as session:
@@ -568,6 +571,7 @@ def test_batch_promotes_numbered_photo_groups_and_numbers_each_group_independent
     assert [(row["unit"], row["status"], row["needed_moves"]) for row in preview["units"]] == [
         (str(work), "ready", 4),
     ]
+    assert preview["units"][0]["bucket_rule"] == {"mode": "preserve_numbered_groups"}
     assert [group["name"] for group in preview["units"][0]["groups"]] == ["3", "9", "12"]
     assert {(move["source"], move["target"]) for move in preview["units"][0]["sample_moves"]} == {
         (str(work / before), str(work / after)) for before, (after, _) in files.items()

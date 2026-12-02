@@ -57,7 +57,10 @@ export interface MediaBatchPreviewUnit {
   operation?: string | null;
   totals: Record<MediaKind, number>;
   total_bytes?: number;
-  groups: Array<{ name: string; destination: string; count: number; bytes: number }>;
+  groups: Array<{ name: string; destination: string; count: number; bytes: number; kind?: MediaKind }>;
+  /** The planner persisted these decisions when it created the preview. Older reports omit them. */
+  bucket_rule?: { mode: 'type_and_capacity'; limits: { P: number; V: number } }
+    | { mode: 'preserve_numbered_groups' | 'lift_existing_buckets' };
   sample_moves?: Array<{ source: string; target: string; kind: OrganizerMappingKind; bytes: number }>;
   needed_moves: number;
   renamed_count: number;

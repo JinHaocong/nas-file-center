@@ -829,3 +829,39 @@
   .nfc-flow-branches button[data-linked] { animation: nfc-flow-highlight 420ms ease-out; }
   @keyframes nfc-flow-highlight { from { background-color: var(--nfc-tint-soft); } }
 }
+
+/* The decision and its mapping counts belong to the selected preview bucket. */
+.nfc-bucket-receipt {
+  padding: 14px 20px 16px;
+  border-block-start: 1px solid var(--studio-line);
+  background: color-mix(in srgb,var(--nfc-tint-soft) 40%,var(--studio-ground));
+  color: var(--studio-ink);
+}
+.nfc-bucket-receipt header, .nfc-bucket-origins, .nfc-bucket-origins > span {
+  display: flex; align-items: center; gap: 7px;
+}
+.nfc-bucket-receipt header { gap: 8px; }
+.nfc-bucket-receipt header i {
+  display: grid; place-items: center; flex: none; width: 27px; height: 27px;
+  border-radius: 6px; color: var(--nfc-tint); background: var(--nfc-tint-soft);
+}
+.nfc-bucket-receipt header h4 { margin: 0; font-size: 14px; font-weight: 720; }
+.nfc-bucket-receipt header code, .nfc-bucket-origin {
+  background: var(--studio-paper); border: 1px solid var(--studio-line); border-radius: 5px;
+  padding: 1px 6px; overflow-wrap: anywhere;
+}
+.nfc-bucket-receipt header code { font-size: 11px; color: var(--nfc-tint); }
+.nfc-bucket-receipt dl { padding-inline-start: 35px; margin: 0; }
+.nfc-bucket-receipt dl > div { display: grid; grid-template-columns: 58px minmax(0,1fr); align-items: baseline; gap: 8px; margin-top: 7px; }
+.nfc-bucket-receipt dt, .nfc-bucket-receipt small { font-size: 11px; color: var(--studio-muted); }
+.nfc-bucket-receipt dd { margin: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; }
+.nfc-bucket-receipt dd b { color: var(--nfc-tint); font-weight: 680; }
+.nfc-bucket-origins { flex-wrap: wrap; }
+.nfc-bucket-origin { font-size: 12px; }
+@container (max-width: 540px) {
+  .nfc-bucket-receipt { padding: 10px 11px 12px; }
+  .nfc-bucket-receipt dl { padding-inline-start: 0; }
+  .nfc-bucket-receipt dl > div { grid-template-columns: 50px minmax(0,1fr); gap: 4px; }
+  .nfc-bucket-receipt dd { font-size: 12px; }
+  .nfc-bucket-origin { font-size: 11px; }
+}

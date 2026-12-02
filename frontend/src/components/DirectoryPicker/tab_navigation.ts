@@ -2,9 +2,9 @@
  * Only horizontal arrows navigate; Tab exits the tablist to the active panel.
  * This function has no filesystem or React dependencies.
  */
-export type DirectoryTab = 'browser' | 'favorites' | 'recent';
+export type DirectoryTab = 'browser' | 'favorites' | 'recent' | 'paste';
 
-export const DIRECTORY_TABS: readonly DirectoryTab[] = ['browser', 'favorites', 'recent'];
+export const DIRECTORY_TABS: readonly DirectoryTab[] = ['browser', 'favorites', 'recent', 'paste'];
 
 export function nextDirectoryTab(current: DirectoryTab, key: string): DirectoryTab | null {
   const position = DIRECTORY_TABS.indexOf(current);

@@ -267,6 +267,7 @@ def test_bucket_lift_preserves_names_and_recovers_after_first_group_is_published
     identity = direct.stat()
     preview = _preview(author, root)
     assert preview["operation"] == LIFT_LUOLCY_BUCKETS
+    assert preview["bucket_rule"] == {"mode": "lift_existing_buckets"}
     manifest = _prepare(author, root, preview)
     saved = tmp_path / "frozen.json"
     save_frozen_manifest(saved, manifest)

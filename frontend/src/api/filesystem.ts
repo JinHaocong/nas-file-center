@@ -9,6 +9,12 @@ export interface DirectoryOverview {
   total_bytes: number;
 }
 
+export interface DirectoryPathMatch {
+  path: string;
+  root: string;
+  alias: string | null;
+}
+
 interface DirectoryTaskSummary {
   job_id: string;
   directory: string;
@@ -29,6 +35,13 @@ export function directoryHistoryKey(kind: 'favorites' | 'recent', userId: User['
 }
 
 export const filesystemApi = {
+  /** Resolve a pasted path inside the server's mounts and the picker's optional narrower scope. */
+  resolveDirectory: (path: string, scope?: string) => {
+    const params = new URLSearchParams({ path });
+    if (scope) params.set('scope', scope);
+    return api.get<{ matches: DirectoryPathMatch[] }>(`/api/filesystem/resolve-directory?${params}`);
+  },
+
   listDirectory: (
     path?: string,
     directoriesOnly: boolean = true,

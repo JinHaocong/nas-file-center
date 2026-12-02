@@ -8,15 +8,16 @@ const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8'
 
 describe('Pure White Stage 5E-S directory tablist keyboard and ARIA', () => {
   test('left/right arrows wrap; Home/End jump; non-navigation keys preserve browser semantics', () => {
-    assert.deepEqual(DIRECTORY_TABS, ['browser', 'favorites', 'recent']);
+    assert.deepEqual(DIRECTORY_TABS, ['browser', 'favorites', 'recent', 'paste']);
     assert.equal(nextDirectoryTab('browser', 'ArrowRight'), 'favorites');
     assert.equal(nextDirectoryTab('favorites', 'ArrowRight'), 'recent');
-    assert.equal(nextDirectoryTab('recent', 'ArrowRight'), 'browser');
-    assert.equal(nextDirectoryTab('browser', 'ArrowLeft'), 'recent');
+    assert.equal(nextDirectoryTab('recent', 'ArrowRight'), 'paste');
+    assert.equal(nextDirectoryTab('browser', 'ArrowLeft'), 'paste');
+    assert.equal(nextDirectoryTab('paste', 'ArrowRight'), 'browser');
     assert.equal(nextDirectoryTab('recent', 'ArrowLeft'), 'favorites');
     for (const tab of DIRECTORY_TABS) {
       assert.equal(nextDirectoryTab(tab, 'Home'), 'browser');
-      assert.equal(nextDirectoryTab(tab, 'End'), 'recent');
+      assert.equal(nextDirectoryTab(tab, 'End'), 'paste');
       for (const key of ['Tab', 'Shift', 'Escape', 'Enter', ' ', 'ArrowDown', 'ArrowUp']) {
         assert.equal(nextDirectoryTab(tab, key), null, tab + ': ' + key);
       }
