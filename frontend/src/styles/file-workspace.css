@@ -1566,10 +1566,15 @@
   font-weight: 650;
 }
 .nfc-file-check-list ul { padding: 0; margin: 0; list-style: none; }
-.nfc-file-check-row { min-height: 54px; border-bottom: 1px solid var(--nfc-file-rule); padding-block: 5px; }
+.nfc-file-check-row { position: relative; min-height: 54px; border-bottom: 1px solid var(--nfc-file-rule); padding-block: 5px; }
 .nfc-file-check-row[data-eligible] { cursor: pointer; }
+.nfc-file-check-hitbox { position: absolute; inset: 0; cursor: pointer; }
+.nfc-file-check-row > input, .nfc-file-check-preview { position: relative; }
+.nfc-file-check-preview { width: fit-content; max-width: 100%; min-height: 44px; padding: 0; margin: 0; color: inherit; text-align: start; background: transparent; border: 0; cursor: pointer; }
+.nfc-file-check-preview:hover strong { color: var(--nfc-tint); }
 .nfc-file-check-row[data-checked] { background: var(--nfc-tint-soft); box-shadow: inset 2px 0 var(--nfc-tint); }
 .nfc-file-check-row:focus-within { outline: 2px solid var(--nfc-tint); outline-offset: -2px; }
+.nfc-file-check-row:has(.nfc-file-check-preview:focus-visible) { outline: 0; }
 .nfc-file-check-list input[type='checkbox'] { width: 16px; height: 16px; margin: 0; accent-color: var(--nfc-tint); }
 .nfc-file-check-row .nfc-media-thumbnail { width: 43px; height: 32px; border-radius: 6px; }
 .nfc-file-check-row .nfc-file-workspace-entry-name { min-width: 0; }

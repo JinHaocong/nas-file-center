@@ -2,7 +2,7 @@
 
 面向自托管 NAS 的中文 Web 文件工具。可以从一个目录开始整理照片和视频，跨目录查找重复文件，或把反复执行的归档流程保存成工作流。扫描和媒体整理在后台运行，关闭页面后可以回到任务中心查看结果。
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.17`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.18`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -86,7 +86,7 @@
 | **文件空间与索引** | 浏览允许访问的目录，搜索当前目录，查看收藏与最近使用，并在列表和网格之间切换。文件索引页面可查看索引状态和更新进度。 |
 | **智能媒体整理** | 递归预览整理单元，识别可归并的图片、视频与包装层，生成编号、分桶和路径映射。已整理目录、冲突和待确认项在预览中可见。 |
 | **精确去重** | 通过 fclones 扫描重复组，支持多根目录与跨目录比较。可按目录优先级、时间或均衡保留策略生成计划。高级去重也可在受支持的文件系统上选择硬链接或 Reflink。 |
-| **目录比较与文件巡检** | 按路径、文件名、主名或正则归一化匹配。用双目录差异定位缺失和不同项，用文件名巡检排查命名问题。 |
+| **目录比较与文件巡检** | 双目录差异按文件夹汇总，可展开核对文件、执行单项 SHA256 校验或导出当前筛选的完整 CSV。文件名巡检可排查命名问题。 |
 | **媒体与下载完整性** | 记录媒体探测和基线校验状态。通过 WebDAV 对比远端与 NAS 的相对路径和 SHA256，逐项定位缺失或内容差异。 |
 | **批量重命名与目录整理方案** | 按正则、前后缀、补零或模板预览改名。可保存、克隆及导入导出整理方案，用于不同的目录统计和命名方式。 |
 | **工作流与计划任务** | 组合扫描、筛选、改名、移动等步骤，保存修订并预览。计划任务支持索引更新、重复扫描、媒体校验和指定的工作流版本。 |
@@ -152,10 +152,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.17
+    image: kerwinjhc/nas-file-center:2.0.18
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.17
+    image: kerwinjhc/nas-file-center:2.0.18
     platform: linux/amd64
 ```
 
@@ -182,6 +182,7 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 | **进入目录** | 从左侧「位置」或顶部路径进入指定目录。桌面单击选中，双击目录或选中后按 Enter 进入。手机点目录直接进入。 |
 | **返回刚才的目录** | 点击「返回上一级」或使用浏览器后退。文件清单恢复原先的筛选、分页和滚动位置，并定位刚打开过的目录。 |
 | **批量处理所选文件** | 点「多选」勾选文件，列表底部显示数量和总大小。可全选本页、按 Shift 连选或跨页累加，再复制路径或进入「批量重命名」核对预览。 |
+| **边看图边挑选** | 在快览中按 `M` 或点「选中此文件」。缩略图上的勾标记已选文件，关闭快览后可直接在列表底部批量操作。 |
 | **找当前目录里的文件** | 在顶部输入关键词，按 Enter 或点击「搜索」。可通过清除按钮返回完整列表。 |
 | **核对文件或目录** | 在详情栏查看现有信息、复制完整路径。手机可用工具栏的详情按钮，或点文件打开详情。 |
 | **看封面或切换密度** | 在顶部切换列表与网格，或直接用图片图标开关缩略图。 |
@@ -198,7 +199,9 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 
 ### 从云端复制到 NAS
 
-在主导航打开「云端文件」，切换 OpenList 或 rclone，选中文件或目录后复制到 NAS 存放位置。展开复制中的任务，可以查看最近 30 秒的总速度曲线和逐文件进度。斜纹表示该时段缺少采样，估算速度带有标记。可以取消传输、删除已结束的记录，或打开对应服务的任务页。[部署配置](docs/webdav-download-verification.md#云端文件)
+在主导航打开「云端文件」，切换 OpenList 或 rclone，选中文件或目录后点「复制到 NAS」。在确认弹窗核对最终路径，可展开所选目录查看源文件。例如，选中 `海岸素材/` 并将目的地设为 `/data/Download`，文件会进入 `/data/Download/海岸素材/`。
+
+展开复制中的任务，可以查看最近 30 秒的总速度曲线和逐文件进度。斜纹表示该时段缺少采样，估算速度带有标记。可以取消传输、删除已结束的记录，或打开对应服务的任务页。[部署配置](docs/webdav-download-verification.md#云端文件)
 
 ### 整理时回收下载附带文件
 

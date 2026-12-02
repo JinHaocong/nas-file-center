@@ -9,6 +9,7 @@ import { ConsoleCheckbox } from '../../components/ui/ConsoleCheckbox';
 import { ConsoleEmpty } from '../../components/ui/ConsoleEmpty';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsoleSelect } from '../../components/ui/ConsoleSelect';
+import { CloudCopyProjection } from './CloudCopyProjection';
 import { CloudCopyNotice } from './CloudCopyNotice';
 
 import { cloudFilesApi, type CloudCopySubmission, type CloudEntry, type CloudFileProvider } from '../../api/cloudFiles';
@@ -50,6 +51,7 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
   const [page, setPage] = useState(1);
   const [names, setNames] = useState<string[]>([]);
   const [destination, setDestination] = useState(localRoot);
+  const [previousDestination, setPreviousDestination] = useState<string>();
   const [copyOpen, setCopyOpen] = useState(false);
   const [copyStep, setCopyStep] = useState<'review' | 'target'>('review');
   const [pickerBusy, setPickerBusy] = useState(false);
@@ -107,7 +109,8 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
   const reviewEntries = copyOpen ? selectedEntries : lastReview.current;
   const parts = path === '' ? [] : path.split('/');
   const label = provider === 'rclone' ? '根目录' : name;
-  const reviewSource = [provider === 'rclone' ? 'rclone' : name, path || remote].filter(Boolean).join(' / ');
+  const reviewSource = [provider === 'rclone' ? 'rclone' : 'OpenList', provider === 'rclone' ? remote : name === 'OpenList' ? undefined : name, path].filter(Boolean).join(' / ');
+  const firstReviewed = reviewEntries[0];
 
   useLayoutEffect(() => {
     if (copyOpen) lastReview.current = selectedEntries;
@@ -131,6 +134,7 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
 
   /** Swap steps without opening another modal or moving the file browser. */
   function showCopyStep(next: 'review' | 'target') {
+    if (next === 'target') setPreviousDestination(undefined);
     focusCopyStep.current = true;
     setCopyStep(next);
   }
@@ -192,6 +196,7 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
       if (dialogBusy) return;
       if (open) {
         focusCopyStep.current = false;
+        setPreviousDestination(undefined);
         setCopyStep('review');
       }
       setCopyOpen(open);
@@ -378,50 +383,44 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
                 </button>
               </Dialog.Close>
             </header>
-            {copyStep === 'target' ? <>
+            {copyStep === 'target' && <>
               <h3 className="nfc-cloud-copy-step-title" ref={targetHeading} tabIndex={-1}>选择 NAS 目录</h3>
               <DirectoryPickerModal open={copyOpen} inline={{ rootPath: localRoot, onBusyChange: setPickerBusy }}
                 initialPath={insideRoot ? destination : localRoot} selectedValues={destination}
                 onConfirm={value => {
                   if (typeof value !== 'string') return;
-                  if (destination !== value) setFailure(null);
+                  if (destination !== value) {
+                    setPreviousDestination(destination);
+                    setFailure(null);
+                  }
                   setDestination(value);
                 }}
                 onCancel={() => showCopyStep('review')} />
-            </> : <>
-              <div className="nfc-cloud-copy-content" role="region" aria-label="复制确认内容" tabIndex={0}>
-                <section role="group" aria-label="NAS 存放位置">
-                  <button ref={targetButton} type="button" className="nfc-cloud-copy-target" disabled={start.isPending}
-                    aria-label="选择目录" aria-describedby="nfc-cloud-copy-destination"
-                    onClick={() => showCopyStep('target')}>
-                    <span>NAS 目标</span>
-                    <code id="nfc-cloud-copy-destination">{destination}</code>
-                    <ConsoleIcon name="chevron-right" size={15} />
-                  </button>
-                  {destination && !insideRoot &&
-                    <p role="alert" className="nfc-cloud-files-error">请选择 {localRoot} 内的目录。</p>}
-                </section>
-                <section aria-labelledby="nfc-cloud-copy-selected" className="nfc-cloud-copy-items">
-                  <div className="nfc-cloud-copy-list-heading">
-                    <h3 id="nfc-cloud-copy-selected">待复制文件</h3>
-                    <span>共 {reviewEntries.length} 项</span>
-                  </div>
-                  <ul className="nfc-cloud-copy-selection">
-                    {reviewEntries.map(entry => <li key={entry.name}>
-                      <CloudEntryIcon icon={describeCloudFile(entry.name, entry.kind === 'directory').icon} />
-                      <span>{entry.name}</span>
-                      <small className="nfc-cloud-file-size">{entry.kind === 'directory' ? '文件夹' : displayBytes(entry.size)}</small>
-                    </li>)}
-                  </ul>
-                </section>
-              </div>
-              <footer className="nfc-cloud-copy-actions">
-                <Dialog.Close asChild><ConsoleButton disabled={start.isPending}>取消</ConsoleButton></Dialog.Close>
-                <ConsoleButton variant="primary" disabled={!canStart} loading={start.isPending}
-                  leadingIcon={<ConsoleIcon name="arrow-down" size={16} />}
-                  onClick={() => { void submit(); }}>{start.isPending ? '正在提交' : '开始复制'}</ConsoleButton>
-              </footer>
             </>}
+            <div className="nfc-cloud-copy-content" hidden={copyStep !== 'review'} role="region" aria-label="复制确认内容" tabIndex={0}>
+              <div className="nfc-cloud-copy-origin"><span><ConsoleIcon name="cloud" size={14} />复制来源</span>
+                {firstReviewed && <strong title={firstReviewed.name}><ConsoleIcon name={describeCloudFile(firstReviewed.name, firstReviewed.kind === 'directory').icon} size={14} />
+                  <span>{firstReviewed.name}{firstReviewed.kind === 'directory' ? '/' : ''}</span>
+                  {reviewEntries.length > 1 && <small>等 {reviewEntries.length} 项</small>}</strong>}
+              </div>
+              <section role="group" aria-label="NAS 存放位置" className="nfc-cloud-copy-location">
+                <div><small>NAS 目标目录</small><code id="nfc-cloud-copy-destination">{destination}</code></div>
+                <ConsoleButton ref={targetButton} size="sm" className="nfc-cloud-copy-target" disabled={start.isPending}
+                  aria-label="选择目录" aria-describedby="nfc-cloud-copy-destination" leadingIcon={<ConsoleIcon name="folder-open" size={14} />}
+                  onClick={() => showCopyStep('target')}>更改</ConsoleButton>
+              </section>
+              {destination && !insideRoot ? <p role="alert" className="nfc-cloud-files-error">请选择 {localRoot} 内的目录。</p> :
+                <CloudCopyProjection key={JSON.stringify([provider, remote, path, reviewEntries.map(entry => [entry.kind, entry.name])])}
+                  provider={provider} remote={remote} path={path} entries={reviewEntries} destination={destination}
+                  enabled={copyOpen && canBrowse && copyStep === 'review'} previousDestination={previousDestination} />}
+            </div>
+            <footer className="nfc-cloud-copy-actions" hidden={copyStep !== 'review'}>
+              <small><ConsoleIcon name="folder" size={13} />{reviewEntries.some(entry => entry.kind === 'directory') ? '保留所选目录名称' : '保留所选文件名称'}</small>
+              <Dialog.Close asChild><ConsoleButton disabled={start.isPending}>取消</ConsoleButton></Dialog.Close>
+              <ConsoleButton variant="primary" disabled={!canStart} loading={start.isPending}
+                leadingIcon={<ConsoleIcon name="arrow-down" size={16} />}
+                onClick={() => { void submit(); }}>{start.isPending ? '正在提交' : '开始复制'}</ConsoleButton>
+            </footer>
           </Dialog.Content>
         </Dialog.Portal>
       </section>

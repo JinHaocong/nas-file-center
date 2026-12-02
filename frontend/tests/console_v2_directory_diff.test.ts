@@ -157,7 +157,7 @@ describe('Console v2 Directory Diff native read-only migration', () => {
   });
 
   test('page wiring keeps Preview and explicit SHA256 separated from all mutation actions', () => {
-    const page = read('src/pages/DirectoryDiff/index.tsx');
+    const page = read('src/pages/DirectoryDiff/index.tsx') + read('src/pages/DirectoryDiff/GroupedDiffResults.tsx');
     const helper = read('src/utils/directoryDiffSafety.ts');
     for (const token of [
       'directoryDiffApi.preview', 'directoryDiffApi.verify', 'useConsoleToast',
@@ -166,7 +166,7 @@ describe('Console v2 Directory Diff native read-only migration', () => {
       'clearResult();', 'previewGuard.current', 'verifyGuard.current',
       'buildDirectoryDiffRequest(rootA, rootB)', 'buildDirectoryDiffVerifyRequest(result, row)',
       'applyDirectoryDiffVerification', '<ConsoleButton', '<ConsoleEmpty',
-      '<ConsolePagination', '<ResponsiveDataView', '<CodePath',
+      '<ConsolePagination', '<GroupedDiffResults', '<CodePath',
       'getPaginationState', 'visiblePage.map(', 'exportCsv(visible)',
       '单文件校验上限 256 MiB',
     ]) assert.ok(page.includes(token), token);
@@ -179,8 +179,8 @@ describe('Console v2 Directory Diff native read-only migration', () => {
     const css = read('src/styles/console-v2-directory-diff.css');
     for (const token of [
       '.nfc-v2-directory-diff', '.nfc-v2-directory-diff-form',
-      '.nfc-v2-directory-diff-table', '.nfc-v2-directory-diff-mobile',
-      '.nfc-v2-directory-diff-tag', "[data-theme='dark']",
+      '.nfc-diff-folder-table', '.nfc-diff-fold',
+      '.nfc-diff-outcome', "[data-theme='dark']",
       '@media (max-width:767px)', 'min-height:44px', ':focus-visible',
       '@media (prefers-reduced-motion:reduce)',
     ]) assert.ok(css.includes(token), token);

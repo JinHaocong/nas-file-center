@@ -11,6 +11,7 @@ import { MediaThumbnail } from '../src/components/ui/MediaThumbnail';
 import { useMobileSheetDetents } from '../src/components/ui/useMobileSheetDetents';
 import { DashboardPage } from '../src/pages/Dashboard';
 import { WorkspaceEntries } from '../src/pages/Dashboard/WorkspaceEntries';
+import { WorkspaceQuickLook } from '../src/pages/Dashboard/WorkspaceQuickLook';
 
 const root = '/development/library';
 const album = root + '/照片 & 旅行 ';
@@ -533,6 +534,49 @@ test('file multi-select carries only checked regular files into rename and updat
   assert.equal(view.root.findAllByProps({ to: '/rename?mode=selected' }).length, 0);
   act(() => toggleMode('退出多选').props.onClick());
   assert.ok(toggleMode('多选文件'));
+});
+
+test('picks made in quick look join the file list selection and survive closing and reopening', async t => {
+  const photos = ['A.jpg', 'B.jpg', 'C.jpg'].map(name => ({ name, path: `${root}/${name}`, type: 'file' as const, size: 100 }));
+  t.mock.method(filesystemApi, 'listDirectory', async () => ({
+    path: root, items: photos, page: 1, page_size: 50, total: 3, has_more: false, allowed_roots: [root],
+  }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 390 }) });
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    query.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard']}>
+      <QueryClientProvider client={query}><DashboardPage /></QueryClientProvider>
+    </MemoryRouter>);
+    await settle();
+  });
+  await waitForRenderedFile(view, 'A.jpg');
+  const viewer = () => view.root.findByType(WorkspaceQuickLook).props;
+  const selectedPaths = () => view.root.findByProps({ to: '/rename?mode=selected' }).props.state.workspaceRename.paths;
+  act(() => view.root.findByProps({ 'data-workspace-entry': photos[0].path }).props.onClick({}));
+  assert.equal(viewer().path, photos[0].path);
+  assert.equal(typeof viewer().onTogglePick, 'function', 'the viewer can start a file-space selection');
+  act(() => viewer().onTogglePick(photos[0]));
+  act(() => viewer().onSelect(photos[1]));
+  act(() => viewer().onTogglePick(photos[1]));
+  act(() => viewer().onClose());
+  assert.deepEqual(selectedPaths(), [photos[0].path, photos[1].path]);
+  act(() => view.root.findByProps({ type: 'button', 'aria-label': '快速查看 A.jpg' }).props.onClick());
+  assert.equal(viewer().path, photos[0].path);
+  assert.equal(viewer().pickedFiles.size, 2);
+  act(() => viewer().onTogglePick(photos[0]));
+  act(() => viewer().onClose());
+  assert.deepEqual(selectedPaths(), [photos[1].path]);
+  act(() => view.root.findByProps({ type: 'button', 'aria-label': '快速查看所选文件' }).props.onClick());
+  assert.equal(viewer().path, photos[1].path, 'resume at a checked media file on this page');
 });
 
 test('checked files survive pagination and an explicit rename return, and a changed type drops out on refresh', async t => {

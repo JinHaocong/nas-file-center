@@ -116,6 +116,57 @@ test('reversing comparison directories discards the directional result and uses 
   assert.deepEqual(requests, [{ root_a: '/data/A', root_b: '/data/B' }, { root_a: '/data/B', root_b: '/data/A' }]);
 });
 
+test('directory differences group the whole snapshot and paginate inside each real parent', async t => {
+  const browser = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const doc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { innerWidth: 390, setTimeout, clearTimeout,
+    addEventListener() {}, removeEventListener() {} } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  const snapshot = [
+    ...Array.from({ length: 38 }, (_, i) => ({ relative_path: `海岸/原图/${i + 1}.jpg`, kind_a: 'file' as const,
+      kind_b: null, size_a: 0, size_b: null, status: 'only_a' as const })),
+    { relative_path: '海岸/成片/frame.jpg', kind_a: null, kind_b: 'file' as const, size_a: null, size_b: 4096, status: 'only_b' as const },
+    { relative_path: '根文件.jpg', kind_a: 'file' as const, kind_b: 'file' as const, size_a: 101, size_b: 101, status: 'same_size_unverified' as const },
+  ];
+  const call = t.mock.method(directoryDiffApi, 'preview', async input => ({ ...input, entries_a: 39, entries_b: 2,
+    skipped_symlinks_a: 0, skipped_symlinks_b: 0, counts: {}, total: 40, items: snapshot }));
+  const verify = t.mock.method(directoryDiffApi, 'verify', async input => ({ relative_path: input.relative_path,
+    sha256_a: 'a'.repeat(64), sha256_b: 'b'.repeat(64), same_content: false }));
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount()); client.clear();
+    if (browser) Object.defineProperty(globalThis, 'window', browser); else Reflect.deleteProperty(globalThis, 'window');
+    if (doc) Object.defineProperty(globalThis, 'document', doc); else Reflect.deleteProperty(globalThis, 'document');
+  });
+  act(() => { view = TestRenderer.create(<QueryClientProvider client={client}><ConsoleToastProvider>
+    <DirectoryDiffPage /></ConsoleToastProvider></QueryClientProvider>); });
+  const roots = view.root.findAllByProps({ 'aria-label': '目录路径' }).filter(node => node.type === 'input');
+  act(() => { roots[0].props.onChange({ target: { value: '/data/A' } }); roots[1].props.onChange({ target: { value: '/data/B' } }); });
+  await act(async () => { view.root.findAllByType(ConsoleButton).find(node => node.props.children === '生成只读差异')!.props.onClick(); });
+  const fold = (path: string) => view.root.findByProps({ 'data-diff-folder': path });
+  const rows = () => view.root.findAll(node => node.type === 'tr' && node.props['data-diff-path'] !== undefined)
+    .map(node => node.props['data-diff-path']);
+  assert.equal(fold('海岸/原图').props['aria-expanded'], true);
+  assert.equal(fold('海岸/成片').props['aria-expanded'], false);
+  assert.deepEqual(rows(), ['海岸/原图/1.jpg', '海岸/原图/2.jpg', '海岸/原图/3.jpg']);
+  act(() => view.root.findByProps({ 'aria-label': '海岸/原图下一页' }).props.onClick());
+  assert.deepEqual(rows(), ['海岸/原图/4.jpg', '海岸/原图/5.jpg', '海岸/原图/6.jpg']);
+  act(() => fold('海岸/原图').props.onClick());
+  assert.deepEqual(rows(), []);
+  act(() => fold('海岸/原图').props.onClick());
+  assert.equal(rows()[0], '海岸/原图/4.jpg');
+  act(() => view.root.findByProps({ 'data-diff-filter': 'only_b' }).props.onClick());
+  assert.deepEqual(rows(), ['海岸/成片/frame.jpg']);
+  act(() => view.root.findByProps({ 'aria-label': '其他筛选' }).props.onChange({ target: { value: 'unverified' } }));
+  assert.equal(fold('').props['aria-expanded'], true);
+  await act(async () => { view.root.findAllByType('button').find(node => node.props['aria-label'] === 'SHA256 校验 根文件.jpg')!.props.onClick({ currentTarget: null }); });
+  assert.deepEqual(verify.mock.calls[0].arguments[0], { root_a: '/data/A', root_b: '/data/B', relative_path: '根文件.jpg' });
+  act(() => view.root.findByProps({ 'data-diff-filter': 'differences' }).props.onClick());
+  assert.ok(fold(''));
+  assert.equal(call.mock.callCount(), 1);
+});
+
 /** Use the actual settings route and seed its read-only server responses. */
 async function openSettings(t: TestContext, path: string) {
   t.mock.method(authApi, 'getMe', async () => ({ id: 1, username: 'demo', role: 'admin' }));

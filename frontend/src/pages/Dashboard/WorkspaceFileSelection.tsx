@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router-dom';
 
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsoleOverflowActions } from '../../components/ui/ConsoleOverflowActions';
 import { MediaThumbnail, mediaThumbnailKind } from '../../components/ui/MediaThumbnail';
-import { workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
+import { canQuickLook, workspaceEntryModified, workspaceEntryTypes } from './WorkspaceEntries';
 
 import { copyExactText, copyUsingSelection, readClipboardWriter } from '../../utils/clipboard';
 import { formatBytes } from '../../utils/format';
@@ -49,8 +49,9 @@ export function useWorkspaceFileSelection(scope: string, currentPage?: Directory
   /** Apply a checkbox or page range in one update, using filesystem paths as identities. */
   function change(rows: DirectoryItem[], checked: boolean) {
     setSelection(previous => {
-      if (previous?.scope !== scope) return previous;
-      const next = new Map(previous.files);
+      // A quick-look pick can start multi-select directly from ordinary browsing.
+      if (!checked && previous?.scope !== scope) return previous;
+      const next = new Map(previous?.scope === scope ? previous.files : undefined);
       for (const row of rows) {
         if (row.type !== 'file') continue;
         if (checked) next.set(row.path, row);
@@ -71,13 +72,15 @@ interface ListProps {
   selected: CheckedFiles;
   disabled: boolean;
   onCheck: (rows: DirectoryItem[], checked: boolean) => void;
+  onQuickLook?: (entry: DirectoryItem) => void;
 }
 
-/** Render native checkboxes in the file list without triggering navigation or media previews. */
-export function WorkspaceSelectionList({ entries, selected, disabled, onCheck }: ListProps) {
+/** Checkboxes select files; a media filename opens quick look without changing the checks. */
+export function WorkspaceSelectionList({ entries, selected, disabled, onCheck, onQuickLook }: ListProps) {
   const anchor = useRef<string>();
   const shiftPointer = useRef(false);
   const header = useRef<HTMLInputElement>(null);
+  const rowId = useId();
   const files = entries.filter(row => row.type === 'file');
   const some = files.some(row => selected.has(row.path));
   const all = some && files.every(row => selected.has(row.path));
@@ -101,23 +104,28 @@ export function WorkspaceSelectionList({ entries, selected, disabled, onCheck }:
         onChange={event => { if (!disabled) { anchor.current = undefined; onCheck(files, event.currentTarget.checked); } }} />
       <span>名称</span><span className="nfc-file-check-type">类型</span><span>大小</span><span className="nfc-file-check-time">修改时间</span>
     </div>
-    <ul>{entries.map(row => {
+    <ul>{entries.map((row, index) => {
       const eligible = row.type === 'file';
       const selectedRow = eligible && selected.has(row.path);
       const kind = eligible ? mediaThumbnailKind(row.path) : undefined;
       const modified = workspaceEntryModified(row.mtime_ns);
-      return <li key={row.path}><label className="nfc-file-check-row" data-checked={selectedRow || undefined}
+      const id = `${rowId}-${index}`;
+      const name = <><MediaThumbnail path={row.path} kind={row.type === 'directory' ? 'directory' : 'file'} size="small" />
+        <strong title={row.name}>{row.name}</strong></>;
+      return <li key={row.path} className="nfc-file-check-row" data-checked={selectedRow || undefined}
         data-eligible={eligible || undefined} onPointerDown={event => { shiftPointer.current = event.shiftKey; }}
         onKeyDown={event => { shiftPointer.current = event.shiftKey; }}>
-        {eligible ? <input type="checkbox" className="nfc-console-checkbox-input" aria-label={'选择 ' + row.name} checked={selectedRow}
+        {eligible && <label className="nfc-file-check-hitbox" htmlFor={id} aria-hidden="true" />}
+        {eligible ? <input id={id} type="checkbox" className="nfc-console-checkbox-input" aria-label={'选择 ' + row.name} checked={selectedRow}
           disabled={disabled} onChange={event => checkFile(row, event.currentTarget.checked,
             shiftPointer.current || (event.nativeEvent as MouseEvent).shiftKey)} /> : <span />}
-        <span className="nfc-file-workspace-entry-name"><MediaThumbnail path={row.path} kind={row.type === 'directory' ? 'directory' : 'file'} size="small" />
-          <strong title={row.name}>{row.name}</strong></span>
+        {onQuickLook && canQuickLook(row) ? <button type="button" className="nfc-file-workspace-entry-name nfc-file-check-preview"
+          data-workspace-entry={row.path} aria-label={'快速查看 ' + row.name} disabled={disabled}
+          onClick={() => onQuickLook(row)}>{name}</button> : <span className="nfc-file-workspace-entry-name">{name}</span>}
         <span className="nfc-file-check-type">{kind === 'image' ? '图片' : kind === 'video' ? '视频' : workspaceEntryTypes[row.type]}</span>
         <span>{row.size == null ? '—' : formatBytes(row.size)}</span>
         <span className="nfc-file-check-time">{modified ? <time dateTime={modified.iso} title={modified.label}>{modified.label.slice(5, 16)}</time> : '—'}</span>
-      </label></li>;
+      </li>;
     })}</ul>
   </div>;
 }

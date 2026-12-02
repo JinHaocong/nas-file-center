@@ -575,7 +575,7 @@ button.nfc-cloud-file-name:hover:not(:disabled) { color: var(--nfc-tint); }
   inset: 50% auto auto 50%;
   translate: -50% -50%;
   transform: none;
-  width: min(580px, calc(100vw - 24px));
+  width: min(556px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   display: flex;
   flex-direction: column;
@@ -623,68 +623,60 @@ button.nfc-cloud-file-name:hover:not(:disabled) { color: var(--nfc-tint); }
   align-content: start;
   min-width: 0;
   min-height: 0;
-  gap: var(--nfc-detail-gap, 16px);
-  padding: 16px var(--cloud-copy-inset);
+  gap: 13px;
+  padding: 0 var(--cloud-copy-inset) 16px;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: thin;
 }
+.nfc-cloud-copy-dialog > [hidden] { display: none; }
 .nfc-cloud-copy-content:focus-visible, .nfc-cloud-copy-target:focus-visible {
   outline: 2px solid var(--nfc-tint);
   outline-offset: -2px;
 }
-.nfc-cloud-copy-list-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--studio-muted);
-  font-size: 12px;
+.nfc-cloud-copy-origin, .nfc-cloud-copy-origin > :is(span,strong), .nfc-cloud-copy-location,
+.nfc-cloud-copy-tree > header, .nfc-cloud-copy-tree h3, .nfc-cloud-copy-actions small {
+  display: flex; align-items: center; gap: 7px;
 }
-.nfc-cloud-copy-list-heading h3 { margin: 0 0 8px; color: var(--studio-ink); font-size: 14px; }
-.nfc-cloud-copy-selection {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-height: min(214px, 30dvh);
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  border: 1px solid var(--studio-line);
-  border-radius: 9px;
-  overflow-wrap: anywhere;
+.nfc-cloud-copy-origin, .nfc-cloud-copy-location, .nfc-cloud-copy-tree > header { justify-content: space-between; }
+.nfc-cloud-copy-origin { min-height: 42px; border-bottom: 1px solid var(--studio-line); }
+.nfc-cloud-copy-origin > span, .nfc-cloud-copy-location small, .nfc-cloud-copy-tree small,
+.nfc-cloud-copy-actions small { color: var(--studio-muted); font-size: 11px; }
+.nfc-cloud-copy-origin > span { flex: none; }
+.nfc-cloud-copy-origin svg, .nfc-cloud-copy-tree svg { flex: none; color: var(--nfc-tint); }
+.nfc-cloud-copy-origin strong { min-width: 0; font-size: 12px; }
+.nfc-cloud-copy-origin strong > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nfc-cloud-copy-origin strong > small { flex: none; }
+.nfc-cloud-copy-location > div { display: grid; min-width: 0; gap: 3px; }
+.nfc-cloud-copy-location code { color: var(--studio-ink); font-size: 14px; font-weight: 700; overflow-wrap: anywhere; white-space: pre-wrap; }
+.nfc-cloud-copy-tree { min-width: 0; padding: 10px 12px 12px; background: var(--studio-ground);
+  border: 1px solid var(--studio-line); border-radius: 9px; }
+.nfc-cloud-copy-tree > header { border-bottom: 1px solid var(--studio-line); padding: 0 0 9px; margin-bottom: 5px; }
+.nfc-cloud-copy-tree h3 { margin: 0; color: var(--nfc-tint); font-size: 12px; font-weight: 700; }
+.nfc-cloud-copy-tree small { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.nfc-cloud-copy-selection, .nfc-cloud-copy-children { margin: 0; padding: 0; list-style: none; }
+.nfc-cloud-copy-selection { max-height: min(280px,38dvh); overflow-y: auto; overscroll-behavior: contain; }
+.nfc-cloud-copy-selection > li + li { border-top: 1px solid var(--studio-line); }
+.nfc-cloud-copy-children { border-left: 1px solid var(--studio-line); margin: 0 0 4px 19px; padding-left: 13px; }
+.nfc-cloud-copy-children > li { position: relative; }
+.nfc-cloud-copy-children > li::before { content: ''; position: absolute; left: -13px; top: 14px; width: 9px; border-top: 1px solid var(--studio-line); }
+.nfc-cloud-copy-branch, .nfc-cloud-copy-leaf { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 28px; padding: 3px 0; }
+.nfc-cloud-copy-branch { width: 100%; border: 0; background: transparent; color: var(--studio-ink); cursor: pointer; font: inherit; text-align: start; }
+.nfc-cloud-copy-branch:hover, .nfc-cloud-copy-branch:focus-visible { background: var(--nfc-tint-soft); }
+.nfc-cloud-copy-branch:focus-visible { outline: 2px solid var(--nfc-tint); outline-offset: -2px; border-radius: 4px; }
+.nfc-cloud-copy-selection > li > :is(.nfc-cloud-copy-branch,.nfc-cloud-copy-leaf) { min-height: 35px; }
+.nfc-cloud-copy-leaf small { margin-inline-start: auto; }
+.nfc-cloud-copy-leaf > strong, .nfc-cloud-copy-branch > strong { font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.nfc-cloud-projected-path { color: var(--studio-muted); font-size: 14px; font-weight: 650; overflow-wrap: anywhere; white-space: pre-wrap; }
+.nfc-cloud-projected-path strong { color: var(--studio-ink); }
+.nfc-cloud-projected-path mark { background: transparent; color: inherit; }
+.nfc-cloud-copy-tree-message { display: flex; align-items: center; gap: 8px; margin: 4px 0 7px 19px; color: var(--studio-muted); font-size: 12px; }
+.nfc-cloud-copy-tree-message[role=alert] { color: var(--studio-ink); }
+.nfc-cloud-copy-actions small { margin-inline-end: auto; }
+@media (prefers-reduced-motion:no-preference) {
+  .nfc-cloud-projected-path mark { animation: nfc-cloud-changed-path 1.15s ease-out both; border-radius: 3px; }
+  @keyframes nfc-cloud-changed-path { 0%,35% { background: var(--nfc-tint-soft); color: var(--nfc-tint); } to { background: transparent; color: inherit; } }
 }
-.nfc-cloud-copy-selection li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
-  padding: 7px 9px;
-}
-.nfc-cloud-copy-selection li + li { border-top: 1px solid var(--studio-line); }
-.nfc-cloud-copy-selection .nfc-cloud-file-size { color: var(--studio-muted); }
-.nfc-cloud-copy-content section > .nfc-cloud-files-error { margin-top: 8px; }
-.nfc-cloud-copy-target {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  min-height: 44px;
-  padding: 7px 9px;
-  border: 1px solid var(--studio-line);
-  border-radius: 9px;
-  background: var(--studio-soft);
-  color: var(--studio-muted);
-  font: inherit;
-  font-size: 12px;
-  text-align: start;
-  cursor: pointer;
-}
-.nfc-cloud-copy-target:not(:disabled):hover { border-color: var(--nfc-tint); }
-.nfc-cloud-copy-target:disabled { cursor: not-allowed; }
-.nfc-cloud-copy-target > code { color: var(--studio-ink); font-weight: 700; overflow-wrap: anywhere; text-align: end; }
-.nfc-cloud-copy-target > svg { color: var(--nfc-tint); }
 .nfc-cloud-copy-actions {
   flex: none;
   display: flex;
@@ -801,17 +793,15 @@ button.nfc-cloud-file-name:hover:not(:disabled) { color: var(--nfc-tint); }
   }
   .nfc-cloud-copy-header h2 { font-size: 18px; }
   .nfc-cloud-copy-header .nfc-v2-dialog-close { width: 44px; height: 44px; margin-inline-end: -9px; }
-  .nfc-cloud-copy-title > span { display: none; }
-  .nfc-cloud-copy-selection { max-height: none; overflow: visible; border: 0; border-radius: 0; font-size: 13px; }
-  .nfc-cloud-copy-selection li { min-height: 40px; padding-inline: 0; }
-  .nfc-cloud-copy-selection .nfc-cloud-entry-icon {
-    width: auto;
-    height: auto;
-    padding: 0;
-    background: transparent;
-    border: 0;
-    color: var(--studio-muted);
-  }
+  .nfc-cloud-copy-title > span { width: 32px; height: 32px; }
+  .nfc-cloud-copy-dialog.nfc-v2-dialog[data-copy-step=review] { height: auto; max-height: var(--nfc-mobile-sheet-height,88dvh); }
+  .nfc-cloud-copy-selection { max-height: none; overflow: visible; }
+  .nfc-cloud-copy-selection > li > :is(.nfc-cloud-copy-branch,.nfc-cloud-copy-leaf) { min-height: 44px; }
+  .nfc-cloud-copy-children .nfc-cloud-copy-branch { min-height: 44px; }
+  .nfc-cloud-copy-children { margin-left: 10px; padding-left: 9px; }
+  .nfc-cloud-copy-children > li::before { left: -9px; width: 6px; }
+  .nfc-cloud-copy-actions { flex-wrap: wrap; }
+  .nfc-cloud-copy-actions small { font-size: 10px; }
   .nfc-cloud-copy-dialog :is(.nfc-cloud-copy-actions, .nfc-directory-picker-footer) {
     padding-block-end: max(12px, env(safe-area-inset-bottom));
   }

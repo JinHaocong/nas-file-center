@@ -331,6 +331,8 @@ export function FileWorkspace() {
   const quickLookScope = JSON.stringify([ownerId, current, page, pageSize, filter]);
   const quickLookPath = quickLook?.scope === quickLookScope && quickLookEntries.some(entry => entry.path === quickLook.path)
     ? quickLook.path : null;
+  const reviewStart = selectingFiles ? quickLookEntries.find(entry => entry.path === selectedPath && multi.files?.has(entry.path))
+    ?? quickLookEntries.find(entry => multi.files?.has(entry.path)) ?? quickLookEntries[0] : undefined;
   const inspectedPath = selection?.path ?? current;
   const showInspectionSheet = !isDesktop && inspectSheet !== null && inspectSheet === inspectedPath;
   const canReadOverview = Boolean(inspectedPath && !roots.includes(inspectedPath) && (!selection || selection.type === 'directory') &&
@@ -424,6 +426,11 @@ export function FileWorkspace() {
     setInspectSheet(null);
     selectEntry(entry);
     setQuickLook({ path: entry.path, scope: quickLookScope });
+  }
+
+  /** Apply a pick only to the live file shown in the viewer's current page and scope. */
+  function toggleQuickLookPick(entry: DirectoryItem) {
+    if (entry.path === quickLookPath) multi.change([entry], !multi.files?.has(entry.path));
   }
 
   /** Return to the last previewed file even when the overlay was opened from another row. */
@@ -653,7 +660,10 @@ export function FileWorkspace() {
     }}>{selectingFiles ? '退出多选' : '多选'}</ConsoleButton>;
   const toolbar = selectingFiles ? <div className="nfc-file-workspace-toolbar nfc-file-check-toolbar" role="group" aria-label="文件空间工具">
     <h2 className="nfc-file-workspace-toolbar-title">文件清单</h2>
-    <div className="nfc-file-workspace-controls">{!isMobile && search}{multiToggle}</div>
+    <div className="nfc-file-workspace-controls">{!isMobile && search}
+      {reviewStart && <ConsoleButton size="sm" variant="ghost" aria-label={multi.files?.has(reviewStart.path) ? '快速查看所选文件' : '快速查看本页文件'}
+        leadingIcon={<ConsoleIcon name="image" size={15} />} onClick={() => openQuickLook(reviewStart)}>快速查看</ConsoleButton>}
+      {multiToggle}</div>
   </div> : <div className="nfc-file-workspace-toolbar" role="group" aria-label="文件空间工具">
     {isMobile ? <>
       <div className="nfc-file-workspace-toolbar-line"><h2 className="nfc-file-workspace-toolbar-title">文件清单</h2>
@@ -692,7 +702,7 @@ export function FileWorkspace() {
 
   return <section ref={workspaceArea} className="nfc-operations-page nfc-file-workspace" aria-label="文件空间"
     data-multi-select={selectingFiles || undefined} onKeyDown={event => {
-      if (selectingFiles && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing &&
+      if (selectingFiles && !quickLookPath && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing &&
           !(event.target instanceof HTMLInputElement && event.target.type === 'search')) {
         event.preventDefault();
         focusAfterMultiToggle.current = true;
@@ -744,7 +754,8 @@ export function FileWorkspace() {
                   onClick={() => { void currentQuery.refetch(); }}>重试</ConsoleButton>
                 {params.size > 0 && <ConsoleButton size="sm" variant="ghost" onClick={() => setParams({})}>返回文件空间</ConsoleButton>}
               </div> : multi.files && entries.length ? <WorkspaceSelectionList key={JSON.stringify([page, pageSize])}
-                entries={entries} disabled={awaitingListing || currentQuery.isError} selected={multi.files} onCheck={multi.change} /> :
+                entries={entries} disabled={awaitingListing || currentQuery.isError} selected={multi.files} onCheck={multi.change}
+                onQuickLook={showThumbnails ? openQuickLook : undefined} /> :
               entries.length ? <WorkspaceEntries key={current} entries={entries} list={currentListView}
                 returnedPath={returnedDirectory?.path}
                 selectedPath={selectedPath} selectedRef={selectedEntry} pending={currentQuery.isPlaceholderData}
@@ -804,6 +815,7 @@ export function FileWorkspace() {
         {inspection}
       </ConsoleSheet>}
     <WorkspaceQuickLook entries={quickLookEntries} path={quickLookPath} onSelect={openQuickLook}
+      pickedFiles={multi.files} onTogglePick={toggleQuickLookPick}
       onClose={() => setQuickLook(null)} restoreFocus={restoreQuickLookFocus} />
     <WorkflowQuickRunSheet open={workflowDirectory !== undefined} directory={workflowDirectory}
       onClose={() => {

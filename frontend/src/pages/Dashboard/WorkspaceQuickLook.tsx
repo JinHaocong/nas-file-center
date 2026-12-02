@@ -16,6 +16,8 @@ import type { DirectoryItem } from '../../types';
 interface WorkspaceQuickLookProps {
   entries: DirectoryItem[];
   path: string | null;
+  pickedFiles: ReadonlyMap<string, DirectoryItem> | null;
+  onTogglePick: (entry: DirectoryItem) => void;
   onSelect: (entry: DirectoryItem) => void;
   onClose: () => void;
   restoreFocus: () => void;
@@ -24,7 +26,7 @@ interface WorkspaceQuickLookProps {
 const stripLimit = 7;
 
 /** Preview the result page using the same permission-checked thumbnails as the workspace. */
-export function WorkspaceQuickLook({ entries, path, onSelect, onClose, restoreFocus }: WorkspaceQuickLookProps) {
+export function WorkspaceQuickLook({ entries, path, pickedFiles, onTogglePick, onSelect, onClose, restoreFocus }: WorkspaceQuickLookProps) {
   const panel = useRef<HTMLDivElement>(null);
   const closer = useRef<HTMLButtonElement>(null);
   const panelMotion = useRef<Animation | null>(null);
@@ -37,6 +39,7 @@ export function WorkspaceQuickLook({ entries, path, onSelect, onClose, restoreFo
   const previous = index > 0 ? entries[index - 1] : undefined;
   const next = index >= 0 ? entries[index + 1] : undefined;
   const kind = entry ? mediaThumbnailKind(entry.path) : undefined;
+  const picked = entry && pickedFiles?.has(entry.path);
   const stripStart = Math.max(0, Math.min(index - Math.floor(stripLimit / 2), entries.length - stripLimit));
   const strip = entries.slice(stripStart, stripStart + stripLimit);
   const swipe = useQuickLookSwipe({
@@ -65,9 +68,15 @@ export function WorkspaceQuickLook({ entries, path, onSelect, onClose, restoreFo
     choose(candidate);
   }
 
-  /** Direction keys are local to the overlay and leave normal buttons accessible. */
+  /** Direction keys browse the album and M toggles the current file once per key press. */
   function browse(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || closing.current) return;
+    if (event.key.toLowerCase() === 'm' && entry) {
+      event.preventDefault();
+      if (!event.repeat) onTogglePick(entry);
+      return;
+    }
+    if (event.shiftKey) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     select(event.key === 'ArrowLeft' ? previous : next);
@@ -96,7 +105,14 @@ export function WorkspaceQuickLook({ entries, path, onSelect, onClose, restoreFo
     closing.current = false;
     closer.current?.focus({ preventScroll: true });
     if (motion && panel.current && entry) {
-      panelMotion.current = animateQuickLookPanel(panel.current, entry.path, true, panelMotion.current) ?? null;
+      const animation = animateQuickLookPanel(panel.current, entry.path, true, panelMotion.current);
+      panelMotion.current = animation ?? null;
+      // Release the desktop transform so the same open viewer can become a mobile bottom sheet.
+      if (animation) void animation.finished.then(() => {
+        if (panelMotion.current !== animation || closing.current) return;
+        panelMotion.current = null;
+        animation.cancel();
+      }, () => {});
     }
   }
 
@@ -152,17 +168,26 @@ export function WorkspaceQuickLook({ entries, path, onSelect, onClose, restoreFo
             aria-label="上一项" disabled={!previous}><ChevronLeft size={17} aria-hidden="true" /></button>
           <button type="button" className="nfc-quicklook-control is-next" onClick={() => select(next)}
             aria-label="下一项" disabled={!next}><ConsoleIcon name="chevron-right" size={17} /></button>
-          {(previous || next) && <span className="nfc-quicklook-swipe-caption" aria-hidden="true">↔ 左右滑动</span>}
+        </div>}
+        {entry && <div className="nfc-quicklook-pick-bar">
+          <span role="status"><ConsoleIcon name="list-checks" size={16} />已选 {(pickedFiles?.size ?? 0).toLocaleString()} 项</span>
+          <button type="button" className="nfc-quicklook-pick-toggle" aria-pressed={Boolean(picked)} aria-keyshortcuts="M"
+            aria-label="选中此文件" onClick={() => { if (!closing.current) onTogglePick(entry); }}>
+            {picked && <ConsoleIcon name="check" size={15} />}<strong>{picked ? '已选中' : '选中此文件'}</strong><kbd aria-hidden="true">M</kbd>
+          </button>
         </div>}
         {entry && <div className="nfc-quicklook-strip" role="group" aria-label="当前页缩略图">
           {strip.map(candidate => <button type="button" key={candidate.path} title={candidate.name}
-            aria-label={candidate.name} aria-pressed={entry.path === candidate.path} onClick={() => select(candidate)}>
+            aria-label={`${candidate.name}${pickedFiles?.has(candidate.path) ? '，已选中' : ''}`}
+            aria-current={entry.path === candidate.path ? 'true' : undefined} onClick={() => select(candidate)}>
             <MediaThumbnail path={candidate.path} kind={mediaThumbnailKind(candidate.path) ?? 'file'} size="small" />
+            {pickedFiles?.has(candidate.path) && <i className="nfc-quicklook-pick-mark" aria-hidden="true"><ConsoleIcon name="check" size={11} /></i>}
           </button>)}
         </div>}
         <footer className="nfc-quicklook-footer">
-          <span className="nfc-quicklook-key-hints"><kbd>←</kbd><kbd>→</kbd> 切换文件 <kbd>Esc</kbd> 返回当前文件</span>
-          <span className="nfc-quicklook-touch-hints">关闭后回到当前文件</span>
+          <span className="nfc-quicklook-key-hints"><kbd>←</kbd><kbd>→</kbd> 切换文件</span>
+          <span className="nfc-quicklook-key-hints"><kbd>Esc</kbd> 返回列表</span>
+          <span className="nfc-quicklook-touch-hints">{previous || next ? '左右滑动切换文件' : '关闭后回到当前文件'}</span>
         </footer>
       </Dialog.Content>
     </Dialog.Portal>

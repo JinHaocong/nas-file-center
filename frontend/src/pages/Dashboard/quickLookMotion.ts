@@ -1,8 +1,8 @@
 /** Find a fully visible thumbnail in the workspace, including the list's own scroll area. */
 function visibleThumbnail(path: string) {
-  const row = [...document.querySelectorAll<HTMLButtonElement>('.nfc-file-workspace-entries button[data-workspace-entry]')]
+  const row = [...document.querySelectorAll<HTMLButtonElement>('.nfc-file-workspace-list-scroll button[data-workspace-entry]')]
     .find(candidate => candidate.dataset.workspaceEntry === path && !candidate.disabled);
-  const image = row?.querySelector<HTMLElement>('.nfc-file-workspace-entry-name .nfc-media-thumbnail');
+  const image = row?.querySelector<HTMLElement>('.nfc-media-thumbnail');
   const bounds = image?.getBoundingClientRect();
   if (!bounds?.width || !bounds.height) return;
 
