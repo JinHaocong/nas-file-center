@@ -130,6 +130,9 @@ export const WorkflowListPage: React.FC = () => {
           event.currentTarget.focus({ preventScroll: true });
           setWorkflowToRun(workflow);
         }}>运行</ConsoleButton>}
+      {workflow.mode === 'utility' && !workflow.archived_at && <ConsoleButton size="sm" variant="secondary"
+        leadingIcon={<ConsoleIcon name="play" size={15} />}
+        onClick={() => navigate(`/workflows/${workflow.id}?run=preview`)}>预览运行</ConsoleButton>}
       <ConsoleButton variant="ghost" size="sm"
         leadingIcon={<ConsoleIcon name="pencil" size={15} />}
         onClick={() => navigate(`/workflows/${workflow.id}`)}>

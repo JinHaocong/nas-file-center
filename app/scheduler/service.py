@@ -8,11 +8,12 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models import Schedule, SchedulerState, ScheduleRun, utcnow
+from app.models import Schedule, SchedulerState, ScheduleRun, WorkflowRevision, utcnow
 from app.scheduler.cron import next_occurrence
 from app.scheduler.schema import (
     ScheduleCreate,
     ScheduleUpdate,
+    WorkflowScheduleTarget,
     canonical_target_json,
 )
 
@@ -27,6 +28,19 @@ class ScheduleRevisionConflictError(RuntimeError):
 
 class SchedulerLeaseLostError(RuntimeError):
     pass
+
+
+def load_pinned_workflow_revision(session: Session, target: WorkflowScheduleTarget) -> WorkflowRevision:
+    """Resolve the exact revision and digest in the caller's write transaction."""
+    revision = session.scalar(select(WorkflowRevision).where(
+        WorkflowRevision.workflow_id == target.workflow_id,
+        WorkflowRevision.revision == target.workflow_revision,
+    ))
+    if revision is None:
+        raise ValueError(f"Workflow #{target.workflow_id} revision {target.workflow_revision} not found")
+    if revision.definition_sha256.lower() != target.definition_sha256:
+        raise ValueError("Pinned workflow definition SHA no longer matches stored revision")
+    return revision
 
 
 def _db_utc(value: datetime) -> datetime:
@@ -123,6 +137,8 @@ class SchedulerService:
 
         with self.SessionLocal() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            if isinstance(payload.target, WorkflowScheduleTarget):
+                load_pinned_workflow_revision(session, payload.target)
             row = Schedule(
                 name=payload.name,
                 description=payload.description,
@@ -182,6 +198,8 @@ class SchedulerService:
                 )
 
             fields = payload.model_fields_set
+            if isinstance(payload.target, WorkflowScheduleTarget):
+                load_pinned_workflow_revision(session, payload.target)
             if "name" in fields and payload.name is not None:
                 row.name = payload.name
             if "description" in fields and payload.description is not None:

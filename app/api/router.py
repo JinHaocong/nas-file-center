@@ -68,6 +68,9 @@ from app.workflows.schema import (
     WorkflowPreviewRequest,
     WorkflowPreviewResponse,
     WorkflowResponse,
+    WorkflowRevisionCleanupPreview,
+    WorkflowRevisionCleanupRequest,
+    WorkflowRevisionCleanupResult,
     WorkflowRevisionResponse,
     WorkflowRollbackRequest,
     WorkflowUpdateRequest,
@@ -2398,6 +2401,25 @@ def list_workflow_revisions(
     current_user: User = Depends(get_current_user),
 ):
     return request.app.state.service.workflow_service.list_workflow_revisions(workflow_id)
+
+
+@router.get("/workflows/{workflow_id}/revision-cleanup", response_model=WorkflowRevisionCleanupPreview)
+def preview_workflow_revision_cleanup(
+    request: Request,
+    workflow_id: int,
+    admin_user: User = Depends(require_admin_user),
+):
+    return request.app.state.service.workflow_service.preview_workflow_revision_cleanup(workflow_id)
+
+
+@router.post("/workflows/{workflow_id}/revision-cleanup", response_model=WorkflowRevisionCleanupResult)
+def cleanup_workflow_revisions(
+    request: Request,
+    workflow_id: int,
+    payload: WorkflowRevisionCleanupRequest,
+    admin_user: User = Depends(require_admin_user),
+):
+    return request.app.state.service.workflow_service.cleanup_workflow_revisions(admin_user.id, workflow_id, payload)
 
 
 @router.get("/workflows/{workflow_id}/revisions/{revision}", response_model=WorkflowRevisionResponse)

@@ -470,9 +470,14 @@ def test_sha_mismatch_fails_closed_before_workjob(tmp_path: Path):
         root_id,
     ) = _env(tmp_path)
     workflow = _file_workflow(workflows, admin_id, root_id)
-    bad = dict(workflow)
-    bad["definition_sha256"] = "0" * 64
-    _workflow_schedule(scheduler, admin_id, bad, action="preview")
+    schedule = _workflow_schedule(scheduler, admin_id, workflow, action="preview")
+    with SessionLocal() as session:
+        # Model a bad binding saved before schedule writes validated the digest.
+        row = session.get(Schedule, schedule["id"])
+        target = json.loads(row.target_json)
+        target["definition_sha256"] = "0" * 64
+        row.target_json = json.dumps(target)
+        session.commit()
 
     result = _dispatch_one(SessionLocal, settings)
     assert result.failed == 1

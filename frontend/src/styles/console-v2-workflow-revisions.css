@@ -13,11 +13,14 @@
 .nfc-v2-revision-table tbody tr:hover,
 .nfc-v2-revision-table tbody tr:focus-within { background: var(--v2-indigo-soft); }
 .nfc-v2-revision-table td { color: var(--v2-text); }
-.nfc-v2-revision-table th:nth-child(1) { min-width: 78px; }
+.nfc-v2-revision-table th:nth-child(1) { min-width: 108px; }
 .nfc-v2-revision-table th:nth-child(2) { min-width: 150px; }
 .nfc-v2-revision-table th:nth-child(3) { min-width: 112px; }
 .nfc-v2-revision-table th:nth-child(4) { min-width: 190px; }
-.nfc-v2-revision-current { display: inline-block; margin-left: 7px; padding: 2px 6px; border-radius: 6px; background: var(--v2-indigo-soft); color: var(--v2-indigo); font-size: 10px; font-weight: 700; }
+.nfc-v2-revision-version { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 7px; }
+.nfc-v2-revision-current, .nfc-v2-revision-retained { display: inline-block; padding: 2px 6px; border-radius: 6px; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.nfc-v2-revision-current { background: var(--v2-indigo-soft); color: var(--v2-indigo); }
+.nfc-v2-revision-retained { background: var(--studio-soft); color: var(--studio-muted); }
 .nfc-v2-revision-digest { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .nfc-v2-revision-digest code { display: inline-block; max-width: 145px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; user-select: text; color: var(--v2-text); font-size: 11px; }
 .nfc-v2-revision-copy { display: grid; place-items: center; width: 29px; height: 29px; flex: 0 0 auto; cursor: pointer; color: var(--v2-indigo); border: 1px solid var(--v2-line); border-radius: 7px; background: var(--v2-paper); }
@@ -41,12 +44,32 @@
 .nfc-v2-revision-definition .nfc-v2-revision-digest code { max-width: min(500px, 63vw); }
 .nfc-v2-revision-json { max-width: 100%; min-width: 0; overflow: auto; white-space: pre; background: var(--v2-canvas); color: var(--v2-text); border: 1px solid var(--v2-line); border-radius: 9px; padding: 13px; font-size: 11px; line-height: 1.65; }
 .nfc-v2-revision-inspect .nfc-v2-confirm-actions { flex: 0 0 auto; }
+.nfc-v2-revision-sheet > .nfc-v2-sheet-footer { justify-content: space-between; padding-inline: 20px; }
+.nfc-v2-revision-cleanup-summary { display: grid; gap: 2px; color: var(--studio-muted); font-size: 13px; }
+.nfc-v2-revision-cleanup-summary > strong { color: var(--studio-ink); font-size: 15px; }
+.nfc-v2-revision-cleanup-summary > [role='alert'] { color: var(--studio-danger-ink); }
+.nfc-v2-revision-cleanup-scope {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-block: 10px 12px;
+  padding: 10px 12px; border: 1px solid var(--studio-line); border-radius: 8px;
+  background: color-mix(in srgb, var(--studio-paper) 52%, var(--studio-soft));
+}
+.nfc-v2-revision-cleanup-scope > div { display: grid; align-content: start; gap: 1px; }
+.nfc-v2-revision-cleanup-scope span { font-size: 11px; }
+.nfc-v2-revision-cleanup-details summary { cursor: pointer; width: fit-content; }
+.nfc-v2-revision-cleanup-details p { margin-block-start: 6px; }
 .nfc-v2-revision-copy:focus-visible,
 .nfc-v2-revision-sheet button:focus-visible,
-.nfc-v2-revision-inspect button:focus-visible { outline: 2px solid var(--v2-indigo); outline-offset: 2px; }
+.nfc-v2-revision-inspect button:focus-visible,
+.nfc-v2-revision-cleanup-summary:focus-visible,
+.nfc-v2-revision-cleanup-details summary:focus-visible { outline: 2px solid var(--v2-indigo); outline-offset: 2px; }
 .nfc-v2-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; padding: 0; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+@media (min-width: 768px) {
+ .nfc-v2-revision-sheet > .nfc-v2-sheet-footer { padding-block: 13px; }
+}
 @media (max-width: 767px) {
  .nfc-v2-revision-sheet .nfc-v2-sheet-body { padding: 14px 13px 36px; }
+ .nfc-v2-revision-sheet > .nfc-v2-sheet-footer { padding-inline: 13px; }
+ .nfc-v2-revision-sheet > .nfc-v2-sheet-footer .nfc-console-button { flex: 0 0 auto; }
  .nfc-v2-revision-copy, .nfc-v2-revision-sheet .nfc-console-button-sm { min-height: 44px; }
  .nfc-v2-revision-inspect.nfc-v2-dialog[data-state] { max-height: 92dvh; }
 }

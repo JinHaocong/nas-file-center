@@ -22,12 +22,13 @@ interface Props {
   actionFeedback?: React.ReactNode;
   role?: 'alertdialog';
   launcher?: React.RefObject<HTMLElement>;
+  returnFocusFallback?: () => HTMLElement | null;
 }
 
 /** Explicit destructive confirmation. Never dismiss an in-flight request. */
 export const ConsoleConfirmDialog: React.FC<Props> = ({
   open, onOpenChange, title, description, confirmText, onConfirm,
-  busy = false, disabled = false, danger = true, className = '', icon, confirmIcon, role, launcher,
+  busy = false, disabled = false, danger = true, className = '', icon, confirmIcon, role, launcher, returnFocusFallback,
   confirmButtonRef, cancelText = '取消', secondaryAction, actionFeedback,
 }) => {
   // Controlled dialogs have no Dialog.Trigger: remember the actual keyboard
@@ -69,13 +70,17 @@ export const ConsoleConfirmDialog: React.FC<Props> = ({
             leavingCopy.current = undefined;
             const target = returnFocusTarget.current;
             returnFocusTarget.current = null;
-            // A busy/removed launcher must never be focused after close.
-            // If absent, do not override Radix's normal close behavior.
+            // Destructive actions may remove or disable their original launcher.
             if (target?.isConnected && !target.matches(':disabled') &&
                 !target.closest('[aria-disabled="true"], [inert], [hidden]')) {
               event.preventDefault();
               target.focus({ preventScroll: true });
+              return;
             }
+            const fallback = returnFocusFallback?.();
+            if (!fallback?.isConnected) return;
+            event.preventDefault();
+            fallback.focus({ preventScroll: true });
           }}
           onKeyDownCapture={event => {
             if (!open) {

@@ -3,7 +3,7 @@ import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsoleConfirmDialog } from '../../components/ui/ConsoleConfirmDialog';
 import { useConsoleToast } from '../../components/ui/ConsoleToast';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { workflowApi } from '../../api/workflows';
 import { getStructuredApiError } from '../../api/errors';
@@ -101,8 +101,10 @@ export const WorkflowBuilderPage: React.FC = () => {
   const workflowId = isNew ? 0 : Number(id);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { key: locationKey } = useLocation();
   const [searchParams] = useSearchParams();
   const revisionQuery = searchParams.get('revision');
+  const runPreview = searchParams.get('run') === 'preview';
   useTitle(isNew ? '新建工作流' : `编辑工作流 #${workflowId}`);
   const { user } = useAuth();
   const formId = React.useId();
@@ -110,6 +112,7 @@ export const WorkflowBuilderPage: React.FC = () => {
   const definitionRef = useRef<HTMLDetailsElement>(null);
   const latestRunRef = useRef<HTMLElement>(null);
   const previewRef = useRef<HTMLElement>(null);
+  const focusedPreviewLocation = useRef<string>();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [nameError, setNameError] = useState('');
@@ -207,6 +210,18 @@ export const WorkflowBuilderPage: React.FC = () => {
     historicalRevisionData,
     isNew,
   ]);
+
+  const canFocusRunPreview = !isNew && !isError && parsedRevision.isValid && !isHistoricalView
+    && !isArchived && workflow?.definition?.mode === 'utility' && mode === 'utility';
+  useEffect(() => {
+    if (!runPreview) {
+      focusedPreviewLocation.current = undefined;
+      return;
+    }
+    if (!canFocusRunPreview || !previewRef.current || focusedPreviewLocation.current === locationKey) return;
+    focusedPreviewLocation.current = locationKey;
+    focusWorkflowSection(previewRef.current);
+  }, [runPreview, canFocusRunPreview, locationKey]);
 
   const saveMutation = useMutation({
     mutationFn: async () => {

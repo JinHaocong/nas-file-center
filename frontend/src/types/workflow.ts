@@ -71,6 +71,17 @@ export interface WorkflowDefinition { schema_version: 1; mode: WorkflowMode; ste
 export interface WorkflowListItem { id: number; name: string; description: string; current_revision: number; is_builtin: boolean; mode: WorkflowMode; created_by_user_id: number | null; archived_at: string | null; created_at: string; updated_at: string; }
 export interface WorkflowResponse { id: number; name: string; description: string; current_revision: number; is_builtin: boolean; created_by_user_id: number | null; archived_at: string | null; created_at: string; updated_at: string; definition?: WorkflowDefinition; definition_sha256?: string; }
 export interface WorkflowRevisionResponse { revision: number; definition_sha256: string; definition: WorkflowDefinition; created_at: string; created_by_user_id: number | null; }
+export type WorkflowRevisionRetentionReason = 'current' | 'plan' | 'schedule' | 'run';
+export interface WorkflowRevisionCleanupPreview {
+  current_revision: number;
+  removable_revisions: number[];
+  retained: { revision: number; reasons: WorkflowRevisionRetentionReason[] }[];
+}
+export interface WorkflowRevisionCleanupRequest {
+  expected_current_revision: number;
+  expected_revisions: number[];
+}
+export interface WorkflowRevisionCleanupResponse { deleted_revisions: number[]; }
 export interface WorkflowCreateRequest { name: string; description?: string; definition: WorkflowDefinition; }
 export interface WorkflowUpdateRequest { expected_current_revision: number; name?: string; description?: string; definition?: WorkflowDefinition; }
 export interface WorkflowRollbackRequest { target_revision: number; expected_current_revision: number; }

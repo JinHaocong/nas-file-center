@@ -17,7 +17,7 @@ from app.job_queue import (
     enqueue_media_work,
     enqueue_scan_work,
 )
-from app.models import IndexRoot, ScanJob, Schedule, ScheduleRun, WorkJob, Workflow, WorkflowRevision, utcnow
+from app.models import IndexRoot, ScanJob, Schedule, ScheduleRun, WorkJob, Workflow, utcnow
 from app.scheduler.cron import next_occurrence
 from app.scheduler.schema import (
     FclonesScanScheduleTarget,
@@ -31,6 +31,7 @@ from app.scheduler.service import (
     ScheduleNotFoundError,
     acquire_scheduler_lease,
     assert_scheduler_lease,
+    load_pinned_workflow_revision,
     serialize_schedule_run,
 )
 from app.tasks.state_machine import TERMINAL_STATES
@@ -207,20 +208,7 @@ def _enqueue_target(
         if workflow.archived_at is not None:
             raise ValueError(f"Workflow #{target.workflow_id} is archived")
 
-        revision = session.scalar(
-            select(WorkflowRevision).where(
-                WorkflowRevision.workflow_id == target.workflow_id,
-                WorkflowRevision.revision == target.workflow_revision,
-            )
-        )
-        if revision is None:
-            raise ValueError(
-                f"Workflow #{target.workflow_id} revision {target.workflow_revision} not found"
-            )
-        if revision.definition_sha256.lower() != target.definition_sha256.lower():
-            raise ValueError(
-                "Pinned workflow definition SHA no longer matches stored revision"
-            )
+        revision = load_pinned_workflow_revision(session, target)
 
         try:
             raw_definition = json.loads(revision.definition_json)

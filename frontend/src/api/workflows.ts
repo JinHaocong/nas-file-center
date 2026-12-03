@@ -5,6 +5,9 @@ import {
   WorkflowListItem,
   WorkflowResponse,
   WorkflowRevisionResponse,
+  WorkflowRevisionCleanupPreview,
+  WorkflowRevisionCleanupRequest,
+  WorkflowRevisionCleanupResponse,
   WorkflowCreateRequest,
   WorkflowUpdateRequest,
   WorkflowRollbackRequest,
@@ -77,6 +80,14 @@ export const workflowApi = {
   listRevisions: async (id: number): Promise<WorkflowRevisionResponse[]> => {
     return api.get<WorkflowRevisionResponse[]>(`/api/workflows/${id}/revisions`);
   },
+
+  /** Read the revisions eligible for cleanup and the reasons each other revision is retained. */
+  previewRevisionCleanup: (id: number | string) =>
+    api.get<WorkflowRevisionCleanupPreview>(`/api/workflows/${encodeURIComponent(id)}/revision-cleanup`),
+
+  /** Delete exactly the revision set the administrator reviewed. */
+  cleanupRevisions: (id: number | string, data: WorkflowRevisionCleanupRequest) =>
+    api.post<WorkflowRevisionCleanupResponse>(`/api/workflows/${encodeURIComponent(id)}/revision-cleanup`, data),
 
   previewWorkflow: async (
     id: number | string,

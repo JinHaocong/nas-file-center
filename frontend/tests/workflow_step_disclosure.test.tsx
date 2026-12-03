@@ -10,6 +10,7 @@ import { indexesApi } from '../src/api/domain';
 import { tasksApi } from '../src/api/tasks';
 import { workflowApi } from '../src/api/workflows';
 import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
+import { RevisionDrawer } from '../src/components/workflows/RevisionDrawer';
 import { StepList } from '../src/components/workflows/StepList';
 import { useWorkflowRunActivity, WorkflowRunActivityProvider } from '../src/components/workflows/WorkflowRunActivity';
 import { WorkflowRunReceiptBody } from '../src/components/workflows/WorkflowRunReceipt';
@@ -212,4 +213,104 @@ test('jumping to a historical workflow revision asks before discarding edited fi
   await waitFor(() => !name()?.props.disabled && view.root.findAllByType(StepList)[0]?.props.steps[0]?.id === 'current');
   assert.equal(address(), '/workflows/1');
   assert.equal(name()?.props.value, '已保存工作流');
+});
+
+test('revision cleanup submits the reviewed revisions and requires a fresh confirmation after a conflict', async t => {
+  const revision = (number: number): WorkflowRevisionResponse => ({
+    revision: number, definition_sha256: String(number), created_at: '2026-01-01', created_by_user_id: 1,
+    definition: { schema_version: 1, mode: 'file', steps: [] },
+  });
+  let revisions = [3, 2, 1];
+  let removable = [2, 1];
+  let allowDelete = false;
+  const cleanupRequests: unknown[] = [];
+  t.mock.method(authApi, 'getMe', async () => ({ id: 1, username: 'demo', role: 'admin' }));
+  const listRevisions = t.mock.method(workflowApi, 'listRevisions', async () => revisions.map(revision));
+  t.mock.method(globalThis, 'fetch', async (url: string, options?: RequestInit) => {
+    if (url === '/api/settings') return Response.json({ allow_mutation: true, allow_delete: allowDelete });
+    assert.equal(url, '/api/workflows/1/revision-cleanup');
+    if (options?.method === 'GET') {
+      const retained = [{ revision: 3, reasons: ['current'] }];
+      if (!removable.includes(2)) retained.push({ revision: 2, reasons: ['schedule'] });
+      return Response.json({ current_revision: 3, retained, removable_revisions: removable });
+    }
+    assert.equal(options?.method, 'POST');
+    cleanupRequests.push(JSON.parse(String(options?.body)));
+    if (cleanupRequests.length === 1) {
+      removable = [1];
+      return Response.json({ detail: '清理范围已经变化' }, { status: 409 });
+    }
+    revisions = [3, 2];
+    removable = [];
+    return Response.json({ deleted_revisions: [1] });
+  });
+
+  // Mount the actual drawer logic without requiring the Radix DOM portals.
+  const sheets = require('../src/components/ui/ConsoleSheet') as typeof import('../src/components/ui/ConsoleSheet');
+  const dialogs = require('../src/components/ui/ConsoleConfirmDialog') as typeof import('../src/components/ui/ConsoleConfirmDialog');
+  t.mock.method(sheets, 'ConsoleSheet', ({ open, children, footer }: React.ComponentProps<typeof sheets.ConsoleSheet>) =>
+    open ? <section>{children}<footer>{footer}</footer></section> : null);
+  t.mock.method(dialogs, 'ConsoleConfirmDialog', ({ open, title, description, confirmText, onConfirm, disabled }:
+    React.ComponentProps<typeof dialogs.ConsoleConfirmDialog>) => open ? <section role="dialog" aria-label={title}>
+      {description}<button disabled={disabled} onClick={onConfirm}>{confirmText}</button>
+    </section> : null);
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: new EventTarget() });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), {
+    innerWidth: 1440, setTimeout, clearTimeout,
+  }) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  client.setQueryData(['workflowRevisionDetail', 1, 1], revision(1));
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    if (view) act(() => view.unmount());
+    client.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter><QueryClientProvider client={client}>
+      <ConsoleToastProvider><AuthProvider><RevisionDrawer
+        open workflowId={1} currentRevision={3} onClose={() => {}} onRollbackSuccess={() => {}}
+      /></AuthProvider></ConsoleToastProvider>
+    </QueryClientProvider></MemoryRouter>);
+  });
+
+  const rendered = () => JSON.stringify(view.toJSON());
+  const launcher = () => view.root.findAllByType('button').find(node => node.findAllByType('span').some(label =>
+    label.props.className === 'nfc-console-button-label' && label.children.join('') === '清除历史版本'));
+  const confirmButton = () => view.root.findByProps({ role: 'dialog' }).findByType('button');
+  /** Wait for React Query to render the newest server response. */
+  async function waitFor(ready: () => boolean) {
+    for (let attempt = 0; attempt < 50 && !ready(); attempt++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    }
+    assert.ok(ready());
+  }
+
+  await waitFor(() => Boolean(client.getQueryData(['settings'])));
+  assert.equal(launcher(), undefined, '只读部署不显示清理入口');
+  allowDelete = true;
+  await act(async () => { await client.invalidateQueries({ queryKey: ['settings'] }); });
+  await waitFor(() => rendered().includes('2 个旧版本可清除'));
+  act(() => launcher()!.props.onClick());
+  assert.match(rendered(), /查看待清除版本/);
+  assert.equal(confirmButton().children.join(''), '确认清除 2 个版本');
+  act(() => {
+    confirmButton().props.onClick();
+    confirmButton().props.onClick();
+  });
+  await waitFor(() => rendered().includes('1 个旧版本可清除'));
+  assert.match(rendered(), /定时任务引用/);
+  assert.match(rendered(), /重新核对/);
+  assert.equal(view.root.findAllByProps({ role: 'dialog' }).length, 0);
+  assert.ok(listRevisions.mock.callCount() >= 2);
+  assert.deepEqual(cleanupRequests, [{ expected_current_revision: 3, expected_revisions: [2, 1] }]);
+
+  act(() => launcher()!.props.onClick());
+  assert.equal(confirmButton().children.join(''), '确认清除 1 个版本');
+  act(() => confirmButton().props.onClick());
+  await waitFor(() => rendered().includes('没有可清除的旧版本'));
+  assert.equal(launcher()?.props.disabled, true);
+  assert.equal(client.getQueryData(['workflowRevisionDetail', 1, 1]), undefined);
+  assert.deepEqual(cleanupRequests[1], { expected_current_revision: 3, expected_revisions: [1] });
 });

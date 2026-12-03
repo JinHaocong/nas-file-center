@@ -5,7 +5,7 @@ import json
 from math import ceil
 from pathlib import Path
 from typing import Any, Callable
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
@@ -35,10 +35,12 @@ from app.workflows.errors import (
     WorkflowNotArchivedError,
     WorkflowActivePlanDependencyError,
     WorkflowDigestMismatchError,
+    WorkflowError,
     WorkflowNotFoundError,
     WorkflowRevisionConflictError,
     WorkflowValidationError,
 )
+from app.workflows.revision_cleanup import preview_revision_cleanup
 from app.workflows.revisions import canonical_json_dumps, compute_definition_sha256
 from app.workflows.schema import (
     DedupeStep,
@@ -46,6 +48,9 @@ from app.workflows.schema import (
     WorkflowDefinition,
     WorkflowGeneratePlanRequest,
     WorkflowPreviewRequest,
+    WorkflowRevisionCleanupPreview,
+    WorkflowRevisionCleanupRequest,
+    WorkflowRevisionCleanupResult,
     WorkflowRollbackRequest,
     WorkflowUpdateRequest,
 )
@@ -536,6 +541,64 @@ class WorkflowService:
                 }
                 for r in revisions
             ]
+
+    def _load_workflow_for_revision_cleanup(self, session: Session, workflow_id: int) -> Workflow:
+        """Apply deployment and workflow permissions for preview and confirmation."""
+        if not self.settings.allow_mutation:
+            raise WorkflowError("当前为只读模式，无法清理历史版本", code="MUTATION_DISABLED", status_code=403)
+        if not self.settings.allow_delete:
+            raise WorkflowError("当前未开启删除权限，无法清理历史版本", code="DELETE_DISABLED", status_code=403)
+
+        workflow = session.get(Workflow, workflow_id)
+        if workflow is None:
+            raise WorkflowNotFoundError(f"Workflow {workflow_id} not found")
+        if workflow.is_builtin:
+            raise BuiltinWorkflowImmutableError("内置工作流的历史版本不能清理")
+        return workflow
+
+    def preview_workflow_revision_cleanup(self, workflow_id: int) -> WorkflowRevisionCleanupPreview:
+        """Read the current revision, history, and references from one SQLite snapshot."""
+        with self.SessionLocal() as session:
+            session.execute(text("BEGIN"))
+            workflow = self._load_workflow_for_revision_cleanup(session, workflow_id)
+            return preview_revision_cleanup(session, workflow)
+
+    def cleanup_workflow_revisions(
+        self,
+        user_id: int,
+        workflow_id: int,
+        payload: WorkflowRevisionCleanupRequest,
+    ) -> WorkflowRevisionCleanupResult:
+        """Recheck the confirmed set and audit deletion in the same write transaction."""
+        with self.SessionLocal() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            workflow = self._load_workflow_for_revision_cleanup(session, workflow_id)
+            preview = preview_revision_cleanup(session, workflow)
+            revisions = preview.removable_revisions
+            if (payload.expected_current_revision != preview.current_revision
+                    or sorted(payload.expected_revisions) != revisions):
+                raise WorkflowRevisionConflictError(
+                    "历史版本或引用已变化，请重新核对清理范围",
+                    details={"current_revision": preview.current_revision},
+                )
+
+            session.execute(delete(WorkflowRevision).where(
+                WorkflowRevision.workflow_id == workflow_id,
+                WorkflowRevision.revision.in_(revisions),
+            ))
+            session.add(AuditEvent(
+                operation="workflow.revision_cleanup",
+                path=f"workflow:{workflow_id}",
+                result="deleted",
+                details_json=json.dumps({
+                    "workflow_id": workflow_id,
+                    "current_revision": preview.current_revision,
+                    "deleted_revisions": revisions,
+                    "deleted_by_user_id": user_id,
+                }, ensure_ascii=False),
+            ))
+            session.commit()
+            return WorkflowRevisionCleanupResult(deleted_revisions=revisions)
 
     def get_workflow_revision(self, workflow_id: int, revision: int) -> dict[str, Any]:
         with self.SessionLocal() as session:

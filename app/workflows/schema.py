@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Literal, Union
+from typing import Annotated, Any, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from app.filters.schema import FilterNode
@@ -393,6 +393,30 @@ class WorkflowRevisionResponse(BaseModel):
     definition_sha256: str
     created_by_user_id: int | None = None
     created_at: str
+
+
+WorkflowRevisionRetentionReason = Literal["current", "plan", "schedule", "run"]
+
+
+class WorkflowRetainedRevision(BaseModel):
+    revision: int
+    reasons: list[WorkflowRevisionRetentionReason]
+
+
+class WorkflowRevisionCleanupPreview(BaseModel):
+    current_revision: int
+    removable_revisions: list[int]
+    retained: list[WorkflowRetainedRevision]
+
+
+class WorkflowRevisionCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_current_revision: int = Field(ge=1, strict=True)
+    expected_revisions: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=1)
+
+
+class WorkflowRevisionCleanupResult(BaseModel):
+    deleted_revisions: list[int]
 
 
 class WorkflowPreviewRequest(BaseModel):

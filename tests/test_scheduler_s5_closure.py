@@ -278,11 +278,11 @@ def test_pinned_workflow_recovers_only_after_explicit_rebind(tmp_path: Path):
         ),
     )
 
-    bad_target = {
+    correct_target = {
         "type": "workflow",
         "workflow_id": workflow["id"],
         "workflow_revision": workflow["current_revision"],
-        "definition_sha256": "0" * 64,
+        "definition_sha256": workflow["definition_sha256"],
         "action": "preview",
         "runtime_inputs": None,
     }
@@ -291,13 +291,20 @@ def test_pinned_workflow_recovers_only_after_explicit_rebind(tmp_path: Path):
         ScheduleCreate.model_validate(
             {
                 "name": "Pinned recovery",
-                "target": bad_target,
+                "target": correct_target,
                 "cron_expression": "* * * * *",
                 "timezone": "UTC",
             }
         ),
         now_utc=_dt(12, 0, 5),
     )
+    with SessionLocal() as session:
+        # Reproduce a persisted mismatch without bypassing validation in the service.
+        session.get(Schedule, created["id"]).target_json = json.dumps({
+            **correct_target,
+            "definition_sha256": "0" * 64,
+        })
+        session.commit()
 
     stale = run_scheduler_tick(
         SessionLocal,
@@ -307,8 +314,6 @@ def test_pinned_workflow_recovers_only_after_explicit_rebind(tmp_path: Path):
     )
     assert stale.failed == 1
 
-    correct_target = dict(bad_target)
-    correct_target["definition_sha256"] = workflow["definition_sha256"]
     rebound = scheduler.update_schedule(
         created["id"],
         ScheduleUpdate.model_validate(

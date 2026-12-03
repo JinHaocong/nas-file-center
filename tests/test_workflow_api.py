@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.auth.password import hash_password
 from app.config import Settings
 from app.main import create_app
-from app.models import BatchPlan, BatchPlanItem, IndexRoot, IndexedPath, User, Workflow, WorkJob, utcnow
+from app.models import AuditEvent, BatchPlan, BatchPlanItem, IndexRoot, IndexedPath, Schedule, User, Workflow, WorkJob, utcnow
 from app.service import FileCenterService
 
 
@@ -115,6 +115,164 @@ def workflow_test_env(tmp_path: Path):
         "media": media,
         "service": service,
     }
+
+
+def _workflow_cleanup_fixture(env, revision_count=2):
+    admin = env["admin_client"]
+    settings = admin.app.state.settings
+    settings.allow_mutation = True
+    settings.allow_delete = True
+    created = admin.post("/api/workflows", json={
+        "name": "Revision cleanup",
+        "definition": {"schema_version": 1, "mode": "file", "steps": [
+            {"id": "scan", "type": "scan", "root_ids": [env["root_id"]]},
+        ]},
+    })
+    assert created.status_code == 201, created.json()
+    workflow = created.json()
+    endpoint = f"/api/workflows/{workflow['id']}"
+    for revision in range(1, revision_count):
+        result = admin.put(endpoint, json={"expected_current_revision": revision})
+        assert result.status_code == 200, result.json()
+    return workflow, endpoint
+
+
+def _workflow_schedule_payload(workflow, revision):
+    return {
+        "name": "Historical workflow schedule",
+        "enabled": False,
+        "target": {
+            "type": "workflow",
+            "workflow_id": workflow["id"],
+            "workflow_revision": revision,
+            "definition_sha256": workflow["definition_sha256"],
+        },
+        "cron_expression": "0 * * * *",
+        "timezone": "UTC",
+    }
+
+
+def test_workflow_revision_cleanup_retains_references_and_revision_numbering(workflow_test_env):
+    env = workflow_test_env
+    admin = env["admin_client"]
+    workflow, endpoint = _workflow_cleanup_fixture(env, revision_count=8)
+    workflow_id = workflow["id"]
+    cleanup_url = f"{endpoint}/revision-cleanup"
+    with env["service"].SessionLocal() as session:
+        session.add_all([
+            BatchPlan(name="Old completed plan", kind=f"workflow-{workflow_id}", status="succeeded",
+                      metadata_json=json.dumps({"source": "workflow", "workflow_id": str(workflow_id),
+                                                "workflow_revision": 1})),
+            Schedule(name="Disabled schedule", enabled=False, target_type="workflow",
+                     target_json=json.dumps({**_workflow_schedule_payload(workflow, 2)["target"],
+                                             "workflow_id": str(workflow_id)}),
+                     cron_expression="0 * * * *", timezone="UTC"),
+            WorkJob(kind="workflow-quick-run", status="paused",
+                    state_json=json.dumps({"workflow_id": str(workflow_id), "revision": 3})),
+            WorkJob(kind="workflow-scheduled", status="queued",
+                    state_json=json.dumps({"workflow_id": workflow_id, "workflow_revision": 4})),
+            WorkJob(kind="workflow-quick-run", status="completed",
+                    state_json=json.dumps({"workflow_id": str(workflow_id), "revision": 5})),
+            WorkJob(kind="workflow-quick-run", status="queued",
+                    state_json=json.dumps({"workflow_id": str(workflow_id + 100), "revision": 6})),
+        ])
+        session.commit()
+
+    response = admin.get(cleanup_url)
+    assert response.status_code == 200, response.json()
+    assert response.json() == {
+        "current_revision": 8,
+        "removable_revisions": [5, 6, 7],
+        "retained": [
+            {"revision": 1, "reasons": ["plan"]},
+            {"revision": 2, "reasons": ["schedule"]},
+            {"revision": 3, "reasons": ["run"]},
+            {"revision": 4, "reasons": ["run"]},
+            {"revision": 8, "reasons": ["current"]},
+        ],
+    }
+    stale_request = {"expected_current_revision": 8, "expected_revisions": [5, 6, 7]}
+    schedule_payload = _workflow_schedule_payload(workflow, 6)
+    schedule = admin.post("/api/schedules", json=schedule_payload)
+    assert schedule.status_code == 201, schedule.json()
+    conflict = admin.post(cleanup_url, json=stale_request)
+    assert conflict.status_code == 409, conflict.json()
+    assert [item["revision"] for item in admin.get(f"{endpoint}/revisions").json()] == list(range(1, 9))
+
+    removed = admin.post(cleanup_url, json={**stale_request, "expected_revisions": [7, 5]})
+    assert removed.status_code == 200, removed.json()
+    assert removed.json() == {"deleted_revisions": [5, 7]}
+    assert [item["revision"] for item in admin.get(f"{endpoint}/revisions").json()] == [1, 2, 3, 4, 6, 8]
+
+    schedule_update = admin.put(f"/api/schedules/{schedule.json()['id']}", json={
+        "expected_revision": 1, "target": _workflow_schedule_payload(workflow, 5)["target"],
+    })
+    assert schedule_update.status_code == 422, schedule_update.json()
+    assert admin.post("/api/schedules", json=_workflow_schedule_payload(workflow, 7)).status_code == 422
+
+    rolled_back = admin.post(f"{endpoint}/rollback", json={"expected_current_revision": 8, "target_revision": 1})
+    assert rolled_back.status_code == 200, rolled_back.json()
+    assert rolled_back.json()["current_revision"] == 9
+    with env["service"].SessionLocal() as session:
+        events = list(session.scalars(select(AuditEvent).where(AuditEvent.path == f"workflow:{workflow_id}")))
+        assert len(events) == 1
+        details = json.loads(events[0].details_json)
+        assert details["deleted_revisions"] == [5, 7]
+        assert details["deleted_by_user_id"] is not None
+
+
+def test_workflow_revision_cleanup_requires_admin_deletion_permissions(workflow_test_env):
+    env = workflow_test_env
+    admin = env["admin_client"]
+    workflow, endpoint = _workflow_cleanup_fixture(env)
+    cleanup_url = f"{endpoint}/revision-cleanup"
+    payload = {"expected_current_revision": 2, "expected_revisions": [1]}
+    for method, kwargs in (("GET", {}), ("POST", {"json": payload})):
+        assert env["unauth_client"].request(method, cleanup_url, **kwargs).status_code == 401
+        assert env["member_client"].request(method, cleanup_url, **kwargs).status_code == 403
+
+    settings = admin.app.state.settings
+    for setting, code in (("allow_mutation", "MUTATION_DISABLED"), ("allow_delete", "DELETE_DISABLED")):
+        setattr(settings, setting, False)
+        response = admin.post(cleanup_url, json=payload)
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == code
+        setattr(settings, setting, True)
+
+    with env["service"].SessionLocal() as session:
+        session.get(Workflow, workflow["id"]).is_builtin = True
+        session.commit()
+    for method, kwargs in (("GET", {}), ("POST", {"json": payload})):
+        response = admin.request(method, cleanup_url, **kwargs)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "BUILTIN_WORKFLOW_IMMUTABLE"
+
+
+def test_workflow_revision_cleanup_blocks_corrupt_references(workflow_test_env):
+    env = workflow_test_env
+    admin = env["admin_client"]
+    workflow, endpoint = _workflow_cleanup_fixture(env)
+    with env["service"].SessionLocal() as session:
+        session.add(WorkJob(kind="workflow-scheduled", status="paused", state_json=json.dumps({
+            "workflow_id": float(workflow["id"]),
+            "workflow_revision": 1,
+        })))
+        session.commit()
+    response = admin.post(f"{endpoint}/revision-cleanup", json={
+        "expected_current_revision": 2, "expected_revisions": [1],
+    })
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "WORKFLOW_REVISION_CLEANUP_REFERENCE_INVALID"
+    assert admin.get(f"{endpoint}/revisions/1").status_code == 200
+
+
+def test_schedule_rejects_wrong_workflow_definition_sha(workflow_test_env):
+    env = workflow_test_env
+    workflow, _ = _workflow_cleanup_fixture(env)
+    payload = _workflow_schedule_payload(workflow, 1)
+    payload["target"]["definition_sha256"] = "0" * 64
+    response = env["admin_client"].post("/api/schedules", json=payload)
+    assert response.status_code == 422, response.json()
 
 
 def test_latest_scheduled_workflow_run_is_scoped_to_workflow_and_keeps_exact_task_id(workflow_test_env):
