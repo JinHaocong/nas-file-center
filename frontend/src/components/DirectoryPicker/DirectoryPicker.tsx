@@ -10,7 +10,7 @@ import { splitDirectoryPathLines } from './path_model';
  * Native Console v2 selection controls and Radix directory browser.
  */
 export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
-  value, onChange, multiple = false, disabled = false,
+  value, displayPath, onChange, multiple = false, disabled = false,
   placeholder = '请选择或输入目录路径', allowManualInput = true,
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
@@ -113,7 +113,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
       ) : (
         <div className="nfc-directory-picker-single">
           <div className="nfc-v2-directory-input-wrap">
-            <input type="text" aria-label="目录路径" value={singleValue}
+            <input type="text" aria-label="目录路径" value={!allowManualInput && singleValue && displayPath ? displayPath : singleValue}
               placeholder={placeholder} disabled={disabled} readOnly={!allowManualInput}
               onChange={allowManualInput ? event => onChange?.(event.target.value) : undefined} />
             {singleValue && !disabled && (

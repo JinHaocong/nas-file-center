@@ -54,6 +54,7 @@ const STATUS_OPTIONS = [
 const JOB_TYPE_OPTIONS = [
   { label: '全部类型', value: 'all' },
   { label: taskTypeLabel('media-organizer-batch'), value: 'media-organizer-batch' },
+  { label: taskTypeLabel('album-organizer-batch'), value: 'album-organizer-batch' },
   { label: taskTypeLabel('fclones-scan'), value: 'fclones-scan' },
   { label: taskTypeLabel('index-root'), value: 'index-root' },
   { label: taskTypeLabel('workflow-scheduled'), value: 'workflow-scheduled' },
@@ -76,6 +77,7 @@ const EXTRA_STATUS_OPTIONS = STATUS_OPTIONS.filter(option => !QUICK_STATUS_OPTIO
 const TASK_ICONS: Record<string, ConsoleIconName> = {
   'media-analysis': 'file-search', 'media-integrity-verify': 'file-check', 'media-organizer-batch': 'layers',
   'media-organizer-preview': 'folder-open', 'fclones-scan': 'search', 'index-root': 'database',
+  'album-organizer-preview': 'folder-open', 'album-organizer-batch': 'layers',
   'workflow-quick-run': 'workflow', 'workflow-scheduled': 'workflow', 'cloud-copy': 'cloud',
 };
 

@@ -79,6 +79,19 @@ def test_two_digit_video_bucket_ordinals_are_stable_on_rescan(tmp_path):
     assert preview(root, package)["status"] == "already_organized"
 
 
+def test_dng_is_grouped_with_photos_in_mixed_media(tmp_path):
+    root, package = make_package(tmp_path)
+    (package / "raw.DNG").write_bytes(b"raw")
+    (package / "photo.jpg").write_bytes(b"photo")
+    (package / "clip.mov").write_bytes(b"video")
+
+    result = preview(root, package)
+
+    assert result["totals"] == {"P": 2, "V": 1, "Other": 0}
+    raw = next(move for move in result["sample_moves"] if Path(move["source"]).name == "raw.DNG")
+    assert Path(raw["target"]).parent.name == "P [2 8B]"
+
+
 def test_fixed_package_boundary_rejects_parent_and_other_tree(tmp_path):
     root, package = make_package(tmp_path)
     (package / "a.jpg").touch()

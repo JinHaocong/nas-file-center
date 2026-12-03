@@ -110,7 +110,7 @@ export const BatchPage: React.FC = () => {
     closeToolPicker();
     setSearchParams(current => {
       const params = new URLSearchParams(current);
-      for (const key of ['directory', 'execution', 'preview', 'batch']) params.delete(key);
+      for (const key of ['directory', 'execution', 'preview', 'batch', 'mode', 'album_preview', 'album_batch']) params.delete(key);
       if (next === 'quarantine') params.delete('operation');
       else params.set('operation', next);
       return params;

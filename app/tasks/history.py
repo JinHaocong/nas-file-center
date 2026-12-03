@@ -1,5 +1,6 @@
 from sqlalchemy import String, case, cast, func, literal, or_, select
 
+from app.batch.album_organizer_scope import ALBUM_BATCH_KIND, ALBUM_PREVIEW_KIND
 from app.config import Settings
 from app.models import ScanJob, WorkJob
 
@@ -9,6 +10,8 @@ _TASK_LABELS = {
     "index-root": "更新文件索引",
     "media-organizer-preview": "生成整理预览",
     "media-organizer-batch": "整理媒体",
+    ALBUM_PREVIEW_KIND: "扫描相册",
+    ALBUM_BATCH_KIND: "整理相册",
     "media-analysis": "分析媒体",
     "media-integrity-verify": "校验媒体完整性",
     "download-verify-webdav": "核对下载文件",
@@ -22,6 +25,8 @@ _SCOPE_FIELDS = {
     "index-root": ("$.root", "text"),
     "media-organizer-preview": ("$.selection", "text"),
     "media-organizer-batch": ("$.selection", "text"),
+    ALBUM_PREVIEW_KIND: ("$.selection", "text"),
+    ALBUM_BATCH_KIND: ("$.selection", "text"),
     "media-analysis": ("$.root_keys", "array"),
     "media-integrity-verify": ("$.root_keys", "array"),
     "cloud-copy": ("$.local_root", "text"),

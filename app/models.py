@@ -336,6 +336,12 @@ class BatchPlanItem(Base):
     plan: Mapped[BatchPlan] = relationship(back_populates="items")
 
 
+class AlbumOrganizerRoot(Base):
+    __tablename__ = "album_organizer_roots"
+
+    path: Mapped[str] = mapped_column(Text, primary_key=True)
+
+
 class WorkJob(Base):
     __tablename__ = "work_jobs"
 

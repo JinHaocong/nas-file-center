@@ -14,6 +14,7 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.batch.album_organizer_scope import ALBUM_EXECUTION_REPORTS, ALBUM_PREVIEW_REPORTS
 from app.config import Settings
 from app.models import WorkJob
 
@@ -24,6 +25,8 @@ _REPORT_NAMESPACES = (
     "media_package-executions",
     "organizer-v1-previews",
     "organizer-v1-executions",
+    ALBUM_PREVIEW_REPORTS,
+    ALBUM_EXECUTION_REPORTS,
 )
 
 

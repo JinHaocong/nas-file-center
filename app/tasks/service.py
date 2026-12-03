@@ -2,9 +2,10 @@ from datetime import datetime
 import inspect
 import json
 from typing import Any
-from sqlalchemy import Integer, case, delete, func, or_, select, text
+from sqlalchemy import Integer, String, case, cast, delete, func, or_, select, text
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
+from app.batch.album_organizer_scope import ALBUM_BATCH_KIND, ALBUM_PREVIEW_KIND
 from app.batch.organizer_report_cleanup import (
     RESULT as ORGANIZER_RESULT_EVENT, archived_result, is_report_task, preview_unavailable,
     report_reclaimed, report_task_filter, request_report_cleanup,
@@ -43,7 +44,7 @@ RETRY_WHITELISTS: dict[str, set[str]] = {
 _ORGANIZER_PREVIEW = "media-organizer-preview"
 _ORGANIZER_BATCH = "media-organizer-batch"
 _LEGACY_ORGANIZER_HISTORY = ("media-organizer-execute", "media-organizer-cleanup")
-_NEW_ORGANIZER_TASKS = (_ORGANIZER_PREVIEW, _ORGANIZER_BATCH)
+_NEW_ORGANIZER_TASKS = (_ORGANIZER_PREVIEW, _ORGANIZER_BATCH, ALBUM_PREVIEW_KIND, ALBUM_BATCH_KIND)
 _ORGANIZER_TASKS = (*_NEW_ORGANIZER_TASKS, *_LEGACY_ORGANIZER_HISTORY)
 
 
@@ -79,7 +80,7 @@ def _organizer_context(job: WorkJob, data: dict) -> dict:
         key: str(value) if (job.kind in _NEW_ORGANIZER_TASKS
                             and key.endswith("_job_id") and type(value) is int) else value
         for key, value in data.items()
-        if key not in ("confirmation", "recovery_confirmation", "confirmation_tokens")
+        if key not in ("confirmation", "recovery_confirmation", "confirmation_tokens", "plan_checksum")
     }
 
 
@@ -118,9 +119,14 @@ def _preserved_organizer_history():
         batch.kind == _ORGANIZER_BATCH,
         func.json_extract(batch.state_json, "$.preview_job_id") == WorkJob.id,
     ).exists()
+    album_preview = select(batch.id).where(
+        batch.kind == ALBUM_BATCH_KIND,
+        func.json_extract(batch.state_json, "$.preview_job_id") == cast(WorkJob.id, String),
+    ).exists()
     return or_(
-        WorkJob.kind.in_((*_LEGACY_ORGANIZER_HISTORY, _ORGANIZER_BATCH)),
+        WorkJob.kind.in_((*_LEGACY_ORGANIZER_HISTORY, _ORGANIZER_BATCH, ALBUM_BATCH_KIND)),
         (WorkJob.kind == _ORGANIZER_PREVIEW) & referenced_preview,
+        (WorkJob.kind == ALBUM_PREVIEW_KIND) & album_preview,
     )
 
 

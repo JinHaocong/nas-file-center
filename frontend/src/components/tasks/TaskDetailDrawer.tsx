@@ -167,7 +167,8 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
   const remoteDirectory = cloudCopy?.payload?.remote_root;
   const importedDirectory = cloudCopy?.payload?.local_root;
   const pendingDirectory = cloudCopy?.payload?.staging_path;
-  const organizerDirectory = task?.job_type === 'media-organizer-preview' || task?.job_type === 'media-organizer-batch'
+  const organizerDirectory = task && ['media-organizer-preview', 'media-organizer-batch',
+    'album-organizer-preview', 'album-organizer-batch'].includes(task.job_type)
     ? task.payload?.selection : undefined;
   const taskPath = importedDirectory ?? organizerDirectory;
   const canOrganizeCopy = cloudCopy?.status === 'completed' && typeof importedDirectory === 'string';

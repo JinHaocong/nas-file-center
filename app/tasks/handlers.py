@@ -159,3 +159,7 @@ from app.batch.media_organizer_jobs import (
     MediaOrganizerBatchHandler as MediaOrganizerBatchHandler,
     MediaOrganizerPreviewHandler as MediaOrganizerPreviewHandler,
 )
+from app.batch.album_organizer_jobs import (
+    AlbumOrganizerBatchHandler as AlbumOrganizerBatchHandler,
+    AlbumOrganizerPreviewHandler as AlbumOrganizerPreviewHandler,
+)

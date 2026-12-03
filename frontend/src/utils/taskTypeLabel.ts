@@ -3,6 +3,8 @@ const jobTypes: Record<string, string> = {
   'index-root': '更新文件索引',
   'media-organizer-preview': '生成整理预览',
   'media-organizer-batch': '整理媒体',
+  'album-organizer-preview': '扫描相册',
+  'album-organizer-batch': '整理相册',
   'media-analysis': '分析媒体',
   'media-integrity-verify': '校验媒体完整性',
   'download-verify-webdav': '核对下载文件',

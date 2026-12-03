@@ -16,6 +16,7 @@ import {
 import { MediaOrganizerLooseFilesReport } from './MediaOrganizerLooseFilesReport';
 import { MediaOrganizerScanProgress } from './MediaOrganizerScanProgress';
 import { OrganizerRescanReport } from './OrganizerRescanReport';
+import { AlbumOrganizerEditor, AlbumOrganizerMode } from './AlbumOrganizerEditor';
 
 import { getStructuredApiError } from '../../api/errors';
 import {
@@ -115,8 +116,34 @@ function isActive(status?: TaskStatus): boolean {
   return status === 'queued' || status === 'running' || status === 'cancel_requested' || status === 'paused';
 }
 
-/** Select an organizing scope, review its preview, then submit the entire scope once. */
+/** Switch between the two organizers without mixing their saved task links. */
 export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader: ReactNode }) {
+  const [params, setParams] = useSearchParams();
+  const { state: routeState } = useLocation();
+  const album = params.get('mode') === 'album';
+
+  /** A preview from one mode cannot become the review scope for the other. */
+  function changeMode(next: boolean) {
+    if (album === next) return;
+    setParams(current => {
+      const query = new URLSearchParams(current);
+      for (const key of ['preview', 'batch', 'execution', 'compare_batch', 'previous_rescan',
+        'view', 'result', 'result_date', 'album_preview', 'album_batch']) query.delete(key);
+      query.set('operation', 'media-organize');
+      if (next) query.set('mode', 'album');
+      else query.delete('mode');
+      return query;
+    }, { state: routeState });
+  }
+
+  return album ? <AlbumOrganizerEditor workspaceHeader={workspaceHeader} onChangeMode={changeMode} />
+    : <OrdinaryMediaOrganizer workspaceHeader={workspaceHeader} onChangeMode={changeMode} />;
+}
+
+/** Select an organizing scope, review its preview, then submit the entire scope once. */
+function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
+  workspaceHeader: ReactNode; onChangeMode: (album: boolean) => void;
+}) {
   const [params, setParams] = useSearchParams();
   const { state: routeState } = useLocation();
   const savedPreviewId = organizerJobId(params, 'preview');
@@ -488,6 +515,7 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
           leadingIcon={<ConsoleIcon name="refresh" size={16} />} onClick={rescanResult}>重新扫描</ConsoleButton>}
       </>} /> : workspaceHeader}
       {!showingFinishedResult && !comparing && <section className="nfc-organizer-scope" aria-label="整理目录">
+        <AlbumOrganizerMode album={false} onChange={onChangeMode} disabled={busy} />
         <div className="nfc-organizer-scope-controls">
           <strong><ConsoleIcon name="folder-open" size={16} />整理范围</strong>
           <DirectoryPicker value={selection} onChange={chooseDirectory} disabled={busy}

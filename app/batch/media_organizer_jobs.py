@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, select, text
 
+from app.batch.album_organizer_scope import require_ordinary_scope
 from app.batch.file_rename import _DIRECTORY_FLAGS, _open_directory_nofollow
 from app.batch.media_organizer_archive import PROMOTE_ARCHIVE_CHILDREN
 from app.batch.media_organizer_empty_buckets import (
@@ -188,6 +189,7 @@ def enqueue_preview(session_factory, settings: Settings, selection: str) -> dict
     chosen = _selection(selection, settings)
     with session_factory() as session:
         session.execute(text("BEGIN IMMEDIATE"))
+        require_ordinary_scope(session, chosen)
         active = session.scalar(select(func.count(WorkJob.id)).where(
             WorkJob.kind == PREVIEW_KIND, WorkJob.status.in_(ACTIVE),
             func.json_extract(WorkJob.state_json, "$.organizer_flow") == FLOW,
@@ -534,6 +536,7 @@ def enqueue_batch(session_factory, settings: Settings, preview_id: int) -> dict:
             return _receipt(existing)
         if preview.status != "completed":
             raise ValueError("请等待目录扫描完成")
+        require_ordinary_scope(session, _selection(state["selection"], settings))
         summary = _plan_summary(_report_dir(settings, preview_id))
         if summary["ready_count"] == 0:
             raise ValueError("没有可以整理的单元")
@@ -717,6 +720,8 @@ class MediaOrganizerPreviewHandler(TaskHandler):
         if state.get("organizer_flow") != FLOW:
             raise ValueError("历史预览需重新扫描")
         selection = _selection(state["selection"], settings)
+        with context.SessionLocal() as session:
+            require_ordinary_scope(session, selection)
         summary = dict.fromkeys([f"{status}_count" for status in PREVIEW_STATUSES], 0)
         summary.update(unit_count=0, file_count=0, needed_moves=0, renamed_count=0,
                        total_bytes=0, wrapper_cleanup_count=0, read_only=True,
@@ -1054,6 +1059,7 @@ class MediaOrganizerBatchHandler(TaskHandler):
             raise ValueError("未知的批量整理任务")
         selection = _selection(state["selection"], settings)
         with context.SessionLocal() as session:
+            require_ordinary_scope(session, selection)
             preview, bound = _job(session, PREVIEW_KIND, state["preview_job_id"])
             if preview.status != "completed" or bound["selection"] != str(selection):
                 raise ValueError("目录预览与批量整理范围不一致")

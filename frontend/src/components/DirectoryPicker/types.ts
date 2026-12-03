@@ -1,5 +1,7 @@
 export interface DirectoryPickerProps {
   value?: string | string[];
+  /** Alternate label for a selected read-only single path, without changing its selection. */
+  displayPath?: string;
   onChange?: (value: any) => void;
   multiple?: boolean;
   disabled?: boolean;

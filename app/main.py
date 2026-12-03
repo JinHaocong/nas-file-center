@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.router import router as api_router
 from app.api.database_maintenance import router as database_maintenance_router
 from app.api.media_organizer import router as media_organizer_router
+from app.api.album_organizer import router as album_organizer_router
 from app.api.rename_plan_results import router as rename_plan_results_router
 from app.download_verification.router import router as download_verification_router
 from app.download_verification.router_sources import router as download_verification_sources_router
@@ -63,7 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Disable default public docs/openapi URLs
     app = FastAPI(
         title="NAS File Center",
-        version="2.0.22",
+        version="2.0.23",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -162,6 +163,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router)
     app.include_router(database_maintenance_router)
     app.include_router(media_organizer_router)
+    app.include_router(album_organizer_router)
     app.include_router(rename_plan_results_router)
     app.include_router(zspace_authorization_router)
 

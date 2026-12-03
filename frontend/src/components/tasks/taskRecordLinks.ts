@@ -29,5 +29,14 @@ export function taskSourceLink(task: Pick<TaskDetail, 'id' | 'job_type' | 'paylo
   if (id && task.job_type === 'media-organizer-batch') {
     return { href: '/batch?operation=media-organize&batch=' + id, label: '查看整理报告' };
   }
+  if (id && task.job_type === 'album-organizer-preview') {
+    return { href: '/batch?operation=media-organize&mode=album&album_preview=' + id, label: '查看相册预览' };
+  }
+  if (id && task.job_type === 'album-organizer-batch') {
+    const params = new URLSearchParams({ operation: 'media-organize', mode: 'album', album_batch: id });
+    const preview = sqliteIdText(payload.preview_job_id);
+    if (preview) params.set('album_preview', preview);
+    return { href: '/batch?' + params, label: '查看相册整理结果' };
+  }
   return null;
 }

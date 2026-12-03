@@ -9,6 +9,7 @@ import { DirectoryPicker } from '../src/components/DirectoryPicker';
 import { ConsoleConfirmDialog } from '../src/components/ui/ConsoleConfirmDialog';
 import { ConsoleSheet } from '../src/components/ui/ConsoleSheet';
 import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
+import { AuthProvider } from '../src/contexts/AuthContext';
 import { DisplayPreferencesProvider } from '../src/contexts/DisplayPreferencesContext';
 import { BatchPage } from '../src/pages/Batch';
 import { MediaOrganizerPreviewReport } from '../src/pages/Batch/MediaOrganizerBatchReports';
@@ -16,6 +17,7 @@ import { OrganizerConflictCompare } from '../src/pages/Batch/OrganizerConflictCo
 import { PlanDetailPage } from '../src/pages/Plans/PlanDetail';
 
 import type { MediaBatchPreview } from '../src/api/mediaOrganizerBatch';
+import type { AlbumPreview } from '../src/api/albumOrganizer';
 
 const selection = '/synthetic/parent';
 const previewId = '9007199254740993';
@@ -221,6 +223,62 @@ async function openBatch(location: string, page = <BatchPage />,
   });
   return { view, client, dispose: () => { view.unmount(); client.clear(); } };
 }
+
+test('album confirmation binds only selected months to the exact preview ID and requires a rescan on conflict', async t => {
+  const root = '/data/My Phone';
+  const inbox = root + '/最近项目';
+  const months = ['2026-12', '2026-11'].map(month => ({
+    month, photos: 1, videos: 0, live_pairs: 0, other: 0, file_count: 1, review_count: 0,
+    buckets: [],
+  }));
+  const album: AlbumPreview = {
+    job_id: previewId, status: 'completed', root, inbox, error: null, progress,
+    execution_enabled: true, batch_job_id: null, months, issues: [],
+    summary: { scanned_files: 2, ready_files: 2, live_pairs: 0, review_files: 0 },
+  };
+  const submissions: Array<{ url: string; body: unknown }> = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === '/api/auth/me') return Response.json({ id: '1', username: 'demo', role: 'admin' });
+    if (url.startsWith('/api/filesystem/path-formats?')) {
+      return Response.json({ container_path: root, nas_path: 'SATA/My Phone' });
+    }
+    if (options.method === 'POST') {
+      submissions.push({ url, body: JSON.parse(String(options.body)) });
+      return Response.json({ detail: '相册目录已变化' }, { status: 409 });
+    }
+    return Response.json(album);
+  });
+  const { view, dispose } = await openBatch(
+    '/batch?operation=media-organize&mode=album&album_preview=' + previewId,
+    <AuthProvider><BatchPage /></AuthProvider>,
+  );
+  t.after(() => act(dispose));
+  await waitForRenderedText(view, '按月归档明细');
+  await waitForRenderedText(view, 'SATA/My Phone/最近项目');
+  const unchecked = () => view.root.findByProps({ 'aria-label': '选择 2026-11' });
+  act(() => unchecked().props.onChange());
+  assert.equal(unchecked().props.checked, false);
+  const action = () => view.root.findAllByType('button').find(node =>
+    node.findAllByType('span').some(span => span.children.join('') === '整理所选月份'))!;
+  act(() => action().props.onClick());
+  const dialog = view.root.findByType(ConsoleConfirmDialog);
+  assert.equal(dialog.props.open, true);
+  assert.match(JSON.stringify(TestRenderer.create(dialog.props.description).toJSON()), /SATA\/My Phone\/最近项目/);
+  assert.match(JSON.stringify(TestRenderer.create(dialog.props.description).toJSON()), /2026-12/);
+  assert.doesNotMatch(JSON.stringify(TestRenderer.create(dialog.props.description).toJSON()), /2026-11/);
+  await act(async () => {
+    dialog.props.onConfirm();
+    dialog.props.onConfirm();
+    await settle();
+  });
+  assert.deepEqual(submissions, [{
+    url: '/api/media-organizer/albums/previews/' + previewId + '/execute',
+    body: { months: ['2026-12'] },
+  }]);
+  await waitForRenderedText(view, '请重新扫描后再确认');
+  assert.equal(dialog.props.open, false);
+  assert.equal(action().props.disabled, true);
+});
 
 for (const legacy of [false, true]) test(`bucket decisions use the recorded limits and full origin counts (legacy=${legacy})`, async t => {
   const camera = readyUnit.unit + '/相机原图', phone = readyUnit.unit + '/手机补拍';
