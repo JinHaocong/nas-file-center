@@ -2,7 +2,7 @@
 
 面向自托管 NAS 的中文 Web 文件工具。可以从一个目录开始整理照片和视频，跨目录查找重复文件，或把反复执行的归档流程保存成工作流。扫描和媒体整理在后台运行，关闭页面后可以回到任务中心查看结果。
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.20`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.21`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -152,10 +152,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.20
+    image: kerwinjhc/nas-file-center:2.0.21
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.20
+    image: kerwinjhc/nas-file-center:2.0.21
     platform: linux/amd64
 ```
 
@@ -196,7 +196,7 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 
 1. 在文件空间选中目录，点击右侧「预览整理」，进入整理页后点击「预览」。也可以直接打开「智能媒体整理」，在目录选择器中选定目录后自动开始预览。
 2. 按「待整理」「已整理」「冲突」等状态筛选。点目标桶可核对分桶依据和各来源的数量；旧报告显示其中可核对的数量。
-3. 完成核对后，在允许执行的部署中确认整理。系统按当前预览中的可执行单元处理。
+3. 完成核对后，在允许执行的部署中点击预览底部的「确认整理全部」。清单较长时，可在清单内滚动，底部操作栏仍然可见。系统按当前预览中的可执行单元处理。
 4. 在结果页或任务中心查看成功、跳过、冲突和失败。图片对照窗口顶部可切换上一处和下一处冲突。两张图片均已载入时，可按住对照按钮在同一缩放位置查看另一张图，松开即返回。遇到文件或目录被改动时，重新扫描对应范围。
 
 启用正式整理需要数据目录允许写入，并按执行入口开启 `ALLOW_MUTATION` 与 `ALLOW_DELETE`。只读部署也可以生成预览。

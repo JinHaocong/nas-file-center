@@ -220,7 +220,8 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
 
 /** Display a preview's aggregated totals and the current page of independent units. */
 export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDetails, action, children, footer,
-  detail, onDismissDetails, onRescan, confirmationOpen = false, pending = false, detailBusy = false, scanHandoff = false }: {
+  detail, onDismissDetails, onRescan, confirmationOpen = false, pending = false, detailBusy = false, scanHandoff = false,
+  fillWorkspace = false }: {
   preview: MediaBatchPreview;
   selected?: MediaBatchPreviewUnit;
   onSelect: (row: MediaBatchPreviewUnit) => void;
@@ -235,6 +236,7 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
   pending?: boolean;
   detailBusy?: boolean;
   scanHandoff?: boolean;
+  fillWorkspace?: boolean;
 }) {
   const { showThumbnails } = useDisplayPreferences();
   const { isMobile } = useResponsive();
@@ -300,7 +302,8 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
 
   return (
     <section className="nfc-organizer-workspace-report nfc-v2-batch-organizer-report" data-scan-handoff={scanHandoff || undefined}
-      data-short-page={preview.units.length <= 4 || undefined} aria-label="整理预览工作台">
+      data-fill-workspace={fillWorkspace || undefined}
+      aria-label="整理预览工作台">
       <div className={'nfc-organizer-workspace-body' + (desktopOpen ? ' has-inspector' : '')}>
         <div className="nfc-organizer-workspace-list">
           <header className="nfc-organizer-preview-header">

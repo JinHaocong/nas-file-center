@@ -552,7 +552,7 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
 
       {!showingFinishedResult && !comparing && currentPreview?.status === 'completed' && currentPreview.summary && (
         <MediaOrganizerPreviewReport key={'report/' + previewId} preview={currentPreview} selected={currentUnit} onSelect={inspectUnit} onDetails={openDetails}
-          scanHandoff={liveHandoff}
+          scanHandoff={liveHandoff} fillWorkspace={!batchId || viewingLinkedPreview}
           detail={detailReport} onDismissDetails={() => setDetails(null)} pending={previewQuery.isPlaceholderData}
           detailBusy={assignmentBusy} confirmationOpen={confirmationOpen}
           onRescan={selection && !busy ? () => chooseDirectory(selection) : undefined}
