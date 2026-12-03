@@ -117,7 +117,8 @@ export const DirectoryDiffPage: React.FC = () => {
     }
   };
 
-  const verifyRow = async (row: DirectoryDiffRow) => {
+  /** Apply verification to the active comparison and announce it wherever the user is reviewing. */
+  const verifyRow = async (row: DirectoryDiffRow, hasInlineFeedback: () => boolean) => {
     if (verifyGuard.current || previewGuard.current || previewLoading || !result) return;
     const request = buildDirectoryDiffVerifyRequest(result, row);
     const key = JSON.stringify({ root_a: result.root_a, root_b: result.root_b });
@@ -135,7 +136,7 @@ export const DirectoryDiffPage: React.FC = () => {
         return;
       }
       setResult(current => current ? applyDirectoryDiffVerification(current, request, response) || current : current);
-      toast.info(response.same_content ? 'SHA256 一致：内容相同' : 'SHA256 不一致：内容不同');
+      if (!hasInlineFeedback()) toast.info(response.same_content ? 'SHA256 一致：内容相同' : 'SHA256 不一致：内容不同');
     } catch (error: unknown) {
       if (mountedRef.current && requestTicket.current === ticket &&
           activePreviewKey.current === key) {
@@ -197,7 +198,7 @@ export const DirectoryDiffPage: React.FC = () => {
         </div>
       </>}
       {result && <>
-        <GroupedDiffResults report={result} canVerify={canVerify} onVerify={row => { void verifyRow(row); }}
+        <GroupedDiffResults report={result} canVerify={canVerify} onVerify={(row, hasInlineFeedback) => { void verifyRow(row, hasInlineFeedback); }}
           verifyingPath={verifyingPath} exportCsv={exportCsv} />
         <details className="nfc-diff-metadata"><summary>对比信息</summary><div>
           <p>目录 A {result.entries_a.toLocaleString()} 项 · 目录 B {result.entries_b.toLocaleString()} 项</p>

@@ -5,6 +5,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { WorkerStatusCard } from '../../components/tasks/WorkerStatusCard';
 import { TaskProgress } from '../../components/tasks/TaskProgress';
 import { TaskDetailDrawer } from '../../components/tasks/TaskDetailDrawer';
+import { canKeepTaskSnapshot, TaskConnectionNotice, useTaskConnection } from '../../components/tasks/TaskConnectionNotice';
 import { TaskDeleteButton } from '../../components/tasks/TaskDeleteButton';
 import { TaskHistoryCleanupModal } from '../../components/tasks/TaskHistoryCleanupModal';
 import { OrganizerReportInventory } from '../../components/tasks/OrganizerReportInventory';
@@ -348,6 +349,7 @@ export const TasksPage: React.FC = () => {
   const [searchDraft, setSearchDraft] = useState({ keyword, value: keyword });
   const [composingSearch, setComposingSearch] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
   const search = searchDraft.keyword === keyword ? searchDraft.value : keyword;
   const pendingKeyword = search.trim();
@@ -409,8 +411,9 @@ export const TasksPage: React.FC = () => {
     }
   }
 
-  const { data, isLoading, isError, error, refetch, isFetching, isPlaceholderData } = useQuery({
-    queryKey: ['tasksList', page, pageSize, statusFilter, jobTypeFilter, keyword, user?.id, user?.role],
+  const listKey = ['tasksList', page, pageSize, statusFilter, jobTypeFilter, keyword, user?.id, user?.role];
+  const { data, dataUpdatedAt, isLoading, isError, error, refetch, isRefetchError, isPlaceholderData, fetchStatus } = useQuery({
+    queryKey: listKey,
     enabled: !searchPending,
     queryFn: () =>
       tasksApi.listTasks({
@@ -465,11 +468,16 @@ export const TasksPage: React.FC = () => {
 
   const isFiltered = statusFilter !== 'all' || jobTypeFilter !== 'all';
   const loading = isLoading || isPlaceholderData || searchPending;
-  const items = loading || isError ? NO_TASK_ITEMS : data?.items ?? NO_TASK_ITEMS;
-  const handoffContext = isMobile && !loading && !isError && statusFilter === 'all'
+  const hasSnapshot = !loading && Boolean(data);
+  const failed = isError && !(hasSnapshot && isRefetchError && canKeepTaskSnapshot(error));
+  const connection = useTaskConnection(searchPending ? null : JSON.stringify(listKey),
+    hasSnapshot && !failed ? dataUpdatedAt : 0, hasSnapshot && !failed && (isRefetchError || fetchStatus === 'paused'), refetch);
+  const snapshotInterrupted = connection.state === 'reconnecting';
+  const items = loading || failed ? NO_TASK_ITEMS : data?.items ?? NO_TASK_ITEMS;
+  const handoffContext = isMobile && !loading && !failed && statusFilter === 'all'
     ? JSON.stringify([page, pageSize, jobTypeFilter, keyword, user?.id, user?.role]) : null;
   const handoff = useTaskCompletionHandoff(workspace, handoffContext, items);
-  const { listEntryKey, rememberTask, selectedRowId } = useTaskHistoryPosition(workspace, Boolean(data) && !loading && !isError,
+  const { listEntryKey, rememberTask, selectedRowId } = useTaskHistoryPosition(workspace, Boolean(data) && !loading && !failed,
     user?.id, selectedTaskId);
   const noItemsTitle = keyword || isFiltered ? '没有匹配的任务' : '暂无任务记录';
   const noItemsDescription = keyword ? '请调整关键词或清除筛选。' : isFiltered
@@ -477,7 +485,7 @@ export const TasksPage: React.FC = () => {
 
   const taskCount = data?.total ?? 0;
   const showPagination = taskCount > 0 && (!isMobile || page > 1 || taskCount > Math.min(pageSize, 20));
-  const pagination = !isError && !isLoading && !searchPending && showPagination && (
+  const pagination = !failed && !isLoading && !searchPending && showPagination && (
     <ConsolePagination
       page={page}
       pageSize={pageSize}
@@ -490,7 +498,7 @@ export const TasksPage: React.FC = () => {
   const rows = items.map(task => {
     const id = sqliteIdText(task.id);
     const selected = selectedTaskId !== null && id === selectedTaskId;
-    const feedback = id ? feedbackById[id] : undefined;
+    const feedback = id && !snapshotInterrupted ? feedbackById[id] : undefined;
     const rowProps = { task, feedback, onAction: (item: TaskItem, action: 'pause' | 'resume') => { void dispatch(item, action); } };
     const result = showOrganizerResult && task.job_type === 'media-organizer-batch' && task.status === 'completed'
       ? task.organizer_result : undefined;
@@ -499,7 +507,7 @@ export const TasksPage: React.FC = () => {
     const updated = formatDateTime(timestamp);
     return {
       task, selected, timestamp,
-      className: id !== null && id === (selectedRowId ?? handoff.lastArrivalId) ? ' nfc-record-selected' : '',
+      className: id !== null && id === selectedRowId ? ' nfc-record-selected' : '',
       updated: timestamp ? <time dateTime={timestamp} title={updated}>{updated.slice(5, 16)}</time> : '—',
       identity: <TaskRecordIdentity task={task} selected={selected} keyword={keyword} onOpen={openTaskDetail} />,
       status: <StatusBadge status={task.status} label={task.status === 'running' ? '进行中' : undefined} />,
@@ -508,7 +516,7 @@ export const TasksPage: React.FC = () => {
         {result.conflict_count > 0 && ` · 冲突 ${result.conflict_count.toLocaleString()} 项`}
         {result.failed_count > 0 && ` · 失败 ${result.failed_count.toLocaleString()} 项`}
       </span> : <TaskProgress progress={task.progress} status={task.status} compact reportedSpeed={getReportedTaskSpeed(task)} />,
-      command: getTaskRowCommand(task, feedback) ? <TaskRowCommand {...rowProps} /> : null,
+      command: !snapshotInterrupted && getTaskRowCommand(task, feedback) ? <TaskRowCommand {...rowProps} /> : null,
       feedback: hasFeedback ? <TaskRowFeedback {...rowProps} showOrganizerResult={showOrganizerResult} /> : null,
     };
   });
@@ -524,7 +532,7 @@ export const TasksPage: React.FC = () => {
       keyword={keyword} onOpen={openTaskDetail} />
   );
 
-  const bodyStatus = isError ? (
+  const bodyStatus = failed ? (
     <ConsoleEmpty title="暂时无法显示任务" description="请先恢复任务服务连接，已有任务不会受到影响。" />
   ) : loading ? (
     <div className="nfc-v2-task-loading" role="status">正在加载任务列表…</div>
@@ -537,24 +545,27 @@ export const TasksPage: React.FC = () => {
   return (
     <div ref={workspace} className="nfc-operations-page nfc-tasks-page nfc-page-layout-ledger nfc-v2-tasks-page nfc-record-workspace">
       <PageHeader title="任务中心" description={isMobile ? '查看执行进度和历史记录' : undefined}
-        actions={<ConsoleButton loading={isFetching} aria-label="刷新" title="刷新任务"
-          leadingIcon={<ConsoleIcon name="refresh" size={16} />} onClick={() => refetch()}>{isMobile ? undefined : '刷新'}</ConsoleButton>} />
+        actions={<ConsoleButton ref={refreshButton} loading={connection.retrying && connection.state === null}
+          disabled={searchPending} aria-label="刷新" title="刷新任务"
+          leadingIcon={<ConsoleIcon name="refresh" size={16} />} onClick={connection.retry}>{isMobile ? undefined : '刷新'}</ConsoleButton>} />
 
-      {isError && (
+      <TaskConnectionNotice state={connection.state} updatedAt={dataUpdatedAt}
+        retrying={connection.retrying} onRetry={connection.retry} returnFocus={() => refreshButton.current} />
+      {failed && (
         <div className="nfc-v2-task-alert nfc-page-alert" role="alert">
           <ConsoleIcon name="x" size={19} />
           <div>
             <strong>任务列表加载失败</strong>
             <p>{error instanceof Error ? error.message : '无法连接到任务服务，请检查 NAS 服务端状态'}</p>
           </div>
-          <ConsoleButton size="sm" onClick={() => refetch()}>重试</ConsoleButton>
+          <ConsoleButton size="sm" loading={connection.retrying} onClick={connection.retry}>重试</ConsoleButton>
         </div>
       )}
 
       <DataPanel
         id="nfc-task-queue"
         title="任务队列"
-        action={<span className="nfc-panel-count">{isError || loading ? '—' : data?.total ?? 0} 项</span>}
+        action={<span className="nfc-panel-count">{failed || loading ? '—' : data?.total ?? 0} 项</span>}
         className="nfc-panel-flush nfc-task-queue-panel"
         variant="dense"
       >
@@ -579,7 +590,7 @@ export const TasksPage: React.FC = () => {
                 <span className="nfc-task-search-scope" aria-hidden="true">全部历史</span>
               </div>
               <TaskToolbarMore filters={{ status: statusFilter, jobType: jobTypeFilter }} keyword={keyword}
-                currentTotal={isError || loading ? undefined : data?.total}
+                currentTotal={failed || loading ? undefined : data?.total}
                 onApply={applyMobileFilters} onStatusChange={handleStatusFilterChange} onJobTypeChange={handleJobTypeFilterChange}>
                 <div className="nfc-task-toolbar-actions" aria-label="任务维护">
                   {isMobile && <span className="nfc-task-sheet-field-label">维护</span>}
@@ -602,7 +613,7 @@ export const TasksPage: React.FC = () => {
             {isMobile && <TaskStatusTabs status={statusFilter} label="任务快捷筛选" mobileRunning={activeRows.length}
               onChange={handleStatusFilterChange} />}
           </ActionBar>
-          <div className="nfc-task-history-summary" data-mobile-visible={Boolean(keyword || isFiltered || isError) || undefined}>
+          <div className="nfc-task-history-summary" data-mobile-visible={Boolean(keyword || isFiltered || failed) || undefined}>
             <div className="nfc-task-history-filters">
               {jobTypeFilter !== 'all' && <span className="nfc-task-history-filter">
                 <ConsoleIcon name="sliders" size={12} />类型 · {taskTypeLabel(jobTypeFilter)}
@@ -614,7 +625,7 @@ export const TasksPage: React.FC = () => {
                 updateListParams({ status: undefined, job_type: undefined, page: undefined })}>清除筛选</ConsoleButton>}
             </div>
             <div className="nfc-task-search-count" role="status">
-              {isError ? '任务记录暂不可用' : loading ? '正在查询任务记录…' : <>
+              {failed ? '任务记录暂不可用' : loading ? '正在查询任务记录…' : <>
                 <strong>{keyword ? '找到' : '共'} {data?.total ?? 0} 条</strong><span> · 按更新时间排序</span>
               </>}
             </div>
@@ -649,6 +660,7 @@ export const TasksPage: React.FC = () => {
                             leadingIcon={<ConsoleIcon name="arrow-right" size={15} />}
                             onClick={event => openTaskDetail(task.id, event.currentTarget)}>查看详情</ConsoleButton>}
                           {!keyword && getTaskDeleteAvailability(task).enabled && <TaskDeleteButton task={task} size="small" type="text" iconOnly
+                            disabled={snapshotInterrupted}
                             onSuccess={() => handleDeleted(task.id)} />}
                         </div></td>
                       </tr>

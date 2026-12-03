@@ -15,7 +15,7 @@ import { commonDirectoryPrefix, PathPrefixDisclosure, usePathPrefix } from '../.
 import { ResponsiveDataView } from '../../components/ui/ResponsiveDataView';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { OrganizerCurrentStructure } from './OrganizerCurrentStructure';
-import { OrganizerConflictCompare } from './OrganizerConflictCompare';
+import { OrganizerConflictCompare, type ConflictComparisonPair } from './OrganizerConflictCompare';
 import { OrganizerResultDates } from './OrganizerResultDates';
 import { OrganizerStructure } from './OrganizerStructure';
 
@@ -56,6 +56,8 @@ const mappingKindLabels = { P: '图片', V: '视频', Other: '其他', Directory
 const recycleLabels = { url_shortcut: '网络快捷方式', links_only: '纯链接文本', promotion: '推广文本', text_file: 'TXT 文本文件' };
 
 type OpenUnitDetails = (row: MediaBatchPreviewUnit, opener: HTMLButtonElement) => void;
+type ConflictDirection = -1 | 1;
+type ComparisonReturn = { atUnit: string; unit: string; direction: ConflictDirection; page: number };
 
 /** Render each unit's destinations, reasons and detail actions in either layout. */
 function PreviewUnitDetails({ row, onDetails, groupsShown = false }: {
@@ -481,7 +483,7 @@ function ConflictEntry({ role, entry, unit, onCompare }: {
     </header>
     {entry && kind ? <>
       {onCompare ? <button type="button" className="nfc-organizer-conflict-file-preview nfc-conflict-compare-launcher"
-        aria-label={`放大对照 ${entry.name}`} aria-haspopup="dialog"
+        aria-label={`放大对照 ${entry.name}`} aria-haspopup="dialog" data-conflict-image-side={role}
         onClick={event => onCompare(role, event.currentTarget)}>
         {thumbnail}<ConsoleIcon name="search" size={15} />
       </button> : <div className="nfc-organizer-conflict-file-preview">{thumbnail}</div>}
@@ -500,37 +502,23 @@ function recheckPresentation(result?: MediaBatchConflictRecheck) {
 }
 
 /** Show only the recorded plan and files the server could verify in the reviewed directory. */
-function ResultConflictDetails({ job, row, detail, loading, checked, error }: {
-  job: OrganizerJobId;
+function ResultConflictDetails({ row, detail, loading, checked, error, contentRef, onCompare }: {
   row: MediaBatchResultItem;
   detail?: MediaBatchConflict;
   loading: boolean;
   checked?: MediaBatchConflictRecheck;
   error?: string;
+  contentRef: React.Ref<HTMLDivElement>;
+  onCompare?: (side: ConflictImageSide, opener: HTMLButtonElement) => void;
 }) {
-  const { showThumbnails } = useDisplayPreferences();
-  const [comparison, setComparison] = useState<{ side: ConflictImageSide; opener: HTMLButtonElement; key: string }>();
   const target = detail?.target_path ?? row.target_path;
   const displayPath = target?.startsWith(row.unit + '/') ? '…/' + target.slice(row.unit.length + 1) : undefined;
   const state = recheckPresentation(checked);
   const verifiedPair = Boolean(detail?.source && detail?.target);
   const reviewed = state?.tone === 'ready' || state?.tone === 'completed';
-  const source = detail?.source;
-  const occupied = detail?.target;
-  const pair = showThumbnails && source?.type === 'file' && occupied?.type === 'file' &&
-    mediaThumbnailKind(source.path) === 'image' && mediaThumbnailKind(occupied.path) === 'image'
-    ? { source, occupied, key: JSON.stringify([job, row.unit, source.path, occupied.path]) } : null;
-
-  /** Bind the dialog and its focus return to the exact pair selected in the report. */
-  function launchComparison(side: ConflictImageSide, opener: HTMLButtonElement) {
-    if (!pair) return;
-    opener.focus({ preventScroll: true });
-    setComparison({ side, opener, key: pair.key });
-  }
-
-  return <div className="nfc-organizer-result-detail-content">
+  return <div className="nfc-organizer-result-detail-content" ref={contentRef}>
     <div className="nfc-organizer-result-detail-heading">
-      <h3 title={row.unit}>{unitName(row.unit)}</h3>
+      <h3 title={row.unit} tabIndex={-1}>{unitName(row.unit)}</h3>
       <StatusBadge status={state?.tone ?? 'partial'} label={state?.label ?? '待处理'} />
     </div>
     <div className="nfc-organizer-result-conflict-note" data-reviewed={reviewed || undefined}>
@@ -542,17 +530,22 @@ function ResultConflictDetails({ job, row, detail, loading, checked, error }: {
     {loading && <p className="nfc-form-note" role="status">正在读取冲突文件…</p>}
     {error && <p className="nfc-v2-batch-error" role="alert">{error}</p>}
     {detail && (detail.source || detail.target) && <div className="nfc-organizer-conflict-pair">
-      <ConflictEntry role="source" entry={detail.source} unit={row.unit} onCompare={pair ? launchComparison : undefined} />
-      <ConflictEntry role="target" entry={detail.target} unit={row.unit} onCompare={pair ? launchComparison : undefined} />
+      <ConflictEntry role="source" entry={detail.source} unit={row.unit} onCompare={onCompare} />
+      <ConflictEntry role="target" entry={detail.target} unit={row.unit} onCompare={onCompare} />
     </div>}
-    {pair && comparison?.key === pair.key && <OrganizerConflictCompare key={pair.key} job={job} unit={row.unit}
-      source={pair.source} target={pair.occupied} initialSide={comparison.side}
-      opener={comparison.opener} onClose={() => setComparison(undefined)} />}
     <div className="nfc-organizer-result-detail-path">
       <h4><ConsoleIcon name="folder" size={15} />{target ? '本次拟移入' : '整理单元路径'}</h4>
       <CodePath key={target ?? row.unit} value={target ?? row.unit} displayValue={displayPath} />
     </div>
   </div>;
+}
+
+/** Compare only after the current report resolves both sides to previewable files. */
+function comparisonPair(detail?: MediaBatchConflict): ConflictComparisonPair | undefined {
+  const source = detail?.source;
+  const target = detail?.target;
+  if (source?.type === 'file' && target?.type === 'file' &&
+      mediaThumbnailKind(source.path) === 'image' && mediaThumbnailKind(target.path) === 'image') return { source, target };
 }
 
 /** Keep the report layout mounted while a new result page replaces its rows. */
@@ -573,6 +566,7 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
   onSelectDate?: (directory?: string) => void;
 }) {
   const { isMobile } = useResponsive();
+  const { showThumbnails } = useDisplayPreferences();
   const conflictsOnly = resultFilter === 'conflict';
   const [selection, setSelection] = useState<{ job: string; unit: string } | null>(() => {
     const first = !isMobile && conflictsOnly && report.items.find(row => row.status === 'conflict');
@@ -581,11 +575,15 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
   const [pulse, setPulse] = useState(false);
   const [jump, setJump] = useState<{ job: string; unit?: string } | null>(null);
   const [reviews, setReviews] = useState<{ job: string; units: Record<string, MediaBatchConflictRecheck> }>();
+  const [comparison, setComparison] = useState<{
+    job: OrganizerJobId; side: ConflictImageSide; opener: HTMLButtonElement; returnTo?: ComparisonReturn;
+  }>();
   const queryClient = useQueryClient();
   const resultList = useRef<HTMLDivElement>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
   const locator = useRef<HTMLButtonElement>(null);
   const closeAnchor = useRef<HTMLButtonElement | null>(null);
+  const conflictContent = useRef<HTMLDivElement>(null);
   const pulseTimer = useRef<number | null>(null);
   const revealFailures = useRef(false);
   const conflictRows = report.items.filter(row => row.status === 'conflict');
@@ -600,6 +598,8 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
   };
   const canLocate = report.summary.conflict_count > 0 && !['released', 'missing'].includes(report.report_cleanup_status ?? '');
   const completedWithConflicts = report.status === 'completed' && canLocate && !report.report_cleanup_status;
+  const activeComparison = showThumbnails && completedWithConflicts && comparison?.job === report.job_id ? comparison : undefined;
+  const compareOpen = Boolean(activeComparison);
   const completedWithFailures = report.status === 'completed' && report.summary.failed_count > 0;
   const hasDates = report.status === 'completed' && Boolean(report.organized_months?.length && onSelectDate);
   const dates = hasDates && report.organized_months && onSelectDate
@@ -621,13 +621,18 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
       setReviews(previous => ({ job, units: { ...(previous?.job === job ? previous.units : {}), [unit]: result } }));
     },
   });
-  const detail = detailQuery.data;
+  const detail = detailQuery.data?.unit === selected?.unit ? detailQuery.data : undefined;
+  const pair = showThumbnails ? comparisonPair(detail) : undefined;
   const activeReview = recheck.variables?.job === report.job_id && recheck.variables?.unit === selected?.unit;
   const detailError = activeReview && recheck.isError ? getStructuredApiError(recheck.error).message
     : detailQuery.isError ? getStructuredApiError(detailQuery.error).message : undefined;
   const position = selected ? conflictRows.indexOf(selected) : -1;
   const previousUnit = detail ? detail.previous_unit : conflictRows[position - 1]?.unit;
   const nextUnit = detail ? detail.next_unit : position >= 0 ? conflictRows[position + 1]?.unit : undefined;
+
+  useEffect(() => {
+    if (comparison && !activeComparison) setComparison(undefined);
+  }, [activeComparison, comparison]);
 
   useEffect(() => () => {
     if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current);
@@ -651,7 +656,7 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
 
   /** Once the requested page arrives, select the conflict, focus it and scroll its own list. */
   useEffect(() => {
-    if (pending || !jump) return;
+    if (pending || loadError || !jump) return;
     setJump(null);
     if (jump.job !== report.job_id) return;
     const unit = jump.unit ?? (conflictsOnly ? visibleConflict?.unit : undefined);
@@ -663,7 +668,7 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
         .find(button => button.dataset.resultUnit === unit);
       if (trigger) {
         closeAnchor.current = trigger;
-        trigger.focus({ preventScroll: true });
+        if (!compareOpen) trigger.focus({ preventScroll: true });
         const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
         const row = trigger.closest('tr, li')?.getBoundingClientRect() ?? trigger.getBoundingClientRect();
         const box = area.getBoundingClientRect();
@@ -676,13 +681,14 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
     if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current);
     setPulse(true);
     pulseTimer.current = window.setTimeout(() => setPulse(false), 780);
-  }, [conflictsOnly, jump, pending, report.job_id, visibleConflict]);
+  }, [compareOpen, conflictsOnly, jump, loadError, pending, report.job_id, visibleConflict]);
 
   /** Apply a batch-wide status filter and leave a date-specific view. */
   function selectResultFilter(filter: MediaBatchResultFilter) {
     if (pending || (resultFilter === filter && !dateDirectory)) return;
     revealFailures.current = filter === 'failed';
     setJump(filter === 'conflict' && completedWithConflicts && !isMobile ? { job: report.job_id } : null);
+    setComparison(undefined);
     setSelection(null);
     setPulse(false);
     onResultFilter(filter);
@@ -704,17 +710,40 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
   /** Close the details without altering the current result page or filters. */
   function closeDetail() {
     setSelection(null);
+    setComparison(undefined);
     setPulse(false);
     if (!isMobile) (closeAnchor.current?.isConnected ? closeAnchor.current : locator.current)?.focus({ preventScroll: true });
   }
 
   /** Keep the selection anchored when its neighbor lives on another result page. */
-  function navigateConflict(unit: string, delta: number) {
+  function navigateConflict(unit: string, delta: ConflictDirection, knownPage?: number) {
     if (pending) return;
-    setJump({ job: report.job_id, unit });
-    if (detail && !conflictRows.some(row => row.unit === unit)) {
-      onResultFilter('conflict', Math.floor((detail.position + delta - 1) / report.page_size) + 1);
+    // Save the verified source before changing pages, so a failed detail can still go back.
+    if (activeComparison && detail) {
+      const page = Math.floor((detail.position - 1) / report.page_size) + 1;
+      setComparison({ ...activeComparison, returnTo: { atUnit: unit, unit: detail.unit, direction: delta === 1 ? -1 : 1, page } });
     }
+    setJump({ job: report.job_id, unit });
+    if (conflictRows.some(row => row.unit === unit)) return;
+    const destination = knownPage ?? (detail && Math.floor((detail.position + delta - 1) / report.page_size) + 1);
+    if (destination !== undefined) onResultFilter('conflict', destination);
+  }
+
+  /** Keep the overlay session independent of a specific result row or page. */
+  function launchComparison(side: ConflictImageSide, opener: HTMLButtonElement) {
+    if (!pair) return;
+    opener.focus({ preventScroll: true });
+    setComparison({ job: report.job_id, side, opener });
+  }
+
+  /** Restore focus to the active conflict after flipping, even if its original trigger was replaced. */
+  function comparisonReturnFocus() {
+    const target = activeComparison && conflictContent.current?.querySelector<HTMLButtonElement>(
+      `[data-conflict-image-side="${activeComparison.side}"]`);
+    if (target) return target;
+    return conflictContent.current?.querySelector<HTMLElement>('h3') ??
+      (activeComparison?.opener.isConnected ? activeComparison.opener : null) ??
+      (closeAnchor.current?.isConnected ? closeAnchor.current : locator.current);
   }
 
   /** Use the same recognizable directory title and status on the table and mobile list. */
@@ -743,6 +772,31 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
     <ConsoleButton variant="ghost" size="sm" aria-label="下一处冲突" disabled={pending || !nextUnit}
       leadingIcon={<ConsoleIcon name="chevron-right" size={16} />} onClick={() => nextUnit && navigateConflict(nextUnit, 1)} />
   </div>;
+  const comparisonUnit = (jump?.job === report.job_id ? jump.unit : undefined) ?? activeUnit;
+  const comparisonDetail = detail?.unit === comparisonUnit ? detail : undefined;
+  const comparisonLoading = pending || !loadError && (Boolean(jump) || detailQuery.isFetching && !comparisonDetail);
+  const comparisonError = comparisonLoading ? undefined
+    : loadError ?? (detailQuery.isError ? getStructuredApiError(detailQuery.error).message : undefined);
+  const canNavigateComparison = !comparisonLoading && !loadError && Boolean(comparisonDetail || detailQuery.isError);
+
+  /** Use the verified reverse path while the current conflict cannot provide its neighbors. */
+  function comparisonStep(direction: ConflictDirection) {
+    if (!canNavigateComparison) return undefined;
+    const origin = activeComparison?.returnTo;
+    if (!comparisonDetail && origin && origin.atUnit === comparisonUnit && origin.direction === direction) {
+      return () => navigateConflict(origin.unit, direction, origin.page);
+    }
+    const neighbor = direction === -1 ? previousUnit : nextUnit;
+    return neighbor ? () => navigateConflict(neighbor, direction) : undefined;
+  }
+
+  const comparisonDialog = activeComparison && comparisonUnit && <OrganizerConflictCompare job={report.job_id}
+    unit={comparisonUnit} pair={comparisonDetail ? pair : undefined} initialSide={activeComparison.side}
+    navigation={{ position: comparisonDetail?.position, total: comparisonDetail?.total ?? report.summary.conflict_count,
+      onPrevious: comparisonStep(-1), onNext: comparisonStep(1) }}
+    loading={comparisonLoading} error={comparisonError}
+    onRetry={loadError ? onRetry : () => { void detailQuery.refetch(); }}
+    returnFocus={comparisonReturnFocus} onClose={() => setComparison(undefined)} />;
   const directoryLink = detail?.target_directory && '/dashboard?' + new URLSearchParams({ directory: detail.target_directory });
   const detailActions = selected && <div className="nfc-organizer-sheet-actions nfc-organizer-conflict-actions">
     {directoryLink ? <Link className="nfc-console-button nfc-console-button-secondary" to={directoryLink}>
@@ -839,18 +893,20 @@ export function MediaOrganizerResultReport({ report, children, resultFilter, onR
               <ConsoleButton size="sm" variant="ghost" aria-label="关闭冲突详情" onClick={closeDetail}
                 leadingIcon={<ConsoleIcon name="x" size={16} />} />
             </div></header>
-            <ResultConflictDetails key={selected.unit} job={report.job_id} row={selected} detail={detail}
-              loading={detailQuery.isFetching} checked={checked} error={detailError} />
+            <ResultConflictDetails key={selected.unit} row={selected} detail={detail} contentRef={conflictContent}
+              onCompare={pair ? launchComparison : undefined} loading={detailQuery.isFetching} checked={checked} error={detailError} />
             {detailActions}
           </aside>}
         </div>
       )}
-      {isMobile && <ConsoleSheet open={Boolean(selected)} onClose={closeDetail} title="冲突详情" mobileDetents
+      {isMobile ? <ConsoleSheet open={Boolean(selected) || compareOpen} onClose={closeDetail} title="冲突详情" mobileDetents
         className="nfc-organizer-result-sheet" footer={detailActions}
         returnFocusFallback={() => closeAnchor.current?.isConnected ? closeAnchor.current : locator.current}>
-        {selected && <>{detailNavigation}<ResultConflictDetails key={selected.unit} job={report.job_id} row={selected} detail={detail}
+        {selected && <>{detailNavigation}<ResultConflictDetails key={selected.unit} row={selected} detail={detail}
+          contentRef={conflictContent} onCompare={pair ? launchComparison : undefined}
           loading={detailQuery.isFetching} checked={checked} error={detailError} /></>}
-      </ConsoleSheet>}
+        {comparisonDialog}
+      </ConsoleSheet> : comparisonDialog}
   </>;
   return (completedWithConflicts || completedWithFailures || hasDates) ? <section className="nfc-organizer-result-report is-reviewing" aria-label="整理结果">
     <div className="nfc-organizer-result-summary">

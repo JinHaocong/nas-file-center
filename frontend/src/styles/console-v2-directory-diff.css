@@ -146,6 +146,12 @@
 .nfc-diff-file-name > svg { flex: none; color: var(--studio-muted); }
 .nfc-diff-absent, .nfc-diff-row-outcome { color: var(--studio-muted); }
 .nfc-diff-row-outcome { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 11px; margin-inline-start: 22px; }
+.nfc-diff-row-outcome[data-pending-review] { display: grid; grid-template-columns: minmax(0, 1fr); }
+.nfc-diff-verification-slot, .nfc-diff-inline-result { grid-area: 1 / 1; }
+.nfc-diff-verification-slot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; }
+/* Retain the original wrapping and row height when the result replaces the action. */
+.nfc-diff-verification-slot[aria-hidden='true'] { visibility: hidden; }
+.nfc-diff-inline-result { place-self: center start; }
 .nfc-diff-folder-pages { padding: 5px 8px; }
 .nfc-diff-folder-pages button { display: grid; place-items: center; min-width: 27px; height: 27px; border-color: var(--studio-line); }
 .nfc-diff-folder-pages button:disabled { opacity: .45; cursor: default; }

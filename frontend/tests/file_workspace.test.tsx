@@ -608,6 +608,53 @@ test('file multi-select carries only checked regular files into rename and updat
   assert.ok(toggleMode('多选文件'));
 });
 
+test('directory refresh failure keeps checked files and offers an in-place retry before bulk rename', async t => {
+  const file = { name: '拍摄记录.md', path: root + '/拍摄记录.md', type: 'file' as const };
+  let failed = false;
+  t.mock.method(filesystemApi, 'listDirectory', async () => {
+    if (failed) throw new Error('目录暂时不可达');
+    return { path: root, items: [file], page: 1, page_size: 50, total: 1, has_more: false, allowed_roots: [root] };
+  });
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 390 }) });
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    query.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={['/dashboard']}>
+      <QueryClientProvider client={query}><DashboardPage /></QueryClientProvider>
+    </MemoryRouter>);
+  });
+  await waitForRenderedFile(view, file.name);
+  act(() => view.root.findByProps({ type: 'button', 'aria-label': '多选文件' }).props.onClick());
+  const checkbox = () => view.root.findByProps({ type: 'checkbox', 'aria-label': '选择 ' + file.name });
+  act(() => checkbox().props.onChange({ currentTarget: { checked: true }, nativeEvent: {} }));
+  const list = view.root.findByProps({ 'aria-label': '文件列表' });
+  failed = true;
+  await act(async () => {
+    await query.invalidateQueries({ queryKey: ['filesystem', 'workspace'] });
+    await settle();
+  });
+  assert.equal(view.root.findByProps({ 'aria-label': '文件列表' }), list);
+  assert.equal(checkbox().props.checked, true);
+  assert.equal(checkbox().props.disabled, true);
+  assert.equal(view.root.findAllByProps({ to: '/rename?mode=selected' }).length, 0);
+  const title = view.root.findAllByType('strong').find(node => node.children.includes('目录刷新失败'));
+  assert.ok(title);
+  const retry = view.root.findByProps({ 'aria-label': '重试刷新目录', type: 'button' });
+  failed = false;
+  await act(async () => { await retry.props.onClick(); await settle(); });
+  assert.equal(view.root.findAllByProps({ 'aria-label': '重试刷新目录' }).length, 0);
+  assert.equal(checkbox().props.checked, true);
+  assert.deepEqual(view.root.findByProps({ to: '/rename?mode=selected' }).props.state.workspaceRename.paths, [file.path]);
+});
+
 test('selection review removes only the chosen file, including off-page files, and keeps bulk actions in sync', async t => {
   const files = Array.from({ length: 51 }, (_, i) => ({
     name: `photo ${i}.jpg`, path: `${root}/photo ${i}.jpg`, type: 'file' as const, size: i === 50 ? null : 1024,

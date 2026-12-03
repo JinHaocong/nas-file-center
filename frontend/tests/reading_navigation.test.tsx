@@ -9,8 +9,10 @@ import { tasksApi } from '../src/api/tasks';
 import { authApi } from '../src/api/auth';
 import { TaskLogTable } from '../src/components/tasks/TaskLogTable';
 import { TaskDetailDrawer } from '../src/components/tasks/TaskDetailDrawer';
+import { TaskDeleteButton } from '../src/components/tasks/TaskDeleteButton';
 import { CodePath } from '../src/components/ui/CodePath';
 import { ConsolePagination } from '../src/components/ui/ConsolePagination';
+import { ConsoleConfirmDialog } from '../src/components/ui/ConsoleConfirmDialog';
 import { ConsoleSheet } from '../src/components/ui/ConsoleSheet';
 import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
 import { AuthProvider } from '../src/contexts/AuthContext';
@@ -133,7 +135,7 @@ function mountTaskReader(t: TestContext, content: React.ReactNode, initialUrl = 
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else Reflect.deleteProperty(globalThis, 'window');
   });
-  return { view, pane, update: (children: React.ReactNode) => act(() => view.update(wrapper(children))) };
+  return { view, pane, query, update: (children: React.ReactNode) => act(() => view.update(wrapper(children))) };
 }
 
 /** Wait for the observed render across React Query notification batches. */
@@ -202,6 +204,82 @@ test('task paging preserves the paginator without leaving the preceding page act
   await waitForReader(() => JSON.stringify(view.toJSON()).includes('正在加载任务列表'), 'filtered page loading');
   assert.equal(view.root.findAllByProps({ 'aria-label': '列表分页' }).length, 0);
   assert.equal(deleteButtons(nextId).length, 0);
+});
+
+test('task list keeps the same rows through a failed refresh and reports recovery after the next response', async t => {
+  const nextResponse = pauseTaskResponse(t);
+  const running = { ...taskItem, id: '90071992547409932', status: 'running' as const,
+    progress: { ...taskItem.progress!, current: 88, total: 90, percent: 98 } };
+  let stage: 'working' | 'interrupted' | 'restored' = 'working';
+  let retries = 0;
+  t.mock.method(tasksApi, 'getWorkerStatus', async () => ({ status: 'online' }));
+  t.mock.method(tasksApi, 'listTasks', async () => {
+    if (stage === 'interrupted') throw { status: 503, message: '暂时无法连接' };
+    if (stage === 'restored') {
+      retries++;
+      await nextResponse.wait;
+    }
+    const current = stage === 'restored' ? { ...running, progress: { ...running.progress, current: 89, percent: 99 } } : running;
+    return { items: [current, taskItem], page: 1, page_size: 50, total: 2 };
+  });
+  const { view, pane, query } = mountTaskReader(t, <TasksPage />);
+  const row = () => view.root.findByProps({ 'data-task-row': running.id });
+  const content = () => JSON.stringify(view.toJSON());
+  await waitForReader(() => view.root.findAllByProps({ 'data-task-row': running.id }).length > 0, 'running task');
+  const original = row();
+  pane.scrollTop = 240;
+
+  stage = 'interrupted';
+  await act(async () => { await query.invalidateQueries({ queryKey: ['tasksList'] }); });
+  await waitForReader(() => content().includes('连接中断，显示上次记录'), 'interrupted snapshot');
+  assert.equal(row(), original);
+  assert.equal(pane.scrollTop, 240);
+  assert.equal(row().findByType('progress').props.value, 98);
+  assert.doesNotMatch(content(), /暂时无法显示任务/);
+  const deletionButton = () => view.root.findAllByType('button').find(button =>
+    button.props['aria-label'] === '删除任务 #' + taskItem.id);
+  assert.equal(deletionButton()?.props.disabled, true);
+
+  stage = 'restored';
+  const retry = view.root.findByProps({ 'data-task-connection': 'reconnecting' }).findByType('button');
+  act(() => { retry.props.onClick({ currentTarget: {} }); retry.props.onClick({ currentTarget: {} }); });
+  await waitForReader(() => retry.props['aria-busy'] === true, 'explicit retry feedback');
+  assert.equal(retries, 1);
+  assert.equal(row(), original);
+  nextResponse.release();
+  await waitForReader(() => content().includes('已重新连接'), 'recovered task list');
+  assert.equal(row(), original);
+  assert.equal(row().findByType('progress').props.value, 99);
+  assert.equal(deletionButton()?.props.disabled, false);
+});
+
+test('an open deletion confirmation blocks the request when its task snapshot becomes stale', async t => {
+  const remove = t.mock.method(tasksApi, 'deleteTask', async () => ({ deleted: true, id: taskItem.id }));
+  const { view, update } = mountTaskReader(t, <TaskDeleteButton task={taskItem} />);
+  const confirm = () => view.root.findByType(ConsoleConfirmDialog);
+  act(() => view.root.findByType('button').props.onClick({ currentTarget: { focus() {} } }));
+  assert.equal(confirm().props.open, true);
+
+  update(<TaskDeleteButton task={taskItem} disabled />);
+  assert.equal(confirm().props.disabled, true);
+  await act(async () => { confirm().props.onConfirm(); });
+  assert.equal(remove.mock.callCount(), 0);
+  act(() => confirm().props.onOpenChange(false));
+  assert.equal(confirm().props.open, false);
+});
+
+test('completed organizer detail promotes the result link above the log action', async t => {
+  const id = String(taskItem.id);
+  t.mock.method(tasksApi, 'getTaskDetail', async () => ({ ...taskItem, job_type: 'media-organizer-batch' }));
+  const { view } = mountTaskReader(t, <TaskDetailDrawer taskId={id} open onClose={() => {}} />);
+  const sheet = () => view.root.findByType(ConsoleSheet);
+  await waitForReader(() => sheet().props.titleAside?.type === React.Fragment, 'completed task detail');
+  const footer: React.ReactElement[] = React.Children.toArray(sheet().props.footer.props.children)
+    .filter(React.isValidElement) as React.ReactElement[];
+  const result = footer.find(element => element.props.to === '/batch?operation=media-organize&batch=' + id);
+  const logs = footer.find(element => element.props.children === '查看任务日志');
+  assert.ok(result?.props.className.includes('nfc-console-button-primary'));
+  assert.equal(logs?.props.variant, 'secondary');
 });
 
 test('the task toolbar debounces filtered history requests and keeps the header while loading', async t => {

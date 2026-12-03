@@ -2,7 +2,7 @@
 
 面向自托管 NAS 的中文 Web 文件工具。可以从一个目录开始整理照片和视频，跨目录查找重复文件，或把反复执行的归档流程保存成工作流。扫描和媒体整理在后台运行，关闭页面后可以回到任务中心查看结果。
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.19`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.20`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -152,10 +152,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.19
+    image: kerwinjhc/nas-file-center:2.0.20
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.19
+    image: kerwinjhc/nas-file-center:2.0.20
     platform: linux/amd64
 ```
 
@@ -187,6 +187,7 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 | **边看图边挑选** | 在快览中按 `M` 或点「选中此文件」。缩略图上的勾标记已选文件，关闭快览后可直接在列表底部批量操作。 |
 | **核对已选文件** | 点底部的已选数量，查看跨页勾选的文件。移出一项后，可点清单底部的「撤销」将它放回原位。 |
 | **找当前目录里的文件** | 在顶部输入关键词，按 Enter 或点击「搜索」。可通过清除按钮返回完整列表。 |
+| **目录刷新失败** | 页面保留上次读取的文件、当前详情和已有勾选。点击列表上方的「重试」，刷新成功后可继续批量操作。 |
 | **核对文件或目录** | 在详情栏点「复制路径」可复制容器路径，展开旁边的箭头可选已配置的 NAS 路径格式。手机可从工具栏或文件打开详情。 |
 | **看封面或切换密度** | 在顶部切换列表与网格，或直接用图片图标开关缩略图。 |
 | **找全站工具** | 打开顶部工具菜单，或按 `Ctrl+K` / `⌘K`。从文件空间的「运行概览」可查看索引、扫描和任务摘要。 |
@@ -196,7 +197,7 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 1. 在文件空间选中目录，点击右侧「预览整理」，进入整理页后点击「预览」。也可以直接打开「智能媒体整理」，在目录选择器中选定目录后自动开始预览。
 2. 按「待整理」「已整理」「冲突」等状态筛选。点目标桶可核对分桶依据和各来源的数量；旧报告显示其中可核对的数量。
 3. 完成核对后，在允许执行的部署中确认整理。系统按当前预览中的可执行单元处理。
-4. 在结果页或任务中心查看成功、跳过、冲突和失败。两张冲突图片均已载入时，可按住对照按钮在同一缩放位置查看另一张图，松开即返回。遇到文件或目录被改动时，重新扫描对应范围。
+4. 在结果页或任务中心查看成功、跳过、冲突和失败。图片对照窗口顶部可切换上一处和下一处冲突。两张图片均已载入时，可按住对照按钮在同一缩放位置查看另一张图，松开即返回。遇到文件或目录被改动时，重新扫描对应范围。
 
 启用正式整理需要数据目录允许写入，并按执行入口开启 `ALLOW_MUTATION` 与 `ALLOW_DELETE`。只读部署也可以生成预览。
 
@@ -204,7 +205,7 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 
 在主导航打开「云端文件」，切换 OpenList 或 rclone，选中文件或目录后点「复制到 NAS」。在确认弹窗核对最终路径，可展开所选目录查看源文件。例如，选中 `海岸素材/` 并将目的地设为 `/data/Download`，文件会进入 `/data/Download/海岸素材/`。
 
-展开复制中的任务，可以查看最近 30 秒的总速度曲线和逐文件进度。斜纹表示该时段缺少采样，估算速度带有标记。可以取消传输、删除已结束的记录，或打开对应服务的任务页。[部署配置](docs/webdav-download-verification.md#云端文件)
+复制回执随任务状态更新，可直接打开已确认的目标目录或失败明细。展开复制中的任务，可以查看最近 30 秒的总速度曲线和逐文件进度。图底灰条表示该时段缺少采样，估算速度带有标记。可以取消传输、删除已结束的记录，或打开对应服务的任务页。[部署配置](docs/webdav-download-verification.md#云端文件)
 
 ### 整理时回收下载附带文件
 

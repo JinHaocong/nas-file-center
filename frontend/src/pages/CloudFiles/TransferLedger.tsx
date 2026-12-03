@@ -15,9 +15,9 @@ import { cloudFilesApi, type CloudFileProvider, type CloudFilesConfiguration, ty
 import { getStructuredApiError } from '../../api/errors';
 
 import { formatDateTime } from '../../utils/format';
-import { describeCloudFile, displayBytes, displaySpeed, estimateOpenListSpeed, isLiveTransfer,
-  nativeTransferPage, providerLabel, statusLabel, verificationPage } from './presentation';
-import { observeTransferSpeeds, transferPollMs, type TransferSpeedHistory } from './transferSpeedHistory';
+import { describeCloudFile, displayBytes, displaySpeed, estimateOpenListSpeed, isLiveTransfer, latestTransferSnapshot,
+  nativeTransferPage, providerLabel, statusLabel, transferName, verificationPage } from './presentation';
+import { observeTransferDetailSpeed, observeTransferSpeeds, transferPollMs, type TransferSpeedHistory } from './transferSpeedHistory';
 
 export const cloudTransfersKey = ['cloud-files', 'transfers'] as const;
 const discoveryInterval = 10_000;
@@ -40,6 +40,7 @@ interface Props {
   onOpen: (id: string | null) => void;
   focusRequest: { id: string | null } | null;
   activity: ReturnType<typeof useCloudTransferList>;
+  taskDetail: ReturnType<typeof useCloudTransferDetail>;
   onInteract: () => void;
   onCollapse: () => void;
   onDismissReceipt: (id: string) => void;
@@ -62,12 +63,6 @@ function useObservedTransfer(transfer: CloudTransfer | undefined, observedAt: nu
     }
   }, [observedAt, transfer, failed]);
   return estimate && estimate.base === transfer && estimate.at === observedAt ? estimate.value : transfer;
-}
-
-/** Use names when there is one item and a concise summary for multi-select copies. */
-function transferName(transfer: CloudTransfer): string {
-  return transfer.names.length > 1 ? transfer.names[0] + ' 等 ' + transfer.names.length + ' 项'
-    : transfer.names[0] || '云端复制';
 }
 
 /** Ignore unavailable or invalid percentages instead of inventing a denominator. */
@@ -114,15 +109,17 @@ function TransferFileRow({ file }: { file: CloudTransferFile }) {
 }
 
 /** Native task output remains available under its original service and task ids. */
-function TransferDetails({ transfer, configuration, histories }: {
-  transfer: CloudTransfer; configuration: CloudFilesConfiguration; histories: TransferSpeedHistory;
+function TransferDetails({ transfer, configuration, histories, speeds }: {
+  transfer: CloudTransfer; configuration: CloudFilesConfiguration; histories: TransferSpeedHistory; speeds: TransferSpeedHistory;
 }) {
   const [page, setPage] = useState(1);
   const webUrl = nativeTransferPage(transfer.provider, configuration[transfer.provider].web_url);
   const statistics = transfer.completion_statistics;
   const runningFiles = transfer.files.filter(file => file.status === 'running').length;
+  const detailHistory = speeds.get(transfer.id);
+  const detailSamples = detailHistory?.provider === transfer.provider ? detailHistory.samples : undefined;
   return <div className="nfc-cloud-transfer-details">
-    {transfer.status === 'running' && <TransferSpeedChart taskId={transfer.id} histories={histories} />}
+    {transfer.status === 'running' && <TransferSpeedChart taskId={transfer.id} histories={histories} detailSamples={detailSamples} />}
     {statistics && <p className="nfc-cloud-files-muted">
       rclone 分组统计确认已传完 {statistics.files.toLocaleString()} 个文件（{displayBytes(statistics.bytes)}）。
       {transfer.files.length < statistics.files && `当前保留 ${transfer.files.length.toLocaleString()} 条文件明细。`}
@@ -203,8 +200,28 @@ export function useCloudTransferList(enabled: boolean, recent: RecentTransfer[])
   return { list, waiting, transfers, histories };
 }
 
+/** Share the expanded task response with the receipt, and record successful network observations only. */
+export function useCloudTransferDetail(taskId: string | null, summary?: CloudTransfer) {
+  const [speeds, setSpeeds] = useState<TransferSpeedHistory>(() => new Map());
+  const detail = useQuery({
+    queryKey: [...cloudTransfersKey, taskId],
+    queryFn: async ({ signal }) => {
+      const task = await cloudFilesApi.detail(taskId!);
+      if (!signal.aborted && task.id === taskId) {
+        const at = Date.now();
+        setSpeeds(history => observeTransferDetailSpeed(history, task, at));
+      }
+      return task;
+    },
+    enabled: taskId !== null, retry: false,
+    refetchInterval: query => isLiveTransfer(query.state.data?.status ?? summary?.status) ? transferPollMs : false,
+  });
+  const observed = useObservedTransfer(detail.data, detail.dataUpdatedAt, detail.isError);
+  return { detail, observed: observed?.id === taskId ? observed : undefined, speeds };
+}
+
 /** Show live transfer details and guard mutations against stale permissions. */
-export function TransferLedger({ configuration, openId, onOpen, focusRequest, activity, onInteract,
+export function TransferLedger({ configuration, openId, onOpen, focusRequest, activity, taskDetail, onInteract,
   onCollapse, onDismissReceipt }: Props) {
   const client = useQueryClient();
   const idPrefix = useId();
@@ -216,7 +233,9 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
   const pane = useRef<HTMLElement>(null);
   const scrollRegion = useRef<HTMLDivElement>(null);
   const { list, waiting, transfers } = activity;
+  const { detail, observed, speeds } = taskDetail;
   const openSummary = transfers.find(transfer => transfer.id === openId);
+  const openSummaryAt = list.data?.items.some(transfer => transfer.id === openId) ? list.dataUpdatedAt : 0;
   const visible = transfers.slice(0, visibleCount);
   if (openSummary && !visible.includes(openSummary)) visible.push(openSummary);
   useLayoutEffect(() => {
@@ -233,12 +252,6 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
       region.focus({ preventScroll: true });
     }
   }, [focusRequest]);
-  const detail = useQuery({
-    queryKey: [...cloudTransfersKey, openId], queryFn: () => cloudFilesApi.detail(openId!),
-    enabled: openId !== null, retry: false,
-    refetchInterval: query => isLiveTransfer(query.state.data?.status ?? openSummary?.status) ? transferPollMs : false,
-  });
-  const observed = useObservedTransfer(detail.data, detail.dataUpdatedAt, detail.isError);
   // A partial provider outage can omit the expanded row while its own detail request still has data.
   if (!openSummary && observed && observed.id === openId && list.data?.errors?.[observed.provider]) visible.push(observed);
   const awaitingNative = waiting.some(item => item.receipt.id === openId) &&
@@ -325,9 +338,8 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
       <ul className="nfc-cloud-transfer-list" aria-label="传输任务记录">
         {visible.map(transfer => {
           const expanded = transfer.id === openId;
-          const useDetails = expanded && !detail.isError && observed?.id === transfer.id &&
-            (isLiveTransfer(transfer.status) || !isLiveTransfer(observed.status));
-          const updated = useDetails ? observed : transfer;
+          const updated = expanded && !detail.isError
+            ? latestTransferSnapshot(transfer, observed, openSummaryAt, detail.dataUpdatedAt) : transfer;
           const speedExpanded = expanded && updated.status === 'running';
           const title = transferName(updated);
           const detailId = idPrefix + '-' + transfer.id;
@@ -377,7 +389,7 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
                   {awaitingNative && <p className="nfc-cloud-files-muted" role="status">已提交，正在等待原服务报告进度…</p>}
                   {detail.isError && !awaitingNative && <p className="nfc-cloud-files-error" role="alert">详情暂不可用。</p>}
                   {(observed?.id === transfer.id || speedExpanded) && <TransferDetails key={transfer.id}
-                    transfer={updated} configuration={configuration} histories={activity.histories} />}
+                    transfer={updated} configuration={configuration} histories={activity.histories} speeds={speeds} />}
                   {directory && removeAction && <div className="nfc-cloud-transfer-actions">{removeAction}</div>}
                 </>}
               </div>

@@ -42,6 +42,15 @@
   .nfc-v2-header .nfc-header-status:has(.nfc-worker-queue) { overflow: visible; }
 }
 
+@media (max-width: 767px) {
+  .nfc-v2-header .nfc-header-status:has(.nfc-worker-queue) {
+    flex: 0 0 auto;
+    overflow: visible;
+    margin-inline-end: 3px;
+  }
+  .nfc-v2-header .nfc-worker-queue-trigger { border-radius: var(--nfc-radius-pill); }
+}
+
 @media (min-width: 1200px) {
   .nfc-worker-queue-popover { --nfc-worker-queue-inset: 16px; }
 }

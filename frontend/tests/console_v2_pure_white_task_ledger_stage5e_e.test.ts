@@ -32,7 +32,7 @@ describe('Pure White Stage 5E-E Tasks complex states', () => {
       'assert.equal(passed, WIDTHS.length * THEMES.length)',
       '32/32 cases, 160 screenshots',
     ]) assert.ok(browser.includes(token), token);
-    assert.match(taskPage, /isError\s*\?\s*\(/);
+    assert.match(taskPage, /const bodyStatus = failed\s*\?\s*\(/);
     assert.match(taskPage, /<TaskDetailDrawer/);
     assert.match(taskApi, /searchParams\.set\('page_size'/);
     assert.match(taskApi, /searchParams\.set\('status'/);
@@ -84,7 +84,7 @@ describe('Pure White Stage 5E-E Tasks complex states', () => {
     const css = read('src/styles/console-v2-tasks.css');
     assert.ok(taskPage.includes('className="nfc-v2-task-alert nfc-page-alert" role="alert"'));
     assert.ok(taskPage.includes('<strong>任务列表加载失败</strong>'));
-    assert.ok(taskPage.includes('onClick={() => refetch()}>重试'));
+    assert.ok(taskPage.includes('onClick={connection.retry}>重试'));
     assert.ok(css.includes('.nfc-v2-shell .nfc-v2-task-alert {'));
     assert.ok(css.includes("[data-theme='dark'] .nfc-v2-task-alert {"));
     for (const marker of [

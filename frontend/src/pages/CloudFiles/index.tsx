@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 
@@ -14,11 +14,19 @@ import { cloudFilesApi, type CloudCopySubmission, type CloudFileProvider, type C
 import { useAuth } from '../../contexts/AuthContext';
 import { useTitle } from '../../hooks/useTitle';
 import { CloudBrowser } from './CloudBrowser';
-import { cloudTransfersKey, TransferLedger, useCloudTransferList, type RecentTransfer } from './TransferLedger';
-import { formatCloudSubmission, isLiveTransfer, providerLabel } from './presentation';
+import { cloudTransfersKey, TransferLedger, useCloudTransferDetail, useCloudTransferList, type RecentTransfer } from './TransferLedger';
+import { isLiveTransfer, observeCloudReceipt, presentCloudReceipt, providerLabel, type CloudReceiptObservations } from './presentation';
 
 const providers = ['openlist', 'rclone'] as const;
 const nativeDiscoveryWindow = 20_000;
+const emptyObservations: CloudReceiptObservations = new Map();
+
+interface CopyReceipt {
+  result: CloudCopySubmission;
+  destination: string;
+  projectedDestination?: string;
+  observations?: CloudReceiptObservations;
+}
 
 /** Present selection and the native task ledger in the same independent workspace. */
 function CloudWorkspace({ configuration }: { configuration: CloudFilesConfiguration }) {
@@ -26,7 +34,7 @@ function CloudWorkspace({ configuration }: { configuration: CloudFilesConfigurat
   const [selectedProvider, setSelectedProvider] = useState<CloudFileProvider | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [recent, setRecent] = useState<RecentTransfer[]>([]);
-  const [receipt, setReceipt] = useState<{ result: CloudCopySubmission; destination: string } | null>(null);
+  const [receipt, setReceipt] = useState<CopyReceipt | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [keepTransfersOpen, setKeepTransfersOpen] = useState(false);
   const [dismissedTransfers, setDismissedTransfers] = useState<ReadonlySet<string>>(new Set());
@@ -35,6 +43,14 @@ function CloudWorkspace({ configuration }: { configuration: CloudFilesConfigurat
   const focusProvider = useRef(false);
   const [ledgerFocus, setLedgerFocus] = useState<{ id: string | null } | null>(null);
   const activity = useCloudTransferList(configuration.enabled, recent);
+  const taskDetail = useCloudTransferDetail(openId, activity.transfers.find(transfer => transfer.id === openId));
+  const receiptTransfer = receipt && 'id' in receipt.result ? receipt.result : undefined;
+  const previous = receipt?.observations ?? emptyObservations;
+  const listed = activity.list.data?.items.map(transfer => ({ transfer, at: activity.list.dataUpdatedAt })) ?? [];
+  if (!taskDetail.detail.isError && taskDetail.observed) {
+    listed.push({ transfer: taskDetail.observed, at: taskDetail.detail.dataUpdatedAt });
+  }
+  const observations = receiptTransfer ? observeCloudReceipt(receiptTransfer, previous, listed) : previous;
   const liveIds = activity.transfers.filter(transfer => isLiveTransfer(transfer.status)).map(transfer => transfer.id);
   const historyCount = activity.transfers.length - liveIds.length;
   const transferWarning = activity.list.isError || Object.values(activity.list.data?.errors || {}).some(Boolean);
@@ -42,6 +58,13 @@ function CloudWorkspace({ configuration }: { configuration: CloudFilesConfigurat
   const provider = selectedProvider && configuration[selectedProvider].enabled
     ? selectedProvider : providers.find(item => configuration[item].enabled);
   const service = provider ? configuration[provider] : undefined;
+
+  useEffect(() => {
+    // A temporary provider outage must leave the last known receipt visible, including its terminal outcome.
+    if (receipt && observations !== previous) {
+      setReceipt(current => current === receipt ? { ...current, observations } : current);
+    }
+  }, [observations, previous, receipt]);
 
   useLayoutEffect(() => {
     if (!focusProvider.current) return;
@@ -73,8 +96,8 @@ function CloudWorkspace({ configuration }: { configuration: CloudFilesConfigurat
   }
 
   /** Show a new receipt immediately while the native state is polled independently. */
-  function openReceipt(receipt: CloudCopySubmission, destination: string) {
-    setReceipt({ result: receipt, destination });
+  function openReceipt(receipt: CloudCopySubmission, destination: string, projectedDestination?: string) {
+    setReceipt({ result: receipt, destination, projectedDestination });
     if (!('id' in receipt)) return;
     queries.setQueryData([...cloudTransfersKey, receipt.id], receipt);
     const now = Date.now();
@@ -84,7 +107,6 @@ function CloudWorkspace({ configuration }: { configuration: CloudFilesConfigurat
     void queries.invalidateQueries({ queryKey: cloudTransfersKey });
   }
 
-  const receiptTransfer = receipt && 'id' in receipt.result ? receipt.result : null;
   const browserReady = Boolean(provider && service && configuration.local_root && configuration.enabled);
   const sourceTabs = <div className="nfc-cloud-provider-control" role="group" aria-label="云端来源" data-provider={provider}>
     {providers.map(item => (
@@ -109,13 +131,19 @@ function CloudWorkspace({ configuration }: { configuration: CloudFilesConfigurat
       {transferWarning && <span className="nfc-cloud-transfer-trigger-warning"> · 读取异常</span>}
     </span>
   </ConsoleButton>;
-  const receiptNotice = receipt && <CloudCopyNotice tone={receiptTransfer?.error ? 'warning' : 'success'}
-    title={formatCloudSubmission(receipt.result)}
-    action={receiptTransfer && <ConsoleButton size="sm" variant={receiptTransfer.error ? 'secondary' : 'primary'}
-      onClick={() => revealTransfer(receiptTransfer.id)} leadingIcon={<ConsoleIcon name="arrow-right" size={15} />}>
-      查看传输
+  const result = receipt && presentCloudReceipt(receipt.result, observations, receipt.destination, receipt.projectedDestination);
+  const receiptActionId = result?.taskId ?? receiptTransfer?.id;
+  const receiptNotice = result && <CloudCopyNotice tone={result.tone} title={result.title}
+    action={result.directory ? <Link className="nfc-console-button nfc-console-button-primary nfc-console-button-sm"
+      to={'/dashboard?' + new URLSearchParams({ directory: result.directory })}>
+      <ConsoleIcon name="folder-open" size={15} />打开目标目录
+    </Link> : receiptActionId && <ConsoleButton size="sm" variant={result.title === '已提交，等待开始' ? 'primary' : 'secondary'}
+      onClick={() => revealTransfer(receiptActionId)}
+      leadingIcon={result.tone !== 'error' && <ConsoleIcon name="arrow-right" size={15} />}>
+      {result.tone === 'error' ? '查看失败明细' : '查看传输'}
     </ConsoleButton>}>
-    <span>NAS 目标 <code>{receipt.destination}</code></span>
+    {[result.description, result.target].filter(Boolean).join(result.description?.endsWith('→') ? ' ' : ' · ')}
+    {result.skipped && <> · {result.skipped}</>}
     {receiptTransfer?.error && <div>请先核对原生传输的结果，再重新选择要提交的项目。</div>}
   </CloudCopyNotice>;
   return (
@@ -135,7 +163,7 @@ function CloudWorkspace({ configuration }: { configuration: CloudFilesConfigurat
             description="为此部署配置 OpenList 或 rclone，以及允许写入的 NAS 目录。" /></DataPanel>
         </>}
       </div>
-      {transfersOpen && <TransferLedger configuration={configuration} activity={activity}
+      {transfersOpen && <TransferLedger configuration={configuration} activity={activity} taskDetail={taskDetail}
         openId={openId} onOpen={setOpenId} focusRequest={ledgerFocus} onInteract={() => setKeepTransfersOpen(true)}
         onCollapse={collapseTransfers} onDismissReceipt={id => {
           setRecent(current => current.filter(item => item.receipt.id !== id));

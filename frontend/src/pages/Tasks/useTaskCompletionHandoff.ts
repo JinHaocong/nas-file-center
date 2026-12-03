@@ -11,7 +11,6 @@ interface HandoffState {
   liveIds: string[];
   finishing: Map<string, number>;
   arrivedIds: string[];
-  lastArrivalId?: string;
 }
 
 interface HandoffFrame {
@@ -37,9 +36,7 @@ function updateHandoff(previous: HandoffState, context: string | null, items: Ta
   }
   for (const [id, status] of byId) if (status === 'running') liveIds.add(id);
 
-  const lastArrivalId = sameView && previous.lastArrivalId && byId.has(previous.lastArrivalId)
-    ? previous.lastArrivalId : undefined;
-  return { context, items, liveIds: [...liveIds], finishing, arrivedIds: [], lastArrivalId };
+  return { context, items, liveIds: [...liveIds], finishing, arrivedIds: [] };
 }
 
 /** Stage completed cards in the mobile live group and animate the move into recent records. */
@@ -94,7 +91,6 @@ export function useTaskCompletionHandoff(workspace: RefObject<HTMLDivElement>, c
         liveIds: current.liveIds.filter(id => !movingIds.has(id)),
         finishing: new Map([...current.finishing].filter(([id]) => !movingIds.has(id))),
         arrivedIds: [...arrivals, ...current.arrivedIds],
-        lastArrivalId: arrivals[0],
       });
     }, Math.max(0, due - Date.now()));
     return () => window.clearTimeout(timer);

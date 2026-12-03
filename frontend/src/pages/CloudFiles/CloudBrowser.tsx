@@ -15,7 +15,7 @@ import { CloudCopyNotice } from './CloudCopyNotice';
 import { cloudFilesApi, type CloudCopySubmission, type CloudEntry, type CloudFileProvider } from '../../api/cloudFiles';
 import { getStructuredApiError } from '../../api/errors';
 
-import { cloudSubmissionRejected, describeCloudFile, displayBytes } from './presentation';
+import { cloudChildPath, cloudSubmissionRejected, describeCloudFile, displayBytes } from './presentation';
 
 const selectionLimit = 30;
 const pageSize = 60;
@@ -36,7 +36,7 @@ interface Props {
   sourceTabs: ReactNode;
   transferToggle: ReactNode;
   receiptNotice: ReactNode;
-  onSubmitted: (receipt: CloudCopySubmission, destination: string) => void;
+  onSubmitted: (receipt: CloudCopySubmission, destination: string, projectedDestination?: string) => void;
   onSubmitStart: () => void;
   onSubmitFinish: () => void;
   onViewTransfers: () => void;
@@ -177,7 +177,8 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
       } else {
         clearSelection();
       }
-      onSubmitted(receipt, destination);
+      const singleFolder = selectedEntries.length === 1 && selectedEntries[0].kind === 'directory' ? selectedEntries[0] : undefined;
+      onSubmitted(receipt, destination, singleFolder && cloudChildPath(destination, singleFolder.name));
     } catch (error) {
       const response = getStructuredApiError(error);
       const retryable = cloudSubmissionRejected(response);

@@ -131,6 +131,10 @@
   --notice-ink: var(--studio-warn-ink);
   --notice-surface: var(--studio-warn-soft);
 }
+.nfc-cloud-copy-notice[data-tone='neutral'] {
+  --notice-ink: var(--tool-muted);
+  --notice-surface: var(--studio-soft);
+}
 .nfc-cloud-copy-notice[data-tone='error'] {
   --notice-ink: var(--studio-danger-ink);
   --notice-surface: var(--studio-danger-soft);
@@ -140,7 +144,7 @@
 .nfc-cloud-copy-notice-copy > strong { display: block; font-size: 13px; font-weight: 720; line-height: 1.4; letter-spacing: -.012em; }
 .nfc-cloud-copy-notice-copy > div { color: var(--tool-muted); margin-top: 3px; line-height: 1.4; font-size: 12px; }
 .nfc-cloud-copy-notice-copy code { font-size: .98em; }
-.nfc-cloud-copy-notice > button { flex: none; margin-inline-start: auto; }
+.nfc-cloud-copy-notice > .nfc-console-button { flex: none; margin-inline-start: auto; }
 .nfc-cloud-copy-notice > .nfc-console-button-primary { box-shadow: none; }
 .nfc-cloud-copy-notice[data-tone='error'] > button {
   color: var(--notice-ink);
@@ -499,7 +503,7 @@ button.nfc-cloud-file-name:hover:not(:disabled) { color: var(--nfc-tint); }
 }
 .nfc-cloud-files-measure-header small, .nfc-cloud-speed-updated { color: var(--tool-muted); font-size: 11px; }
 .nfc-cloud-speed-card {
-  --speed-gap: repeating-linear-gradient(135deg, var(--studio-soft) 0 3px, var(--tool-border) 3px 4px);
+  --speed-gap: color-mix(in srgb, var(--tool-muted) 63%, var(--studio-paper));
   min-width: 0;
   padding: 11px 12px 9px;
   border: 1px solid var(--tool-border);
@@ -538,7 +542,8 @@ button.nfc-cloud-file-name:hover:not(:disabled) { color: var(--nfc-tint); }
 .nfc-cloud-speed-plot svg > * { vector-effect: non-scaling-stroke; }
 .nfc-cloud-speed-gridline { stroke: var(--tool-border); }
 .nfc-cloud-speed-plot polyline { stroke: var(--nfc-tint); stroke-width: 2; stroke-linejoin: round; fill: none; }
-.nfc-cloud-speed-gap, .nfc-cloud-speed-cursor { position: absolute; inset-block: 0; pointer-events: none; }
+.nfc-cloud-speed-gap, .nfc-cloud-speed-cursor { position: absolute; pointer-events: none; }
+.nfc-cloud-speed-gap { inset-block-end: -2px; height: 4px; border-radius: 4px; z-index: 1; }
 .nfc-cloud-speed-gap, .nfc-cloud-speed-legend i { background: var(--speed-gap); }
 .nfc-cloud-speed-point {
   position: absolute;
@@ -549,11 +554,11 @@ button.nfc-cloud-file-name:hover:not(:disabled) { color: var(--nfc-tint); }
   background: var(--nfc-tint);
   pointer-events: none;
 }
-.nfc-cloud-speed-cursor { border-inline-start: 1px solid var(--tool-muted); }
+.nfc-cloud-speed-cursor { inset-block: 0; border-inline-start: 1px solid var(--tool-muted); }
 .nfc-cloud-speed-tooltip {
   position: absolute;
   top: 0;
-  left: clamp(63px, var(--speed-cursor), calc(100% - 63px));
+  left: clamp(min(91px, 50%), var(--speed-cursor), max(50%, calc(100% - 91px)));
   translate: -50% -70%;
   white-space: nowrap;
   border-radius: 6px;
@@ -565,7 +570,7 @@ button.nfc-cloud-file-name:hover:not(:disabled) { color: var(--nfc-tint); }
 .nfc-cloud-speed-times { grid-column: 2; display: flex; justify-content: space-between; padding-top: 2px; }
 .nfc-cloud-speed-legend { display: flex; align-items: center; gap: 6px; margin: 7px 0 0 39px; min-height: 14px; color: var(--tool-muted); font-size: 10px; }
 .nfc-cloud-speed-legend[data-visible='false'] { visibility: hidden; }
-.nfc-cloud-speed-legend i { width: 11px; height: 8px; border: 1px solid var(--tool-border); border-radius: 2px; }
+.nfc-cloud-speed-legend i { width: 11px; height: 4px; border-radius: 4px; }
 
 .nfc-cloud-copy-overlay { z-index: 1150; }
 .nfc-cloud-copy-dialog.nfc-v2-dialog {

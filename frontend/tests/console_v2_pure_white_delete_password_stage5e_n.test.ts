@@ -12,7 +12,7 @@ describe('Stage 5E-N feature-owned destructive confirmation and auth single-flig
     const source = read('src/components/tasks/TaskDeleteButton.tsx');
     for (const token of [
       'const deleteInFlight = useRef(false);',
-      'if (!getTaskDeleteAvailability(task).enabled || deleteMutation.isPending || deleteInFlight.current) return;',
+      'if (!availability.enabled || deleteMutation.isPending || deleteInFlight.current) return;',
       'deleteInFlight.current = true;',
       'await deleteMutation.mutateAsync();',
       'deleteInFlight.current = false;',

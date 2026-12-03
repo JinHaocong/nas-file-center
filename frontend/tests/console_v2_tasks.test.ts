@@ -40,7 +40,8 @@ describe('Console v2 Task Center native UI migration', () => {
   test('no lossy change to live polling, ETA, deep link, and task deletion guards', () => {
     const source = read('src/pages/Tasks/index.tsx');
     for (const token of [
-      "queryKey: ['tasksList', page, pageSize, statusFilter, jobTypeFilter, keyword,",
+      "const listKey = ['tasksList', page, pageSize, statusFilter, jobTypeFilter, keyword,",
+      'queryKey: listKey',
       'return hasActive ? 3000 : false',
       "searchParams.get('task')", "next.delete('task')",
       'TaskProgress', 'TaskDeleteButton', 'TaskDetailDrawer',
@@ -51,7 +52,7 @@ describe('Console v2 Task Center native UI migration', () => {
     assert.doesNotMatch(source, /setInterval\(/);
     assert.match(source, /pageSizes=\{\[20, 50, 100, 200\]\}/);
     assert.match(source, /onSuccess=\{\(\) => handleDeleted\(task.id\)\}/);
-    assert.match(source, /loading \|\| isError \? NO_TASK_ITEMS : data\?\.items \?\? NO_TASK_ITEMS/);
+    assert.match(source, /loading \|\| failed \? NO_TASK_ITEMS : data\?\.items \?\? NO_TASK_ITEMS/);
   });
 
   test('progress uses native semantic control and retains unknown-progress fail closed', () => {

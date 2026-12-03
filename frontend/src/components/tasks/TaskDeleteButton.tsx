@@ -21,19 +21,20 @@ interface Props {
   danger?: boolean;
   iconOnly?: boolean;
   record?: boolean;
+  disabled?: boolean;
   onConfirmOpenChange?: (open: boolean) => void;
 }
 
 /** Delete the task and invalidate views that include its references. */
 export const TaskDeleteButton: React.FC<Props> = ({
-  task, onSuccess, size = 'middle', type = 'default', danger = true, iconOnly = false, record = false, onConfirmOpenChange,
+  task, onSuccess, size = 'middle', type = 'default', danger = true, iconOnly = false, record = false, disabled = false, onConfirmOpenChange,
 }) => {
   const queryClient = useQueryClient();
   const toast = useConsoleToast();
   const [open, setOpen] = useState(false);
   const launcher = useRef<HTMLButtonElement>(null);
   const deleteInFlight = useRef(false);
-  const availability = getTaskDeleteAvailability(task);
+  const availability = disabled ? { enabled: false, reason: '任务记录暂未更新，请重试刷新' } : getTaskDeleteAvailability(task);
 
   /** Keep the containing sheet out of the tab order while confirmation is open. */
   function changeConfirmation(next: boolean) {
@@ -69,7 +70,7 @@ export const TaskDeleteButton: React.FC<Props> = ({
   /** Lock confirmation synchronously so repeated taps issue only one deletion. */
   const confirmDelete = async () => {
     // Acquire the lock synchronously, before React Query's pending state rerenders.
-    if (!getTaskDeleteAvailability(task).enabled || deleteMutation.isPending || deleteInFlight.current) return;
+    if (!availability.enabled || deleteMutation.isPending || deleteInFlight.current) return;
     deleteInFlight.current = true;
     try {
       await deleteMutation.mutateAsync();

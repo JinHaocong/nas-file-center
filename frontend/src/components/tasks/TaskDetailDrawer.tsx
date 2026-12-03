@@ -7,6 +7,7 @@ import { TaskProgress } from './TaskProgress';
 import { TaskLogTable } from './TaskLogTable';
 import { TaskActionBar } from './TaskActionBar';
 import { TaskDeleteButton } from './TaskDeleteButton';
+import { canKeepTaskSnapshot, TaskConnectionNotice, useTaskConnection } from './TaskConnectionNotice';
 import { MediaPackageRecoveryPanel } from './MediaPackageRecoveryPanel';
 import { ConsoleButton } from '../ui/ConsoleButton';
 import { ConsoleIcon } from '../ui/ConsoleIcon';
@@ -59,9 +60,9 @@ const ContextDetails: React.FC<{
 );
 
 /** Keep the one-second clock local to the running task's progress and duration. */
-function TaskRunOverview({ task, open }: { task: TaskDetail; open: boolean }) {
+function TaskRunOverview({ task, open, snapshotAt }: { task: TaskDetail; open: boolean; snapshotAt?: number }) {
   const running = task.status === 'running' || task.status === 'cancel_requested';
-  const live = open && running && Boolean(task.started_at) && !task.finished_at;
+  const live = open && running && snapshotAt === undefined && Boolean(task.started_at) && !task.finished_at;
   const [currentTime, setCurrentTime] = useState(dayjs);
   useEffect(() => {
     if (!live) return;
@@ -70,7 +71,8 @@ function TaskRunOverview({ task, open }: { task: TaskDetail; open: boolean }) {
     return () => clearInterval(timer);
   }, [live]);
 
-  const elapsed = task.finished_at || running ? formatElapsed(task.started_at, task.finished_at, currentTime) : null;
+  const now = snapshotAt === undefined ? currentTime : dayjs(snapshotAt);
+  const elapsed = task.finished_at || running ? formatElapsed(task.started_at, task.finished_at, now) : null;
   return (
     <section className="nfc-overlay-section nfc-v2-task-overview">
       <header className="nfc-overlay-section-header">
@@ -80,7 +82,7 @@ function TaskRunOverview({ task, open }: { task: TaskDetail; open: boolean }) {
         )}
       </header>
       <TaskProgress progress={task.progress} status={task.status} reportedSpeed={getReportedTaskSpeed(task)}
-        startedAt={task.started_at} now={currentTime} summarized />
+        startedAt={task.started_at} now={now} summarized />
     </section>
   );
 }
@@ -96,9 +98,10 @@ function revealTaskLogs(target: HTMLElement | null) {
 }
 
 /** Show the organizer receipt fields supplied by the completed task. */
-function MobileOrganizerReceipt({ task, directory, onDeleted, onConfirmOpenChange }: {
+function MobileOrganizerReceipt({ task, directory, snapshotInterrupted, onDeleted, onConfirmOpenChange }: {
   task: TaskDetail;
   directory?: string;
+  snapshotInterrupted: boolean;
   onDeleted: () => void;
   onConfirmOpenChange: (open: boolean) => void;
 }) {
@@ -120,7 +123,7 @@ function MobileOrganizerReceipt({ task, directory, onDeleted, onConfirmOpenChang
     </dl>
     {getTaskDeleteAvailability(task).enabled &&
       <TaskDeleteButton key={task.id} task={task} size="small" onSuccess={onDeleted} record
-        onConfirmOpenChange={onConfirmOpenChange} />}
+        disabled={snapshotInterrupted} onConfirmOpenChange={onConfirmOpenChange} />}
   </section>;
 }
 
@@ -136,7 +139,7 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
   }, [taskId]);
   // Keep the last details visible during the exit without continuing to poll.
   const visibleTaskId = taskId ?? lastTaskId.current;
-  const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
+  const { data, dataUpdatedAt, isLoading, isError, isRefetchError, error, refetch, fetchStatus } = useQuery({
     queryKey: ['taskDetail', visibleTaskId === null ? null : String(visibleTaskId)],
     queryFn: () => (visibleTaskId ? tasksApi.getTaskDetail(visibleTaskId) : Promise.reject('No ID')),
     enabled: Boolean(taskId && open),
@@ -146,8 +149,13 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
       return isActive ? 3000 : false;
     },
   });
+  const failed = isError && !(data && isRefetchError && canKeepTaskSnapshot(error));
+  const connection = useTaskConnection(open && taskId !== null ? String(taskId) : null,
+    !failed ? dataUpdatedAt : 0, open && Boolean(data) && !failed && (isRefetchError || fetchStatus === 'paused'), refetch);
+  const snapshotInterrupted = connection.state === 'reconnecting';
   // The route carries the exact ID even when an older response represents it as a JSON number.
-  const task = data && visibleTaskId !== null ? { ...data, id: visibleTaskId } : data;
+  const snapshot = failed ? undefined : data;
+  const task = snapshot && visibleTaskId !== null ? { ...snapshot, id: visibleTaskId } : snapshot;
   useLayoutEffect(() => {
     if (!open) return;
     content.current?.closest<HTMLElement>('.nfc-v2-sheet-body')?.scrollTo({ top: 0, behavior: 'instant' });
@@ -163,12 +171,13 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
     ? task.payload?.selection : undefined;
   const taskPath = importedDirectory ?? organizerDirectory;
   const canOrganizeCopy = cloudCopy?.status === 'completed' && typeof importedDirectory === 'string';
-  const mobileReceipt = isMobile && !isError && task?.status === 'completed' &&
-    task.job_type === 'media-organizer-batch' && Boolean(sourceLink);
+  const organizerResult = task?.status === 'completed' && task.job_type === 'media-organizer-batch' ? sourceLink : null;
+  const mobileReceipt = isMobile && Boolean(organizerResult);
   useLayoutEffect(() => {
     if (!open || !mobileReceipt) setConfirmOpen(false);
   }, [open, mobileReceipt, task?.id]);
-  const hasRelatedActions = (mobileReceipt ? returnToFiles : sourceLink) || canOrganizeCopy || (originalTaskId && onViewTask);
+  const relatedSourceLink = organizerResult ? null : sourceLink;
+  const hasRelatedActions = relatedSourceLink || (mobileReceipt && returnToFiles) || canOrganizeCopy || (originalTaskId && onViewTask);
   const DetailSections = mobileReceipt ? 'details' : 'div';
 
   return (
@@ -186,16 +195,17 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
           to={returnToFiles} state={{ restoreFileWorkspace: true }}>
           <ConsoleIcon name="arrow-left" size={16} />返回文件空间
         </Link> : <ConsoleButton onClick={onClose}>关闭</ConsoleButton>}
-        {mobileReceipt && sourceLink && <Link className="nfc-console-button nfc-console-button-primary" to={sourceLink.href}
+        {task && !mobileReceipt && <ConsoleButton variant={organizerResult ? 'secondary' : 'primary'}
+          leadingIcon={<ConsoleIcon name="file-text" size={16} />}
+          onClick={() => revealTaskLogs(logs.current)}>查看任务日志</ConsoleButton>}
+        {organizerResult && <Link className="nfc-console-button nfc-console-button-primary" to={organizerResult.href}
           state={returnToFiles ? { fileWorkspaceReturn: returnToFiles } : undefined}>
           <ConsoleIcon name="arrow-right" size={16} />查看整理结果
         </Link>}
-        {task && !isError && !mobileReceipt && <ConsoleButton variant="primary" leadingIcon={<ConsoleIcon name="file-text" size={16} />}
-          onClick={() => revealTaskLogs(logs.current)}>查看任务日志</ConsoleButton>}
         {hasRelatedActions && <ConsoleOverflowActions key={task?.id}>{close => <>
-          {!mobileReceipt && sourceLink && <Link className="nfc-console-button nfc-console-button-ghost" to={sourceLink.href}
+          {relatedSourceLink && <Link className="nfc-console-button nfc-console-button-ghost" to={relatedSourceLink.href}
             state={returnToFiles ? { fileWorkspaceReturn: returnToFiles } : undefined}
-            onClick={() => close()}>{sourceLink.label}</Link>}
+            onClick={() => close()}>{relatedSourceLink.label}</Link>}
           {canOrganizeCopy && <Link className="nfc-console-button nfc-console-button-ghost"
             to={'/batch?' + new URLSearchParams({ operation: 'media-organize', directory: importedDirectory })}
             onClick={() => close()}>预览整理</Link>}
@@ -212,16 +222,21 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
       ) : visibleTaskId ? <span className="nfc-v2-task-id">#{visibleTaskId}</span> : null}
     >
       {isLoading && <div className="nfc-overlay-loading" role="status">正在加载任务详情…</div>}
-      {isError && (
+      <TaskConnectionNotice state={connection.state} updatedAt={dataUpdatedAt} detail
+        retrying={connection.retrying} onRetry={connection.retry}
+        returnFocus={() => content.current?.closest('.nfc-task-detail-drawer')
+          ?.querySelector<HTMLButtonElement>('button[aria-label="关闭详情抽屉"]') ?? null} />
+      {failed && (
         <div className="nfc-v2-task-inline-alert" role="alert">
           <strong>加载任务详情失败</strong>
           <p>{error instanceof Error ? error.message : '网络请求异常'}</p>
-          <ConsoleButton size="sm" onClick={() => { void refetch(); }} loading={isFetching}>重试</ConsoleButton>
+          <ConsoleButton size="sm" onClick={connection.retry} loading={connection.retrying}>重试</ConsoleButton>
         </div>
       )}
-      {!isError && task && (
+      {task && (
         <div ref={content}>
           {mobileReceipt && <MobileOrganizerReceipt task={task}
+            snapshotInterrupted={snapshotInterrupted}
             directory={typeof organizerDirectory === 'string' ? organizerDirectory : undefined} onDeleted={onClose}
             onConfirmOpenChange={setConfirmOpen} />}
           <DetailSections key={task.id} className={mobileReceipt ? 'nfc-task-receipt-details' : undefined}>
@@ -247,19 +262,20 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
             </div>
           )}
 
-          <TaskRunOverview key={task.id} task={task} open={open} />
+          <TaskRunOverview key={task.id} task={task} open={open} snapshotAt={snapshotInterrupted ? dataUpdatedAt : undefined} />
 
           <section className="nfc-overlay-section nfc-v2-task-commands">
             <header className="nfc-overlay-section-header">
               <div><h3>任务操作</h3></div>
             </header>
-            <TaskActionBar key={task.id} task={task} onViewTask={onViewTask} listActionPending={listActionPending} />
+            <TaskActionBar key={task.id} task={task} onViewTask={onViewTask}
+              listActionPending={listActionPending || snapshotInterrupted} />
             <div className="nfc-task-evidence-links">
               {originalTaskId && !onViewTask && <span>原任务 #{originalTaskId}</span>}
               {!mobileReceipt && getTaskDeleteAvailability(task).enabled &&
                 !(task.job_type === 'media_package-package-execute' && task.status === 'failed') && (
                   <TaskDeleteButton key={task.id} task={task} size="small" type="default"
-                    danger onSuccess={onClose} />
+                    danger disabled={snapshotInterrupted} onSuccess={onClose} />
                 )}
             </div>
           </section>
@@ -293,7 +309,7 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
             </dl>
           </section>
 
-          {task.job_type === 'media_package-package-execute' &&
+          {!snapshotInterrupted && task.job_type === 'media_package-package-execute' &&
             typeof task.id === 'number' &&
             task.status === 'failed' &&
             task.error_code === 'EXECUTION_ERROR' &&

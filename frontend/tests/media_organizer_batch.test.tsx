@@ -12,6 +12,7 @@ import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
 import { DisplayPreferencesProvider } from '../src/contexts/DisplayPreferencesContext';
 import { BatchPage } from '../src/pages/Batch';
 import { MediaOrganizerPreviewReport } from '../src/pages/Batch/MediaOrganizerBatchReports';
+import { OrganizerConflictCompare } from '../src/pages/Batch/OrganizerConflictCompare';
 import { PlanDetailPage } from '../src/pages/Plans/PlanDetail';
 
 import type { MediaBatchPreview } from '../src/api/mediaOrganizerBatch';
@@ -661,6 +662,73 @@ test('next conflict opens the correct filtered page and selects its first row', 
   await waitForRenderedText(view, '26 / 26');
   assert.ok(requests.includes(`/api/media-organizer/batches/${batchId}?page=2&page_size=25&status_filter=conflict`));
   assert.equal(view.root.findByProps({ 'data-result-unit': units[25] }).props['aria-expanded'], true);
+});
+
+test('the open image comparison crosses pages and lets the user move away from a conflict without two photos', async t => {
+  const units = Array.from({ length: 26 }, (_, index) => `${selection}/conflict-${index + 1}`);
+  const photo = (unit: string, name: string) => ({ name, type: 'file', path: `${unit}/${name}` });
+  let loadNextPage: ((response: Response) => void) | undefined;
+  let failNextDetail = true;
+  const calls: URL[] = [];
+  const resultPage = (page: number) => Response.json({ ...report, page, filtered_total: units.length,
+    summary: { ...report.summary, conflict_count: units.length },
+    items: units.slice((page - 1) * 25, page * 25).map(unit => ({ unit, status: 'conflict' })) });
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const request = new URL(url, 'http://synthetic.local');
+    calls.push(request);
+    if (request.pathname.endsWith('/conflict')) {
+      const unit = request.searchParams.get('unit')!;
+      const position = units.indexOf(unit) + 1;
+      if (position === 26 && failNextDetail) return Response.json({ detail: '暂时无法读取冲突' }, { status: 503 });
+      return Response.json({ unit, position, total: units.length, source: photo(unit, 'original.jpg'),
+        target: position === 26 ? null : photo(unit, '001.jpg'), target_directory: unit,
+        target_path: `${unit}/001.jpg`, previous_unit: units[position - 2] ?? null, next_unit: units[position] ?? null,
+        can_recheck: true, read_only: true });
+    }
+    if (request.searchParams.get('page') === '2') {
+      if (!loadNextPage) return new Promise<Response>(resolve => { loadNextPage = resolve; });
+      return resultPage(2);
+    }
+    return resultPage(1);
+  });
+  const { view, dispose } = await openBatch(`/batch?operation=media-organize&batch=${batchId}&result=conflict`);
+  t.after(dispose);
+  const lastOnPage = view.root.findByProps({ 'data-result-unit': units[24] });
+  await act(async () => { lastOnPage.props.onClick({ currentTarget: { focus() {} } }); await settle(); });
+  await waitForRenderedText(view, '25 / 26');
+  act(() => view.root.findByProps({ 'aria-label': '放大对照 original.jpg' }).props.onClick({ currentTarget: { focus() {} } }));
+  const dialog = view.root.findByType(OrganizerConflictCompare);
+  assert.equal(dialog.props.navigation?.position, 25);
+  await act(async () => { dialog.props.navigation.onNext(); await settle(); });
+  assert.equal(view.root.findByType(OrganizerConflictCompare), dialog);
+  assert.equal(dialog.props.pair, undefined);
+  assert.equal(dialog.props.loading, true);
+  assert.equal(dialog.props.navigation.onNext, undefined);
+  assert.ok(loadNextPage);
+  await act(async () => { loadNextPage?.(resultPage(2)); await settle(); });
+  await waitForRenderedText(view, '暂时无法读取冲突');
+  assert.equal(view.root.findByType(OrganizerConflictCompare), dialog);
+  assert.equal(dialog.props.error, '暂时无法读取冲突');
+  assert.equal(dialog.props.navigation.onNext, undefined);
+  assert.equal(typeof dialog.props.navigation.onPrevious, 'function');
+  await act(async () => { dialog.props.navigation.onPrevious(); await settle(); });
+  await waitForRenderedText(view, '25 / 26');
+  assert.equal(view.root.findByType(OrganizerConflictCompare), dialog);
+  assert.equal(dialog.props.pair.source.path, `${units[24]}/original.jpg`);
+
+  await act(async () => { dialog.props.navigation.onNext(); await settle(); });
+  await waitForRenderedText(view, '暂时无法读取冲突');
+
+  failNextDetail = false;
+  await act(async () => { dialog.props.onRetry(); await settle(); });
+  await waitForRenderedText(view, '26 / 26');
+  assert.equal(dialog.props.pair, undefined);
+  assert.equal(dialog.props.navigation.onNext, undefined);
+  await act(async () => { dialog.props.navigation.onPrevious(); await settle(); });
+  await waitForRenderedText(view, '25 / 26');
+  assert.equal(view.root.findByType(OrganizerConflictCompare), dialog);
+  assert.equal(dialog.props.pair.source.path, `${units[24]}/original.jpg`);
+  assert.ok(calls.some(url => url.searchParams.get('page') === '2' && url.searchParams.get('status_filter') === 'conflict'));
 });
 
 for (const [cleanup, message] of [

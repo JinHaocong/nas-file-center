@@ -298,6 +298,18 @@
 .nfc-file-workspace-error { padding: 15px 12px; border-top: 1px solid var(--studio-line); overflow-wrap: anywhere; }
 .nfc-file-workspace-error p { margin-block: 4px 13px; }
 .nfc-file-workspace-error .nfc-console-button + .nfc-console-button { margin-inline-start: 6px; }
+.nfc-file-workspace-refresh-notice {
+  display: flex; flex: none; align-items: center; gap: 11px;
+  min-height: 54px; margin: 8px 12px 7px; padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--studio-warn-ink) 18%, var(--studio-line));
+  border-radius: 8px; color: var(--studio-warn-ink);
+  background: color-mix(in srgb, var(--studio-warn-soft) 65%, var(--studio-paper));
+  font-size: 12px;
+}
+.nfc-file-workspace-refresh-notice > div { flex: 1 1 auto; min-width: 0; }
+.nfc-file-workspace-refresh-notice > :is(svg, button) { flex: none; }
+.nfc-file-workspace-refresh-notice p { margin: 1px 0 0; color: var(--studio-muted); }
+.nfc-file-workspace-refresh-notice button[aria-disabled='true'] { opacity: .6; cursor: wait; }
 .nfc-file-workspace-entries { display: grid; gap: 24px; }
 .nfc-file-workspace-entries.is-list { gap: 0; }
 .nfc-file-workspace-entries section, .nfc-file-workspace-entries li { min-width: 0; }

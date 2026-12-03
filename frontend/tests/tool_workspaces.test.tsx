@@ -165,8 +165,15 @@ test('directory differences group the whole snapshot and paginate inside each re
   assert.equal(fold('').props['aria-expanded'], true);
   await act(async () => { view.root.findAllByType('button').find(node => node.props['aria-label'] === 'SHA256 校验 根文件.jpg')!.props.onClick({ currentTarget: null }); });
   assert.deepEqual(verify.mock.calls[0].arguments[0], { root_a: '/data/A', root_b: '/data/B', relative_path: '根文件.jpg' });
+  assert.equal(fold('').props['aria-expanded'], true);
+  assert.deepEqual(rows(), ['根文件.jpg']);
+  assert.match(JSON.stringify(view.toJSON()), /本次已校验 1 项/);
+  assert.match(JSON.stringify(view.toJSON()), /SHA256 不同/);
+  assert.equal(view.root.findAllByType('button').filter(node => node.props['aria-label'] === 'SHA256 校验 根文件.jpg').length, 0);
   act(() => view.root.findByProps({ 'data-diff-filter': 'differences' }).props.onClick());
   assert.ok(fold(''));
+  act(() => view.root.findByProps({ 'aria-label': '其他筛选' }).props.onChange({ target: { value: 'unverified' } }));
+  assert.deepEqual(rows(), []);
   assert.equal(call.mock.callCount(), 1);
 });
 

@@ -103,7 +103,7 @@ async function auditHandoff(reducedMotion) {
     assert.match(await active.innerText(), /归入最近记录/);
     const archived = page.locator('.nfc-task-mobile-history [data-task-row]').first();
     await page.waitForFunction(id => document.querySelector('.nfc-task-mobile-history [data-task-row]')?.getAttribute('data-task-row') === id, editedId);
-    assert.match(await archived.getAttribute('class'), /nfc-record-selected/);
+    assert.doesNotMatch(await archived.getAttribute('class'), /nfc-record-selected/);
     assert.equal(await oldHistory.evaluate(row => row.isConnected), true);
     assert.equal(await archived.getByRole('button', { name: /查看详情/ }).evaluate(node => node === document.activeElement), true);
     if (reducedMotion === 'reduce') assert.equal(await archived.evaluate(row => row.getAnimations().length), 0);

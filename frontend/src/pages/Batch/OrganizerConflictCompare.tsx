@@ -216,27 +216,66 @@ function ComparisonPhoto({ photo, peer, images, unit, view, held, mobile, hidden
   </section>;
 }
 
-interface CompareProps {
-  job: OrganizerJobId;
-  unit: string;
+export interface ConflictComparisonPair {
   source: MediaConflictEntry;
   target: MediaConflictEntry;
-  initialSide: ConflictImageSide;
-  opener: HTMLButtonElement;
-  onClose: () => void;
 }
 
-/** Keep both rendered frames in one comparison, with one shared view while synchronization is enabled. */
-export function OrganizerConflictCompare({ job, unit, source, target, initialSide, opener, onClose }: CompareProps) {
-  const { isMobile } = useResponsive();
-  const [active, setActive] = useState(initialSide);
-  const [linked, setLinked] = useState(true);
-  const [views, setViews] = useState({ source: fitted, target: fitted });
-  const [heldSide, setHeldSide] = useState<ConflictImageSide | null>(null);
+type PhotoControls = Pick<PhotoPanelProps, 'onHold' | 'onZoom' | 'onPan' | 'onSelect'>;
+
+/** Scope both image requests, their decoded URLs and pointer state to the current pair. */
+function ComparisonPhotos({ job, unit, pair, active, linked, views, heldSide, mobile, ...controls }: PhotoControls & {
+  job: OrganizerJobId;
+  unit: string;
+  pair: ConflictComparisonPair;
+  active: ConflictImageSide;
+  linked: boolean;
+  views: Record<ConflictImageSide, View>;
+  heldSide: ConflictImageSide | null;
+  mobile: boolean;
+}) {
   const images = {
     source: useConflictImage(job, unit, 'source'),
     target: useConflictImage(job, unit, 'target'),
   };
+  return <div className="nfc-conflict-compare-photos">
+    {sides.map(side => <ComparisonPhoto key={side} unit={unit} images={images} held={heldSide === side}
+      peer={{ side: opposite[side], entry: pair[opposite[side]] }} photo={{ side, entry: pair[side] }}
+      view={views[side]} hidden={mobile && active !== side} mobile={mobile} active={!linked && active === side}
+      {...controls} />)}
+  </div>;
+}
+
+interface CompareProps {
+  job: OrganizerJobId;
+  unit: string;
+  pair?: ConflictComparisonPair;
+  initialSide: ConflictImageSide;
+  navigation: { position?: number; total?: number; onPrevious?: () => void; onNext?: () => void };
+  loading: boolean;
+  error?: string;
+  onRetry?: () => void;
+  returnFocus: () => HTMLElement | null;
+  onClose: () => void;
+}
+
+/** Keep both rendered frames in one comparison, with one shared view while synchronization is enabled. */
+export function OrganizerConflictCompare({ job, unit, pair, initialSide, navigation, loading, error, onRetry,
+  returnFocus, onClose }: CompareProps) {
+  const { isMobile } = useResponsive();
+  const pairKey = pair ? JSON.stringify([job, unit, pair.source.path, pair.target.path]) : null;
+  const [previousPairKey, setPreviousPairKey] = useState(pairKey);
+  const [active, setActive] = useState(initialSide);
+  const [linked, setLinked] = useState(true);
+  const [views, setViews] = useState({ source: fitted, target: fitted });
+  const [heldSide, setHeldSide] = useState<ConflictImageSide | null>(null);
+  if (previousPairKey !== pairKey) {
+    // Reset geometry before displaying a different pair while keeping the dialog and link setting mounted.
+    setPreviousPairKey(pairKey);
+    setActive(initialSide);
+    setViews({ source: fitted, target: fitted });
+    setHeldSide(null);
+  }
   const view = views[active];
   const mobileShown = heldSide === active ? opposite[active] : active;
   /** Release only the pane that owns the hold; preserve the user's active side and both views. */
@@ -266,11 +305,12 @@ export function OrganizerConflictCompare({ job, unit, source, target, initialSid
       <Dialog.Content className="nfc-conflict-compare" onEscapeKeyDown={event => {
         if (heldSide !== null) { event.preventDefault(); setHeldSide(null); }
       }} onCloseAutoFocus={event => {
-        if (!opener.isConnected) return;
+        const target = returnFocus();
+        if (!target?.isConnected) return;
         event.preventDefault();
-        opener.focus({ preventScroll: true });
+        target.focus({ preventScroll: true });
       }} onKeyDown={event => {
-        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (!pair || event.ctrlKey || event.metaKey || event.altKey) return;
         if (event.key === '+' || event.key === '=' || event.key === '-' || event.key === '0') {
           event.preventDefault();
           if (event.key === '0') changeView(active, fitted);
@@ -279,31 +319,44 @@ export function OrganizerConflictCompare({ job, unit, source, target, initialSid
       }}>
         <header className="nfc-conflict-compare-heading">
           <span className="nfc-conflict-compare-icon"><Images size={22} strokeWidth={1.8} aria-hidden="true" /></span>
-          <div><Dialog.Title>对比冲突图片</Dialog.Title><Dialog.Description>{unitName}</Dialog.Description></div>
-          <ConsoleButton size="sm" className="nfc-conflict-linked" aria-pressed={linked} leadingIcon={<Link2 size={15} aria-hidden="true" />}
-            onClick={() => {
-              if (!linked) setViews(current => ({ source: current[active], target: current[active] }));
-              setLinked(!linked);
-            }}>同步缩放</ConsoleButton>
-          <Dialog.Close asChild><ConsoleButton size="sm" variant="ghost" aria-label="关闭图片对照"
-            leadingIcon={<ConsoleIcon name="x" size={18} />} /></Dialog.Close>
+          <div className="nfc-conflict-compare-title">
+            <Dialog.Title>对比冲突图片</Dialog.Title><Dialog.Description>{unitName}</Dialog.Description>
+          </div>
+          <div className="nfc-conflict-compare-heading-actions">
+            <div className="nfc-conflict-compare-navigation" role="group" aria-label="切换冲突">
+              <ConsoleButton size="sm" variant="ghost" aria-label="上一处冲突"
+                aria-disabled={!navigation.onPrevious} leadingIcon={<ConsoleIcon name="chevron-left" size={16} />}
+                onClick={navigation.onPrevious} />
+              <span aria-live="polite">{navigation.position ?? '—'} / {navigation.total ?? '—'}</span>
+              <ConsoleButton size="sm" variant="ghost" aria-label="下一处冲突"
+                aria-disabled={!navigation.onNext} leadingIcon={<ConsoleIcon name="chevron-right" size={16} />}
+                onClick={navigation.onNext} />
+            </div>
+            <ConsoleButton size="sm" className="nfc-conflict-linked" aria-pressed={linked} disabled={!pair}
+              leadingIcon={<Link2 size={15} aria-hidden="true" />} onClick={() => {
+                if (!linked) setViews(current => ({ source: current[active], target: current[active] }));
+                setLinked(!linked);
+              }}>同步缩放</ConsoleButton>
+            <Dialog.Close asChild><ConsoleButton size="sm" variant="ghost" aria-label="关闭图片对照"
+              leadingIcon={<ConsoleIcon name="x" size={18} />} /></Dialog.Close>
+          </div>
         </header>
-        {isMobile && <div className="nfc-conflict-compare-switch" role="group" aria-label="选择对照图片">
+        {pair && isMobile && <div className="nfc-conflict-compare-switch" role="group" aria-label="选择对照图片">
           {sides.map(side => <button key={side} type="button" aria-pressed={mobileShown === side} onClick={() => setActive(side)}>
             {side === 'source' ? '拟移动的图片' : '目标已有的图片'}
           </button>)}
         </div>}
-        <div className="nfc-conflict-compare-photos">
-          {sides.map(side => <ComparisonPhoto key={side} unit={unit} images={images} held={heldSide === side}
-            peer={side === 'source' ? { side: 'target', entry: target } : { side: 'source', entry: source }}
-            photo={{ side, entry: side === 'source' ? source : target }} view={views[side]}
-            hidden={isMobile && active !== side} mobile={isMobile} active={!linked && active === side}
-            onPan={changeView} onSelect={setActive} onHold={onHold} onZoom={zoom} />)}
-        </div>
+        {pair ? <ComparisonPhotos key={pairKey} job={job} unit={unit} pair={pair} active={active} linked={linked}
+          views={views} heldSide={heldSide} mobile={isMobile} onPan={changeView} onSelect={setActive} onHold={onHold} onZoom={zoom} />
+          : <div className="nfc-conflict-compare-placeholder" role={error ? 'alert' : 'status'}>
+            <ConsoleIcon name={loading ? 'image' : 'image-off'} size={23} />
+            <span>{error ?? (loading ? '正在读取冲突文件…' : '此处没有两张可对照的图片')}</span>
+            {error && onRetry && <ConsoleButton size="sm" onClick={onRetry}>重试</ConsoleButton>}
+          </div>}
         <footer className="nfc-conflict-compare-controls">
-          <small><Hand size={15} strokeWidth={1.8} aria-hidden="true" />
+          <small>{pair && <><Hand size={15} strokeWidth={1.8} aria-hidden="true" />
             {isMobile ? view.scale > 1 ? '从边缘滑动切换图片' : '左右滑动切换图片' : '拖动查看细节'} · 按住对照，松开返回
-          </small>
+          </>}</small>
           <Dialog.Close asChild><ConsoleButton variant="primary" size="sm">完成</ConsoleButton></Dialog.Close>
         </footer>
       </Dialog.Content>

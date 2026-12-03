@@ -48,10 +48,27 @@
 }
 
 .nfc-conflict-compare-heading { border-block-end: 1px solid var(--studio-line); }
-.nfc-conflict-compare-heading > div { flex: 1; min-inline-size: 0; }
+.nfc-conflict-compare-title { flex: 1; min-inline-size: 0; }
 .nfc-conflict-compare-heading h2 { margin: 0; font-size: 20px; line-height: 1.25; }
 .nfc-conflict-compare-heading p { margin: 4px 0 0; color: var(--studio-muted); font-size: 12px; overflow-wrap: anywhere; }
 .nfc-conflict-compare-heading .nfc-console-button { flex: none; }
+.nfc-conflict-compare-heading-actions, .nfc-conflict-compare-navigation { display: flex; align-items: center; }
+.nfc-conflict-compare-heading-actions { gap: 12px; }
+.nfc-conflict-compare-navigation {
+  flex: none;
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
+  background: var(--studio-paper);
+  font-variant-numeric: tabular-nums;
+}
+.nfc-conflict-compare-navigation > span {
+  min-inline-size: 40px;
+  padding-inline: 4px;
+  color: var(--studio-muted);
+  font-size: 12px;
+  text-align: center;
+  white-space: nowrap;
+}
 
 .nfc-conflict-compare .nfc-console-button {
   display: inline-flex;
@@ -88,6 +105,8 @@
 }
 
 .nfc-conflict-compare .nfc-console-button:disabled { opacity: 0.45; cursor: default; }
+.nfc-conflict-compare-navigation > .nfc-console-button { inline-size: 34px; padding: 0; }
+.nfc-conflict-compare-navigation > .nfc-console-button[aria-disabled='true'] { opacity: 0.45; cursor: default; border-color: transparent; }
 .nfc-conflict-compare :is(button, [tabindex]):focus-visible {
   outline: 2px solid var(--nfc-tint);
   outline-offset: -2px;
@@ -210,6 +229,18 @@
   text-align: center;
 }
 
+.nfc-conflict-compare-placeholder {
+  flex: 1;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  min-block-size: min(40dvh, 290px);
+  padding: 20px;
+  color: var(--studio-muted);
+  text-align: center;
+}
+
 .nfc-conflict-compare-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -276,8 +307,10 @@
     border: 0;
     border-radius: 0;
   }
-  .nfc-conflict-compare-heading { padding: max(12px, env(safe-area-inset-top)) 12px 11px; }
+  .nfc-conflict-compare-heading { flex-wrap: wrap; padding: max(12px, env(safe-area-inset-top)) 12px 11px; }
   .nfc-conflict-compare-heading h2 { font-size: 17px; }
+  .nfc-conflict-compare-heading-actions { flex: 0 0 100%; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .nfc-conflict-compare-navigation > .nfc-console-button { inline-size: 44px; min-block-size: 44px; }
   .nfc-conflict-compare-photos {
     flex: 1;
     grid-template-columns: minmax(0, 1fr);

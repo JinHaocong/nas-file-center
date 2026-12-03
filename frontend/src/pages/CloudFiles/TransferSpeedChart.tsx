@@ -1,9 +1,9 @@
 import { useEffect, useId, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 
 import { displayBytes, displaySpeed } from './presentation';
-import { speedWindowMs, transferPollMs, transferSpeedWindow, type TransferSpeedHistory } from './transferSpeedHistory';
+import { speedWindowMs, transferPollMs, transferSpeedWindow, type SpeedSample, type TransferSpeedHistory } from './transferSpeedHistory';
 
-interface Props { histories: TransferSpeedHistory; taskId: string }
+interface Props { histories: TransferSpeedHistory; taskId: string; detailSamples?: SpeedSample[] }
 
 /** Round the chart scale to 1, 2 or 5 units while keeping displayed rates in the product's byte units. */
 function scaleCeiling(maximum: number) {
@@ -21,7 +21,7 @@ function shortSpeed(bytes: number) {
 }
 
 /** Plot the active task's observed throughput; a missing interval interrupts the line. */
-export function TransferSpeedChart({ histories, taskId }: Props) {
+export function TransferSpeedChart({ histories, taskId, detailSamples }: Props) {
   const [clock, setClock] = useState(Date.now);
   const [inspection, setInspection] = useState<number | null>(null);
   const chartLabel = useId();
@@ -32,13 +32,13 @@ export function TransferSpeedChart({ histories, taskId }: Props) {
     const interval = window.setInterval(() => setClock(Date.now()), 1000);
     return () => window.clearInterval(interval);
   }, []);
-  const now = Math.max(clock, last?.at ?? 0);
-  const { segments, points, gaps, current, start } = transferSpeedWindow(task, now);
+  const lastDetail = detailSamples?.[detailSamples.length - 1];
+  const now = Math.max(clock, last?.at ?? 0, lastDetail?.at ?? 0);
+  const { segments, points, gaps, current, start, lastValue } = transferSpeedWindow(task, now, detailSamples);
   const ceiling = scaleCeiling(Math.max(2, ...points.map(point => point.speed ?? 0)));
   const x = (at: number) => 100 * (at - start) / speedWindowMs;
   const y = (speed: number) => 100 - 100 * speed / ceiling;
   const headline = current?.speed != null ? shortSpeed(current.speed) : null;
-  const lastValue = [...(task?.samples ?? [])].reverse().find(point => point.speed !== null);
   const age = lastValue ? Math.max(0, Math.floor((now - lastValue.at) / 1000)) : null;
   const updated = current ? (age !== null && age > 2 ? `${age} 秒前更新` : '刚刚更新')
     : !lastValue ? '正在等待速度数据' : `有效采样 ${age} 秒前`;
@@ -48,8 +48,9 @@ export function TransferSpeedChart({ histories, taskId }: Props) {
     !best || Math.abs(inspectedAt - point.at) < Math.abs(inspectedAt - best.at) ? point : best, undefined);
   const measured = !inGap && nearest && Math.abs(nearest.at - inspectedAt) <= transferPollMs / 2 ? nearest : null;
   const secondsAgo = Math.round((now - inspectedAt) / 1000);
-  const reading = `${secondsAgo ? `${secondsAgo} 秒前` : '现在'} · ${measured?.speed != null
-    ? displaySpeed(measured.speed, measured.estimated) : '暂无数据'}`;
+  const sampleLabel = measured?.speed != null ? displaySpeed(measured.speed, measured.estimated)
+    : inGap ? '未取得速度数据' : '暂无数据';
+  const reading = `${secondsAgo ? `${secondsAgo} 秒前` : '现在'} · ${sampleLabel}`;
   const lastRun = segments[segments.length - 1];
   const lastPoint = lastRun?.[lastRun.length - 1];
 

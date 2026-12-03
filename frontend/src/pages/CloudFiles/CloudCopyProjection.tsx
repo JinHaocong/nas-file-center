@@ -4,7 +4,7 @@ import { useQueries } from '@tanstack/react-query';
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { cloudFilesApi, type CloudEntry, type CloudFileProvider } from '../../api/cloudFiles';
-import { describeCloudFile, displayBytes } from './presentation';
+import { cloudChildPath, describeCloudFile, displayBytes } from './presentation';
 
 interface Props {
   entries: CloudEntry[];
@@ -17,11 +17,6 @@ interface Props {
 }
 
 const pageSize = 30;
-
-/** Keep literal source names intact when composing the provider's relative directory or the NAS target. */
-function childPath(parent: string, name: string) {
-  return parent ? `${parent.replace(/\/+$/, '')}/${name}` : name;
-}
 
 /** Mark only the newly chosen middle of a destination, leaving shared ancestors and trailing names quiet. */
 function ProjectedPath({ destination, previous, entry }: { destination: string; previous?: string; entry: CloudEntry }) {
@@ -52,14 +47,14 @@ function projectionCount(entries: CloudEntry[], children?: CloudEntry[]) {
 
 /** Display the native copy layout from read-only source listings, expanding deeper folders only on demand. */
 export function CloudCopyProjection({ entries, provider, remote, path, destination, previousDestination, enabled = true }: Props) {
-  const [open, setOpen] = useState<string[]>(() => entries.length === 1 && entries[0].kind === 'directory' ? [childPath(path, entries[0].name)] : []);
+  const [open, setOpen] = useState<string[]>(() => entries.length === 1 && entries[0].kind === 'directory' ? [cloudChildPath(path, entries[0].name)] : []);
   const [limits, setLimits] = useState(() => new Map<string, number>());
   const listings = useQueries({ queries: open.map(dir => ({
     queryKey: ['cloud-files', 'entries', provider, remote, dir], queryFn: () => cloudFilesApi.entries(provider, remote, dir),
     enabled, staleTime: 5000, retry: false,
   })) });
   const byPath = new Map(open.map((dir, i) => [dir, listings[i]]));
-  const selectedRoot = entries.length === 1 && entries[0].kind === 'directory' ? byPath.get(childPath(path, entries[0].name)) : undefined;
+  const selectedRoot = entries.length === 1 && entries[0].kind === 'directory' ? byPath.get(cloudChildPath(path, entries[0].name)) : undefined;
 
   /** Stop observing a collapsed folder and all of its descendants; their data stays in the query cache. */
   function toggle(dir: string) {
@@ -71,7 +66,7 @@ export function CloudCopyProjection({ entries, provider, remote, path, destinati
     const limit = limits.get(parent) ?? pageSize;
     return <ul className={root ? 'nfc-cloud-copy-selection' : 'nfc-cloud-copy-children'}>
       {rows.slice(0, limit).map(entry => {
-        const dir = childPath(parent, entry.name);
+        const dir = cloudChildPath(parent, entry.name);
         const query = byPath.get(dir);
         const directory = entry.kind === 'directory';
         const glyph = directory && query ? 'folder-open' : describeCloudFile(entry.name, directory).icon;

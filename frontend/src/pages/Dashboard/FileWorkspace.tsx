@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { TriangleAlert } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 
 import { PathBreadcrumb } from '../../components/DirectoryPicker';
@@ -36,6 +37,7 @@ import type { DirectoryItem, User } from '../../types';
 
 const pageSizes = [25, 50, 100];
 const recentLimit = 8;
+const directoryReadTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
 /** Keep the literal path, including spaces, and leave access checks to the server. */
 function directoryParameter(params: URLSearchParams) {
@@ -241,6 +243,8 @@ export function FileWorkspace() {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedEntry = useRef<HTMLButtonElement>(null);
   const scrollList = useRef<HTMLDivElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const previousListPosition = useRef<{ scope: string; failed: boolean; top: number }>();
   const multiToggleRef = useRef<HTMLButtonElement>(null);
   const focusAfterMultiToggle = useRef(false);
   const breadcrumbRef = useRef<HTMLDivElement>(null);
@@ -276,6 +280,7 @@ export function FileWorkspace() {
   const displayedRoots = currentQuery.data?.allowed_roots ??
     (lastListing.current?.owner === ownerId ? lastListing.current?.roots : undefined) ?? [];
   const awaitingListing = currentQuery.isPending || currentQuery.isPlaceholderData;
+  const refreshFailed = currentQuery.isRefetchError && !currentQuery.isPlaceholderData;
   const destination = directory ?? displayedRoots[0];
   const multi = useWorkspaceFileSelection(JSON.stringify([ownerId, destination, filter]),
     currentQuery.isSuccess && !currentQuery.isPlaceholderData ? currentQuery.data.items : undefined,
@@ -298,7 +303,7 @@ export function FileWorkspace() {
     : pendingBranch?.segments.length ? pendingBranch.segments.at(-2)?.path ?? pendingBranch.baseRoot : undefined;
   const entries = currentQuery.data?.items ?? [];
   const { workspaceHref, resumed, savePosition, arrival, paramsForDirectory } = useFileWorkspacePosition(
-    scrollList, currentQuery.isSuccess && !currentQuery.isPlaceholderData, isDesktop, ownerId, shownDirectory,
+    scrollList, Boolean(currentQuery.data) && !awaitingListing, isDesktop, ownerId, shownDirectory,
   );
   const selectedPath = arrival?.child ?? params.get('selected');
   const selection = entries.find(item => item.path === selectedPath);
@@ -306,6 +311,16 @@ export function FileWorkspace() {
   const quickLookEntries = showThumbnails && currentQuery.isSuccess && !currentQuery.isPlaceholderData
     ? entries.filter(canQuickLook) : [];
   const quickLookScope = JSON.stringify([ownerId, current, page, pageSize, filter]);
+  useLayoutEffect(() => {
+    const list = scrollList.current;
+    const previous = previousListPosition.current;
+    const scope = JSON.stringify([quickLookScope, selectingFiles]);
+    previousListPosition.current = isDesktop && list ? { scope, failed: refreshFailed, top: list.offsetTop } : undefined;
+    if (list && isDesktop && previous?.scope === scope && previous.failed !== refreshFailed && list.scrollTop > 0) {
+      // Match the scroll offset to the notice's layout change so a row already in view stays put.
+      list.scrollTop += list.offsetTop - previous.top;
+    }
+  }, [isDesktop, quickLookScope, refreshFailed, selectingFiles]);
   const quickLookPath = quickLook?.scope === quickLookScope && quickLookEntries.some(entry => entry.path === quickLook.path)
     ? quickLook.path : null;
   const reviewStart = selectingFiles ? quickLookEntries.find(entry => entry.path === selectedPath && multi.files?.has(entry.path))
@@ -313,12 +328,12 @@ export function FileWorkspace() {
   const inspectedPath = selection?.path ?? current;
   const showInspectionSheet = !isDesktop && inspectSheet !== null && inspectSheet === inspectedPath;
   const canReadOverview = Boolean(inspectedPath && !roots.includes(inspectedPath) && (!selection || selection.type === 'directory') &&
-    currentQuery.isSuccess && !currentQuery.isPlaceholderData);
+    currentQuery.data && !awaitingListing);
   const overviewRequested = canReadOverview && (isDesktop ? showDesktopInspector : showInspectionSheet);
   const directoryOverview = useQuery({
     queryKey: ['filesystem', 'directory-overview', ownerId, inspectedPath, selection?.mtime_ns],
     queryFn: () => inspectedPath ? filesystemApi.directoryOverview(inspectedPath) : null,
-    enabled: overviewRequested, retry: false, staleTime: 15_000, gcTime: 60_000,
+    enabled: overviewRequested && !refreshFailed, retry: false, staleTime: 15_000, gcTime: 60_000,
   });
   const favoriteItem = favorites.data?.items.find(item => item.path === inspectedPath);
   const currentListView = !showThumbnails || params.get('layout') !== 'grid';
@@ -583,17 +598,30 @@ export function FileWorkspace() {
   </div>;
   const search = <WorkspaceSearch key={directory ?? 'root'} initialValue={filter}
     onSearch={value => changeList(value, 1, pageSize)} />;
+
+  /** Refresh the displayed directory and the related inspector data through their existing queries. */
+  function refreshDirectory() {
+    if (currentQuery.isFetching) return;
+    const listing = currentQuery.refetch();
+    if (overviewRequested && !directoryOverview.isFetching) void directoryOverview.refetch();
+    if (overviewRequested && ownerId !== null) {
+      void queryClient.invalidateQueries({ queryKey: directoryRecentTaskKey(String(ownerId), inspectedPath) });
+    }
+    return listing;
+  }
+
+  /** Preserve keyboard focus when a successful retry removes its notice. */
+  async function retryRefresh(button?: HTMLButtonElement) {
+    const result = await refreshDirectory();
+    if (result?.isSuccess && button && document.activeElement === button) {
+      (refreshButton.current ?? multiToggleRef.current)?.focus({ preventScroll: true });
+    }
+  }
+
   const refreshControl = (
-    <button type="button" className="nfc-file-workspace-icon" aria-label="刷新目录" title="刷新目录"
+    <button ref={refreshButton} type="button" className="nfc-file-workspace-icon" aria-label="刷新目录" title="刷新目录"
       aria-disabled={currentQuery.isFetching} aria-busy={currentQuery.isFetching || undefined}
-      onClick={() => {
-        if (currentQuery.isFetching) return;
-        void currentQuery.refetch();
-        if (overviewRequested && !directoryOverview.isFetching) void directoryOverview.refetch();
-        if (overviewRequested && ownerId !== null) {
-          void queryClient.invalidateQueries({ queryKey: directoryRecentTaskKey(String(ownerId), inspectedPath) });
-        }
-      }}>
+      onClick={() => { void refreshDirectory(); }}>
       <ConsoleIcon name="refresh" size={16} />
     </button>
   );
@@ -715,6 +743,19 @@ export function FileWorkspace() {
         </aside>}
         <section className="nfc-file-workspace-center" aria-label="当前目录">
           {isDesktop && toolbar}
+          {refreshFailed && <div className="nfc-file-workspace-refresh-notice">
+            <TriangleAlert size={17} aria-hidden="true" />
+            <div role="status">
+              <strong>目录刷新失败</strong>
+              <p>{selectingFiles
+                ? `正在显示 ${directoryReadTime.format(currentQuery.dataUpdatedAt)} 的目录。已保留所选文件，刷新成功后可继续批量重命名。`
+                : `当前显示 ${directoryReadTime.format(currentQuery.dataUpdatedAt)} 读取的文件。刷新成功后可继续批量操作。`}</p>
+            </div>
+            <ConsoleButton size="sm" aria-label="重试刷新目录" aria-disabled={currentQuery.isFetching || undefined}
+              aria-busy={currentQuery.isFetching || undefined} onClick={event => retryRefresh(event?.currentTarget)}>
+              {currentQuery.isFetching ? '重试中' : '重试'}
+            </ConsoleButton>
+          </div>}
           <div className="nfc-file-workspace-list-scroll" ref={scrollList} onScroll={savePosition}
             data-folder-direction={motionEnabled ? arrival?.direction : undefined}
             tabIndex={isDesktop ? 0 : undefined} role="region" aria-label="文件列表" aria-busy={awaitingListing || undefined}>

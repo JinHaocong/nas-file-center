@@ -48,7 +48,7 @@ describe('Console v2 Task Center Radix overlays', () => {
     }
     for (const token of [
       'getTaskDeleteAvailability(task)', 'disabled={!availability.enabled || deleteMutation.isPending}',
-      'if (!getTaskDeleteAvailability(task).enabled || deleteMutation.isPending || deleteInFlight.current) return',
+      'if (!availability.enabled || deleteMutation.isPending || deleteInFlight.current) return',
       'tasksApi.deleteTask(task.id)', 'invalidateQueries',
       "queryClient.removeQueries({ queryKey: ['taskDetail', String(task.id)] })",
       "queryClient.removeQueries({ queryKey: ['taskLogs', String(task.id)] })",

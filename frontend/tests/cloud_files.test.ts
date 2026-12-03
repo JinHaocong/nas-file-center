@@ -3,9 +3,10 @@ import test from 'node:test';
 
 import { cloudFilesApi, type CloudTransfer, type CloudTransferFile } from '../src/api/cloudFiles';
 import { getStructuredApiError } from '../src/api/errors';
-import { cloudSubmissionRejected, displaySpeed, estimateOpenListSpeed, formatCloudSubmission, nativeTransferPage } from '../src/pages/CloudFiles/presentation';
+import { cloudSubmissionRejected, displaySpeed, estimateOpenListSpeed, formatCloudSubmission, latestTransferSnapshot,
+  nativeTransferPage, observeCloudReceipt, presentCloudReceipt } from '../src/pages/CloudFiles/presentation';
 
-import { observeTransferSpeeds, transferSpeedWindow } from '../src/pages/CloudFiles/transferSpeedHistory';
+import { observeTransferDetailSpeed, observeTransferSpeeds, transferSpeedWindow } from '../src/pages/CloudFiles/transferSpeedHistory';
 
 const jobId = 'rclone.example-instance.90071992547409933';
 const cloudTransfer: CloudTransfer = {
@@ -59,6 +60,67 @@ test('copy result text separates confirmed submit counts, skipped existing files
   assert.equal(formatCloudSubmission({ native_ids: [], submitted_count: 0, skipped_names: ['封面.jpg'] }),
     '已跳过 1 个已有文件');
   assert.equal(formatCloudSubmission(cloudTransfer), '复制任务已提交');
+});
+
+test('the copy receipt follows native outcomes and only links to a confirmed NAS directory', () => {
+  const receipt = { ...cloudTransfer, native_ids: ['90071992547409933'], submitted_count: 1, skipped_names: ['封面.jpg'] };
+  const running = { ...cloudTransfer, status: 'running' as const };
+  const completed = { ...cloudTransfer, status: 'completed' as const,
+    destination_directory: '/data/Download/照片 #1', completion_statistics: { files: 12, bytes: 1024 } };
+  const present = (transfer: CloudTransfer) => presentCloudReceipt(receipt,
+    observeCloudReceipt(receipt, new Map(), [{ transfer, at: 1000 }]), receipt.destination);
+  assert.equal(presentCloudReceipt(receipt, new Map(), receipt.destination).title, '已提交，等待开始');
+  assert.equal(present(running).title, '正在复制');
+  const outcome = present(completed);
+  assert.equal(outcome.title, '复制完成');
+  assert.equal(outcome.directory, completed.destination_directory);
+  assert.equal(outcome.description, '已复制 12 个文件 · 1.00 KB');
+  assert.equal(outcome.skipped, '已跳过 1 个已有文件');
+  assert.equal(present({ ...completed, destination_directory: undefined }).directory, undefined);
+  const failed = present({ ...running, status: 'failed', error: '读取超时' });
+  assert.deepEqual([failed.title, failed.tone, failed.description], ['复制未完成', 'error', '读取超时']);
+  const copied: CloudTransferFile = { name: '片段 02.mp4', status: 'completed', progress: 100, bytes: 1024, total_bytes: 1024, speed: null };
+  assert.equal(present({ ...running, status: 'failed', error: '读取超时', files: [copied] }).description,
+    '读取超时 · 已复制的文件仍在 NAS');
+  const skipped = presentCloudReceipt({ native_ids: [], submitted_count: 0, skipped_names: ['封面.jpg'] }, new Map(), receipt.destination);
+  assert.equal(skipped.title, '已跳过 1 个已有文件');
+  assert.equal(skipped.directory, undefined);
+  const observedCompletion = observeCloudReceipt(receipt, new Map(), [{ transfer: completed, at: 1000 }]);
+  const lostDirectory = observeCloudReceipt(receipt, observedCompletion, [{ transfer: { ...completed, destination_directory: undefined }, at: 2000 }]);
+  assert.equal(presentCloudReceipt(receipt, lostDirectory, receipt.destination).directory, undefined);
+  assert.equal(presentCloudReceipt({ ...receipt, error: '部分不确定' }, observedCompletion, receipt.destination).tone, 'warning');
+  assert.equal(latestTransferSnapshot(running, receipt), running);
+  assert.equal(latestTransferSnapshot(completed, running), completed);
+  assert.equal(latestTransferSnapshot(completed, { ...completed, destination_directory: undefined }, 1000, 2000).destination_directory, undefined);
+  assert.equal(latestTransferSnapshot(completed, { ...completed, destination_directory: undefined }, 2000, 1000), completed);
+  assert.equal(latestTransferSnapshot(completed, { ...completed, status: 'unknown' }, 1000, 2000).status, 'unknown');
+  assert.equal(latestTransferSnapshot(running, { ...completed, id: 'other' }), running);
+});
+
+test('the receipt tracks every accepted native task and opens the actual failed task', () => {
+  const firstNativeId = '90071992547409933';
+  const secondNativeId = '90071992547409934';
+  const receipt = { ...cloudTransfer, provider: 'openlist' as const, id: 'openlist.' + firstNativeId,
+    native_ids: [firstNativeId, secondNativeId], submitted_count: 2 };
+  const first = { ...receipt, native_ids: [firstNativeId], names: ['甲.pdf'], status: 'completed' as const,
+    destination_directory: receipt.destination };
+  const second = { ...first, id: 'openlist.' + secondNativeId, native_ids: [secondNativeId], names: ['乙.pdf'] };
+  let batch = observeCloudReceipt(receipt, new Map(), [{ transfer: first, at: 2000 }]);
+  assert.equal(presentCloudReceipt(receipt, batch, receipt.destination).title, '复制状态待确认');
+  const failed = { ...second, status: 'failed' as const, error: '读取超时' };
+  batch = observeCloudReceipt(receipt, batch, [{ transfer: failed, at: 4000 }]);
+  batch = observeCloudReceipt(receipt, batch, [{ transfer: second, at: 3000 }]);
+  const outcome = presentCloudReceipt(receipt, batch, receipt.destination);
+  assert.equal(outcome.title, '复制未完成');
+  assert.equal(outcome.taskId, second.id);
+  assert.match(outcome.description ?? '', /乙\.pdf.*读取超时/);
+  const allCompleted = observeCloudReceipt(receipt, batch, [{ transfer: second, at: 5000 }]);
+  assert.equal(presentCloudReceipt(receipt, allCompleted, receipt.destination).title, '复制完成');
+  assert.equal(presentCloudReceipt({ ...receipt, error: '部分未确认' }, allCompleted, receipt.destination).tone, 'warning');
+
+  const rclone = { ...cloudTransfer, submitted_count: 2 };
+  const foreign = { ...rclone, id: `rclone.other-instance.${secondNativeId}`, native_ids: [secondNativeId], status: 'completed' as const };
+  assert.equal(observeCloudReceipt(rclone, new Map(), [{ transfer: foreign, at: 3000 }]).size, 0);
 });
 
 test('only a known pre-submit copy failure permits the same selection to be retried immediately', async context => {
@@ -138,4 +200,25 @@ test('a partial provider outage leaves independent estimates visible and breaks 
   assert.equal(recovered.gaps.length, 1);
   history = observeTransferSpeeds(history, { items: [openlist] }, 64000);
   assert.deepEqual(history.get(openlist.id)?.samples.map(sample => sample.at), [64000]);
+});
+
+test('fresh detail observations can fill a list gap once without replacing a valid zero sample', () => {
+  const running = { ...cloudTransfer, status: 'running' as const };
+  let history = observeTransferSpeeds(new Map(), { items: [{ ...running, speed: 0 }] }, 1100);
+  history = observeTransferSpeeds(history, null, 1300);
+  history = observeTransferSpeeds(history, { items: [running] }, 4100);
+  history = observeTransferSpeeds(history, { items: [running] }, 7100);
+  const oldDetail = observeTransferDetailSpeed(new Map(), { ...running, speed: 128 }, 1500);
+  const detail = observeTransferDetailSpeed(oldDetail, { ...running, speed: 256 }, 4250);
+  const result = transferSpeedWindow(history.get(jobId), 7100, detail.get(jobId)?.samples);
+  assert.deepEqual(result.points.map(point => [point.at, point.speed]), [[1100, 0], [4250, 256], [7100, null]]);
+  assert.equal(result.gaps.length, 1);
+  assert.equal(result.current, null);
+  const secondId = 'rclone.example-instance.90071992547409934';
+  const otherDetail = observeTransferDetailSpeed(detail, { ...running, id: secondId, speed: 512 }, 7150);
+  const noSpeed = observeTransferDetailSpeed(otherDetail, { ...running, speed: null }, 7200);
+  assert.deepEqual(noSpeed.get(jobId)?.samples.map(sample => sample.speed), [128, 256]);
+  assert.equal(noSpeed.get(secondId)?.samples[0].speed, 512);
+  assert.equal(observeTransferDetailSpeed(noSpeed, { ...running, status: 'completed' }, 7250).has(jobId), false);
+  assert.equal(observeTransferDetailSpeed(noSpeed, { ...running, speed: null }, 50000).size, 0);
 });
