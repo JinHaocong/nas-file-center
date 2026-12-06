@@ -75,7 +75,9 @@ from app.workflows.schema import (
     WorkflowRollbackRequest,
     WorkflowUpdateRequest,
 )
-from app.workflows.quick_run import QuickWorkflowRunRequest, enqueue_workflow_quick_run
+from app.workflows.quick_run import (
+    QuickWorkflowIndexRequest, QuickWorkflowRunRequest, enqueue_workflow_index, enqueue_workflow_quick_run,
+)
 
 
 router = APIRouter(prefix="/api", tags=["file-center"], dependencies=[Depends(get_current_user)])
@@ -2461,6 +2463,19 @@ def confirm_workflow_quick_run(
 ):
     service = request.app.state.service
     return enqueue_workflow_quick_run(
+        service.SessionLocal, service.settings, actor_id=current_user.id, workflow_id=workflow_id, payload=payload,
+    )
+
+
+@router.post("/workflows/{workflow_id}/quick-run/index", status_code=202)
+def confirm_workflow_index(
+    request: Request,
+    workflow_id: int,
+    payload: QuickWorkflowIndexRequest,
+    current_user: User = Depends(get_current_user),
+):
+    service = request.app.state.service
+    return enqueue_workflow_index(
         service.SessionLocal, service.settings, actor_id=current_user.id, workflow_id=workflow_id, payload=payload,
     )
 

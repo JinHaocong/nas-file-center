@@ -14,11 +14,98 @@ import { RevisionDrawer } from '../src/components/workflows/RevisionDrawer';
 import { StepList } from '../src/components/workflows/StepList';
 import { useWorkflowRunActivity, WorkflowRunActivityProvider } from '../src/components/workflows/WorkflowRunActivity';
 import { WorkflowRunReceiptBody } from '../src/components/workflows/WorkflowRunReceipt';
+import { WorkflowQuickRunSheet } from '../src/components/workflows/WorkflowQuickRunSheet';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { WorkflowBuilderPage } from '../src/pages/Workflows/WorkflowBuilder';
 
 import type { TaskDetail } from '../src/types/task';
-import type { WorkflowQuickRunResult, WorkflowRevisionResponse, WorkflowStep } from '../src/types/workflow';
+import type { WorkflowListItem, WorkflowQuickRunResult, WorkflowRevisionResponse, WorkflowStep } from '../src/types/workflow';
+
+test('quick run indexes the reviewed scope, restores its receipt and waits for approval of the new preview', async t => {
+  const directory = '/data/Download/摄影素材';
+  const indexDirectory = '/data/Download';
+  const id = '9007199254740994';
+  const digest = 'a'.repeat(64);
+  const workflow: WorkflowListItem = { id: 3, name: '刷新时间戳', description: '', mode: 'file',
+    current_revision: 9, is_builtin: false, created_by_user_id: 1, archived_at: null, created_at: '', updated_at: '' };
+  let status: TaskDetail['status'] = 'running';
+  const requests: Array<{ endpoint: string; body: unknown }> = [];
+  t.mock.method(authApi, 'getMe', async () => ({ id: 14, username: 'demo', role: 'admin' }));
+  const sheets = require('../src/components/ui/ConsoleSheet') as typeof import('../src/components/ui/ConsoleSheet');
+  t.mock.method(sheets, 'ConsoleSheet', ({ open, children, footer }: React.ComponentProps<typeof sheets.ConsoleSheet>) =>
+    open ? <section>{children}<footer>{footer}</footer></section> : null);
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    if (input === '/api/settings') return Response.json({ allow_mutation: true });
+    if (input === '/api/tasks/' + id) return Response.json({ id, job_type: 'index-root', status,
+      progress: { current: 820, total: 0, percent: null, message: null }, payload: { root: indexDirectory },
+      error: status === 'failed' ? '目录不可读取' : null });
+    requests.push({ endpoint: input, body: JSON.parse(String(init?.body)) });
+    if (input.endsWith('/preview')) {
+      return status === 'completed' ? Response.json({ workflow_id: '3', workflow_revision: 9,
+        workflow_mode: 'file', compile_digest: digest, planned_operations_count: 38,
+        file_summary: { directory, operation_counts: { touch: 38 } }, items: [], total_pages: 1 })
+        : Response.json({ error: { code: 'WORKFLOW_DIRECTORY_NOT_INDEXED', message: '请先建立文件索引',
+          details: { directory, index_directory: indexDirectory } } }, { status: 422 });
+    }
+    if (input.endsWith('/quick-run/index')) return Response.json({ job_id: id, index_directory: indexDirectory });
+    if (input.endsWith('/quick-run')) return Response.json({ job_id: '9007199254740995' });
+    throw new Error('Unexpected endpoint: ' + input);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {} });
+  let update!: (open: boolean) => void;
+  function Driver() {
+    const [open, setOpen] = useState(true);
+    update = setOpen;
+    return <WorkflowQuickRunSheet open={open} onClose={() => setOpen(false)}
+      directory={open ? directory : undefined} workflow={open ? workflow : undefined} />;
+  }
+  let view!: ReactTestRenderer;
+  t.after(() => { act(() => view?.unmount()); client.clear(); Reflect.deleteProperty(globalThis, 'document'); });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter><QueryClientProvider client={client}>
+      <ConsoleToastProvider><AuthProvider><Driver /></AuthProvider></ConsoleToastProvider>
+    </QueryClientProvider></MemoryRouter>);
+  });
+  const button = (label: string) => view.root.findAllByType('button').find(node => node.findAllByType('span')
+    .some(child => child.props.className === 'nfc-console-button-label' && child.children.join('') === label));
+  /** Flush query notifications until the drawer advances to the expected stage. */
+  async function findButton(label: string, requireEnabled = false) {
+    for (let attempt = 0; attempt < 50 && (!button(label) || (requireEnabled && button(label)?.props.disabled)); attempt++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    }
+    assert.ok(button(label), label);
+    return button(label)!;
+  }
+  const start = await findButton('建立索引并预览');
+  assert.deepEqual(requests.map(item => item.endpoint), ['/api/workflows/3/preview']);
+  assert.match(JSON.stringify(view.toJSON()), /索引范围.*\/data\/Download/);
+  await act(async () => { start.props.onClick(); start.props.onClick(); });
+  await findButton('正在建立索引');
+  assert.deepEqual(requests.filter(item => item.endpoint.endsWith('/index')), [
+    { endpoint: '/api/workflows/3/quick-run/index', body: { revision: 9, directory, index_directory: indexDirectory } },
+  ]);
+  act(() => button('收起')!.props.onClick());
+  act(() => update(true));
+  await findButton('正在建立索引');
+  status = 'failed';
+  await act(async () => { await client.refetchQueries({ queryKey: ['workflow-quick-run-index-task'] }); });
+  const retry = await findButton('重试索引');
+  assert.match(JSON.stringify(view.toJSON()), /目录不可读取/);
+  status = 'running';
+  await act(async () => { retry.props.onClick(); });
+  await findButton('正在建立索引');
+  status = 'completed';
+  await act(async () => { await client.refetchQueries({ queryKey: ['workflow-quick-run-index-task'] }); });
+  const confirm = await findButton('确认执行', true);
+  assert.equal(confirm.props.disabled, false);
+  assert.match(JSON.stringify(view.toJSON()), /索引已完成/);
+  assert.equal(requests.filter(item => item.endpoint.endsWith('/quick-run')).length, 0);
+  await act(async () => { confirm.props.onClick(); });
+  const confirmation = requests.find(item => item.endpoint.endsWith('/quick-run'));
+  assert.ok(confirmation);
+  assert.equal((confirmation.body as { expected_compile_digest: string }).expected_compile_digest, digest);
+});
 
 test('workflow steps open individually and follow a step through reordering', t => {
   const scan: WorkflowStep = { id: 'scan', type: 'scan', root_ids: [1] };

@@ -21,6 +21,7 @@ class FileRunScope:
     relative_path: str
     device: int
     inode: int
+    index_directory: str | None = None
 
 
 def descendants(column: InstrumentedAttribute[str], path: str) -> ColumnElement[bool]:
@@ -39,22 +40,20 @@ def require_current_source_parents(paths: Iterable[str], scope: FileRunScope) ->
             raise WorkflowValidationError(
                 "索引中的源目录已变化，请刷新索引后重新预览",
                 code="WORKFLOW_DIRECTORY_STALE",
-                details={"directory": str(parent)},
+                details={"directory": str(scope.directory), "stale_directory": str(parent),
+                         **({"index_directory": scope.index_directory} if scope.index_directory else {})},
                 status_code=409,
             ) from exc
 
 
-def resolve_file_run_scope(
-    session: Session,
+def require_file_run_directory(
     requested: str,
     *,
-    roots: list[IndexRoot],
-    allowed_roots: Iterable[str],
-    protected_roots: Iterable[str],
+    allowed_roots: Iterable[str | Path],
+    protected_roots: Iterable[str | Path],
     excluded_names: Iterable[str],
-    pinned_root_ids: list[int] | None,
-) -> FileRunScope:
-    """Resolve a directory in the most specific index without modifying the saved scan step."""
+) -> tuple[Path, os.stat_result]:
+    """Validate the same literal directory for preview and index confirmation."""
     directory = Path(requested)
     if (not directory.is_absolute() or requested.startswith("//") or "\0" in requested
             or os.path.normpath(requested) != requested):
@@ -77,6 +76,37 @@ def resolve_file_run_scope(
     if (any(directory.is_relative_to(Path(path).resolve()) for path in protected_roots)
             or any(part.casefold() in excluded or part.casefold().startswith(".nfc-") for part in directory.parts)):
         raise WorkflowValidationError("不能对受保护目录运行工作流", code="WORKFLOW_DIRECTORY_FORBIDDEN")
+    return directory, info
+
+
+def file_run_index_directory(directory: Path, roots: list[IndexRoot]) -> Path | None:
+    """Reuse a covering root and avoid taking ownership of a separate nested index."""
+    paths = [Path(root.root) for root in roots]
+    target = max((root for root in paths if directory.is_relative_to(root)),
+                 key=lambda root: len(root.parts), default=directory)
+    # IndexedPath keys are globally unique by absolute path. Rebuilding a parent
+    # with a separate child index would move the child's entries to the parent.
+    if any(root != target and root.is_relative_to(target) for root in paths):
+        return None
+    return target
+
+
+def resolve_file_run_scope(
+    session: Session,
+    requested: str,
+    *,
+    roots: list[IndexRoot],
+    allowed_roots: Iterable[str | Path],
+    protected_roots: Iterable[str | Path],
+    excluded_names: Iterable[str],
+    pinned_root_ids: list[int] | None,
+) -> FileRunScope:
+    """Resolve a directory in the most specific index without modifying the saved scan step."""
+    directory, info = require_file_run_directory(
+        requested, allowed_roots=allowed_roots, protected_roots=protected_roots, excluded_names=excluded_names,
+    )
+    target = file_run_index_directory(directory, roots) if pinned_root_ids is None else None
+    index_directory = str(target) if target else None
 
     candidates = [root for root in roots if directory.is_relative_to(Path(root.root))
                   and (pinned_root_ids is None or root.id in pinned_root_ids)]
@@ -86,7 +116,7 @@ def resolve_file_run_scope(
             continue
         relative = directory.relative_to(root.root).as_posix()
         if relative == ".":
-            return FileRunScope(directory, root, "", info.st_dev, info.st_ino)
+            return FileRunScope(directory, root, "", info.st_dev, info.st_ino, index_directory)
         indexed = session.scalar(select(IndexedPath.id).where(
             IndexedPath.root_key == root.root,
             or_(
@@ -95,9 +125,11 @@ def resolve_file_run_scope(
             ),
         ).limit(1))
         if indexed is not None:
-            return FileRunScope(directory, root, relative, info.st_dev, info.st_ino)
+            return FileRunScope(directory, root, relative, info.st_dev, info.st_ino, index_directory)
 
     raise WorkflowValidationError(
-        "本次执行目录尚未被索引，请先在文件索引中完成索引或刷新", code="WORKFLOW_DIRECTORY_NOT_INDEXED",
-        details={"directory": requested},
+        ("本次执行目录尚未被索引，请先在文件索引中完成索引或刷新" if index_directory or pinned_root_ids is not None
+         else "本次目录涉及独立的子目录索引，请选择具体的已登记目录或检查文件索引"),
+        code="WORKFLOW_DIRECTORY_NOT_INDEXED",
+        details={"directory": requested, **({"index_directory": index_directory} if index_directory else {})},
     )

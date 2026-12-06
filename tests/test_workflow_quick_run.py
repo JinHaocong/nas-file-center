@@ -76,6 +76,114 @@ def _take_lease(service: FileCenterService) -> str:
     return worker
 
 
+def test_quick_run_index_confirmation_reuses_job_and_keeps_file_execution_separate(workflow_test_env):
+    env = workflow_test_env
+    service = env["service"]
+    service.settings.allow_mutation = True
+    workflow_id = _workflow(env)
+    directory = Path(env["media"]) / "new-directory"
+    directory.mkdir()
+    source = directory / "movie-new.mkv"
+    source.write_bytes(b"original")
+    original_mtime = source.stat().st_mtime_ns
+    root = str(env["media"])
+    endpoint = f"/api/workflows/{workflow_id}"
+    admin = env["admin_client"]
+    request = {"revision": 1, "runtime_inputs": {"directory": str(directory)}}
+    missing = admin.post(endpoint + "/preview", json=request)
+    assert missing.json()["error"]["code"] == "WORKFLOW_DIRECTORY_NOT_INDEXED"
+    assert missing.json()["error"]["details"]["index_directory"] == root
+
+    approved = {"revision": 1, "directory": str(directory), "index_directory": root}
+    denied = admin.post(endpoint + "/quick-run/index", json={**approved, "index_directory": str(directory)})
+    assert denied.status_code == 409
+    queued = admin.post(endpoint + "/quick-run/index", json=approved)
+    assert queued.status_code == 202, queued.text
+    job_id = queued.json()["job_id"]
+    assert isinstance(job_id, str)
+    assert queued.json()["index_directory"] == root
+    assert admin.post(endpoint + "/quick-run/index", json=approved).json() == queued.json()
+    task = admin.get(f"/api/tasks/{job_id}").json()
+    assert task["id"] == job_id and task["job_type"] == "index-root"
+
+    assert _process(service, job_id, _take_lease(service))
+    preview = admin.post(endpoint + "/preview", json=request)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["planned_operations_count"] == 1
+    assert source.read_bytes() == b"original" and source.stat().st_mtime_ns == original_mtime
+    assert not source.with_name("archived-new.mkv").exists()
+    with service.SessionLocal() as session:
+        assert session.scalar(select(func.count(BatchPlan.id))) == 0
+        assert session.scalar(select(func.count(WorkJob.id))) == 1
+
+
+def test_quick_run_index_confirms_only_safe_literals_without_overwriting_child_index(workflow_test_env):
+    env = workflow_test_env
+    env["service"].settings.allow_mutation = True
+    workflow_id = _workflow(env)
+    endpoint = f"/api/workflows/{workflow_id}/quick-run/index"
+    admin = env["admin_client"]
+    sandbox = Path(env["media"]).parent
+    outside = sandbox / "fresh"
+    outside.mkdir()
+    folder = outside / "child"
+    folder.mkdir()
+    symlink = sandbox / "alias"
+    symlink.symlink_to(outside, target_is_directory=True)
+    protected = outside / ".git"
+    protected.mkdir()
+    for target in (symlink, protected):
+        response = admin.post(endpoint, json={"revision": 1, "directory": str(target), "index_directory": str(target)})
+        assert response.status_code == 422
+    response = admin.post(endpoint, json={"revision": 1, "directory": str(folder), "index_directory": str(folder)})
+    assert response.status_code == 202, response.text
+    overlaps = admin.post(endpoint, json={"revision": 1, "directory": str(outside), "index_directory": str(outside)})
+    assert overlaps.status_code == 409 and overlaps.json()["error"]["code"] == "WORKFLOW_INDEX_ROOT_OVERLAP"
+
+
+def test_quick_run_index_adopts_an_existing_task_without_losing_its_exact_id(workflow_test_env):
+    env = workflow_test_env
+    service = env["service"]
+    service.settings.allow_mutation = True
+    workflow_id = _workflow(env)
+    directory = str(env["media"])
+    job_id = 9_007_199_254_740_993
+    with service.SessionLocal.begin() as session:
+        session.add(WorkJob(id=job_id, kind="index-root", status="running",
+                            state_json=json.dumps({"root": directory, "schedule_run_id": "55"})))
+
+    admin = env["admin_client"]
+    path = f"/api/workflows/{workflow_id}/quick-run/index"
+    response = admin.post(path, json={"revision": 1, "directory": directory, "index_directory": directory})
+    assert response.status_code == 202 and response.json()["job_id"] == str(job_id)
+    task = admin.get(f"/api/tasks/{job_id}").json()
+    assert task["id"] == str(job_id) and task["payload"]["schedule_run_id"] == "55"
+    with service.SessionLocal() as session:
+        assert session.scalar(select(func.count(WorkJob.id))) == 1
+
+
+def test_quick_run_index_rejects_replaced_root_before_scanning(workflow_test_env):
+    env = workflow_test_env
+    service = env["service"]
+    service.settings.allow_mutation = True
+    workflow_id = _workflow(env)
+    directory = Path(env["media"]).parent / "new-index"
+    directory.mkdir()
+    admin = env["admin_client"]
+    endpoint = f"/api/workflows/{workflow_id}/quick-run/index"
+    response = admin.post(endpoint, json={"revision": 1, "directory": str(directory), "index_directory": str(directory)})
+    assert response.status_code == 202, response.text
+    job_id = response.json()["job_id"]
+    directory.rename(directory.with_name("original-index"))
+    directory.mkdir()
+    (directory / "movie-replacement.mkv").write_text("replacement")
+    assert not _process(service, job_id, _take_lease(service))
+    task = admin.get(f"/api/tasks/{job_id}").json()
+    assert task["status"] == "failed" and "索引目录已变化" in task["error"]
+    with service.SessionLocal() as session:
+        assert not session.scalar(select(IndexedPath).where(IndexedPath.root_key == str(directory)))
+
+
 @pytest.mark.parametrize("mtime_ns", [None, 1_600_000_000_000_000_000])
 def test_quick_run_touch_uses_the_requested_time_instead_of_the_frozen_source(workflow_test_env, mtime_ns):
     env = workflow_test_env

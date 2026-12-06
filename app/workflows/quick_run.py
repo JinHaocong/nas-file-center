@@ -11,12 +11,15 @@ from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
-from app.models import BatchPlan, BatchPlanItem, User, Workflow, WorkflowRevision, WorkJob, utcnow
+from app.filters.excludes import DEFAULT_EXCLUDE_DIR_NAMES
+from app.job_queue import enqueue_index_work
+from app.models import BatchPlan, BatchPlanItem, FilterPolicy, IndexRoot, User, Workflow, WorkflowRevision, WorkJob, utcnow
 from app.tasks.context import JobContext
 from app.tasks.handlers_base import TaskHandler, register_handler
 from app.tasks.logging import log_task_event
-from app.tasks.state_machine import JobLeaseLost
+from app.tasks.state_machine import JobLeaseLost, TERMINAL_STATES
 from app.workflows.errors import RecipeRevisionNotFoundError, WorkflowArchivedError, WorkflowError, WorkflowNotFoundError
+from app.workflows.runtime_scope import file_run_index_directory, require_file_run_directory
 from app.workflows.schema import WorkflowGeneratePlanRequest
 
 QUICK_RUN_KIND = "workflow-quick-run"
@@ -30,13 +33,11 @@ _PHASES = {
 }
 
 
-class QuickWorkflowRunRequest(BaseModel):
+class QuickWorkflowDirectoryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     revision: int = Field(strict=True, ge=1)
     directory: str = Field(min_length=1, max_length=4096)
-    expected_compile_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
-    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")
 
     @field_validator("directory")
     @classmethod
@@ -44,6 +45,15 @@ class QuickWorkflowRunRequest(BaseModel):
         if not Path(value).is_absolute() or "\x00" in value or os.path.normpath(value) != value:
             raise ValueError("请选择有效的目录路径")
         return value
+
+
+class QuickWorkflowRunRequest(QuickWorkflowDirectoryRequest):
+    expected_compile_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")
+
+
+class QuickWorkflowIndexRequest(QuickWorkflowDirectoryRequest):
+    index_directory: str = Field(min_length=1, max_length=4096)
 
 
 class QuickWorkflowRunError(WorkflowError):
@@ -88,6 +98,62 @@ def _revision(session: Session, workflow_id: int, revision_number: int) -> Workf
 
 def _checkpoint(phase: str, **data: str) -> dict:
     return {"schema_version": 1, "phase": phase, **data}
+
+
+def enqueue_workflow_index(
+    sessions: sessionmaker,
+    settings: Settings,
+    *,
+    actor_id: int,
+    workflow_id: int,
+    payload: QuickWorkflowIndexRequest,
+) -> dict[str, str]:
+    """Index only the approved directory or its existing root, without queueing workflow execution."""
+    with sessions() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        _authorize_actor(session, actor_id, settings)
+        _revision(session, workflow_id, payload.revision)
+        policy = session.get(FilterPolicy, 1)
+        excludes = DEFAULT_EXCLUDE_DIR_NAMES
+        if policy:
+            try:
+                custom = json.loads(policy.exclude_dir_names_json or "[]")
+            except (ValueError, TypeError):
+                custom = []
+            if isinstance(custom, list):
+                excludes = (*excludes, *(name for name in custom if isinstance(name, str)))
+        protected = (settings.config_dir, settings.quarantine_root)
+        directory, _ = require_file_run_directory(
+            payload.directory, allowed_roots=settings.allowed_roots, protected_roots=protected,
+            excluded_names=excludes,
+        )
+        target = file_run_index_directory(directory, list(session.scalars(select(IndexRoot))))
+        if target is None:
+            raise QuickWorkflowRunError("范围内有独立的子目录索引，请改选具体的子目录",
+                                       code="WORKFLOW_INDEX_ROOT_OVERLAP", status_code=409)
+        if str(target) != payload.index_directory:
+            raise QuickWorkflowRunError("索引范围已变化，请重新预览", code="WORKFLOW_INDEX_SCOPE_CHANGED",
+                                       details={"directory": str(directory), "index_directory": str(target)}, status_code=409)
+        target, info = require_file_run_directory(
+            str(target), allowed_roots=settings.allowed_roots, protected_roots=protected, excluded_names=excludes,
+        )
+        if Path(settings.config_dir).resolve().is_relative_to(target):
+            raise QuickWorkflowRunError("索引范围包含应用配置目录，请选择更具体的目录",
+                                       code="WORKFLOW_INDEX_ROOT_OVERLAP", status_code=409)
+        state = case((func.json_valid(WorkJob.state_json) == 1, WorkJob.state_json), else_="{}")
+        job = session.scalar(select(WorkJob).where(
+            WorkJob.kind == "index-root", WorkJob.status.not_in(TERMINAL_STATES),
+            func.json_extract(state, "$.root") == str(target),
+        ).order_by(WorkJob.id).limit(1))
+        binding: dict[str, bool | list[int]] = {"workflow_index_preparation": True}
+        if job is None:
+            job = enqueue_index_work(session, settings, root=str(target)).work_job
+            binding["workflow_index_identity"] = [info.st_dev, info.st_ino]
+        # Tag both an existing and a newly queued task so its public ID stays exact.
+        job.state_json = json.dumps({**_json_object(job.state_json), **binding}, ensure_ascii=False)
+        result = {"job_id": str(job.id), "index_directory": str(target)}
+        session.commit()
+        return result
 
 
 def enqueue_workflow_quick_run(

@@ -1,4 +1,4 @@
-import { getStructuredApiError } from '../../api/errors';
+import { getStructuredApiError, type StructuredApiError } from '../../api/errors';
 
 import { isSqliteId, sqliteIdText } from '../../utils/sqliteId';
 
@@ -11,9 +11,58 @@ export interface QuickRunSelection {
   directory: string;
 }
 
+export interface QuickRunIndexReceipt {
+  selection: QuickRunSelection;
+  indexDirectory: string;
+  jobId: string;
+}
+
 const digestPattern = /^[0-9a-f]{64}$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const pending = new Map<string, WorkflowQuickRunRequest>();
+const indexReceipts = new Map<string, QuickRunIndexReceipt>();
+
+/** Check that the proposed index covers exactly the selected directory or one of its ancestors. */
+function indexCoversDirectory(indexDirectory: unknown, directory: string): indexDirectory is string {
+  return typeof indexDirectory === 'string' && indexDirectory.startsWith('/') &&
+    (directory === indexDirectory || directory.startsWith(indexDirectory.replace(/\/$/, '') + '/'));
+}
+
+/** Offer indexing only when the service bound its recommendation to this run's directory. */
+export function quickRunIndexScope(issue: StructuredApiError | null, selection: QuickRunSelection | null) {
+  if (!selection || (issue?.code !== 'WORKFLOW_DIRECTORY_NOT_INDEXED' && issue?.code !== 'WORKFLOW_DIRECTORY_STALE') ||
+      issue.details?.directory !== selection.directory) return null;
+  const scope: unknown = issue.details.index_directory;
+  return indexCoversDirectory(scope, selection.directory) ? scope : null;
+}
+
+/** Restore a saved index receipt when reopening the same launcher in the current tab. */
+export function readQuickRunIndex(launcher: string): QuickRunIndexReceipt | null {
+  const remembered = indexReceipts.get(launcher);
+  if (remembered) return remembered;
+  try {
+    const receipt: Partial<QuickRunIndexReceipt> | null =
+      JSON.parse(sessionStorage.getItem('nfc:workflow-index:' + launcher) ?? 'null');
+    const selection = receipt?.selection;
+    if (selection && typeof selection.directory === 'string' &&
+        typeof selection.workflowId === 'string' && isSqliteId(selection.workflowId) &&
+        Number.isSafeInteger(selection.revision) && selection.revision > 0 &&
+        typeof receipt?.jobId === 'string' && isSqliteId(receipt.jobId) &&
+        indexCoversDirectory(receipt.indexDirectory, selection.directory)) return receipt as QuickRunIndexReceipt;
+  } catch { /* In-memory receipts still work when browser storage is unavailable. */ }
+  return null;
+}
+
+/** Keep the latest index receipt for an account and launch context, or discard it on a scope change. */
+export function rememberQuickRunIndex(launcher: string, receipt: QuickRunIndexReceipt | null) {
+  const key = 'nfc:workflow-index:' + launcher;
+  if (receipt) indexReceipts.set(launcher, receipt);
+  else indexReceipts.delete(launcher);
+  try {
+    if (receipt) sessionStorage.setItem(key, JSON.stringify(receipt));
+    else sessionStorage.removeItem(key);
+  } catch { /* The in-memory receipt covers this tab. */ }
+}
 
 /** Accept a review only if it describes the requested version, directory and usable plan. */
 export function getReviewedQuickRun(selection: QuickRunSelection | null, preview?: WorkflowPreviewResponse) {

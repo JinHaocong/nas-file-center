@@ -15,6 +15,8 @@ import {
   WorkflowPreviewResponse,
   WorkflowQuickRunRequest,
   WorkflowQuickRunResponse,
+  WorkflowQuickRunIndexRequest,
+  WorkflowQuickRunIndexResponse,
   WorkflowQuickRunResult,
   WorkflowGeneratePlanRequest,
   WorkflowGeneratePlanResponse,
@@ -99,6 +101,10 @@ export const workflowApi = {
   /** Queue an explicitly reviewed file workflow with a stable request token. */
   quickRun: (id: string, data: WorkflowQuickRunRequest): Promise<WorkflowQuickRunResponse> =>
     api.post<WorkflowQuickRunResponse>(`/api/workflows/${encodeURIComponent(id)}/quick-run`, data),
+
+  /** Index the reviewed scope before rebuilding the quick-run preview. */
+  indexForQuickRun: (id: string, data: WorkflowQuickRunIndexRequest): Promise<WorkflowQuickRunIndexResponse> =>
+    api.post<WorkflowQuickRunIndexResponse>(`/api/workflows/${encodeURIComponent(id)}/quick-run/index`, data),
 
   /** Read committed results and one page of failed operations for the confirmed run. */
   getQuickRunResult: (jobId: string, page: number) => api.get<WorkflowQuickRunResult | null>(

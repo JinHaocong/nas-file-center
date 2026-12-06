@@ -28,7 +28,7 @@ from app.tasks.sync import sync_batch_plan_status, sync_scan_job_status
 from app.workflows.quick_run import QUICK_RUN_KIND
 
 RETRY_WHITELISTS: dict[str, set[str]] = {
-    "index-root": {"root"},
+    "index-root": {"root", "workflow_index_preparation", "workflow_index_identity"},
     "fclones-scan": {
         "scan_job_id",
         "roots",
@@ -60,6 +60,8 @@ def _task_capabilities(kind: str) -> dict[str, bool]:
 def _public_id(job: WorkJob) -> int | str:
     exact_id = job.kind in (*_NEW_ORGANIZER_TASKS, QUICK_RUN_KIND) or (
         job.kind == "batch-plan-execute" and "workflow_quick_run_job_id" in _task_json(job.state_json)
+    ) or (
+        job.kind == "index-root" and _task_json(job.state_json).get("workflow_index_preparation") is True
     )
     return str(job.id) if exact_id else job.id
 

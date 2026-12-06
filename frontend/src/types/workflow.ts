@@ -132,6 +132,10 @@ export interface WorkflowQuickRunRequest {
   revision: number; directory: string; expected_compile_digest: string; request_id: string;
 }
 export interface WorkflowQuickRunResponse { job_id: string; }
+export interface WorkflowQuickRunIndexRequest {
+  revision: number; directory: string; index_directory: string;
+}
+export interface WorkflowQuickRunIndexResponse { job_id: string; index_directory: string; }
 
 export interface WorkflowQuickRunFailure {
   id: string;

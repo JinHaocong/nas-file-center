@@ -155,7 +155,10 @@ class IndexRootHandler(TaskHandler):
     supports_resume = False
 
     def run(self, job: WorkJob, context: JobContext, settings: Settings) -> None:
+        from app.batch.file_rename import _open_directory_nofollow
+        from app.models import IndexRoot
         from app.service import FileCenterService
+        from app.workflows.runtime_scope import descendants
         state = json.loads(job.state_json or "{}")
         root_str = state.get("root")
         if not root_str:
@@ -181,11 +184,31 @@ class IndexRootHandler(TaskHandler):
         )
 
         service = FileCenterService(settings)
+        expected_root = state.get("workflow_index_identity")
+
+        def verify_root():
+            if expected_root is None:
+                return
+            if (str(require_allowed_path(root_str, settings.allowed_roots)) != root_str
+                    or is_reserved_quarantine_path(root_str, settings.quarantine_root)
+                    or settings.config_dir.resolve().is_relative_to(Path(root_str))):
+                raise ValueError("索引目录已变化，请重新预览")
+            fd = _open_directory_nofollow(Path(root_str))
+            try:
+                info = os.fstat(fd)
+                if [info.st_dev, info.st_ino] != expected_root:
+                    raise ValueError("索引目录已变化，请重新预览")
+            finally:
+                os.close(fd)
 
         def guard(session):
             if context.worker_id is not None:
                 from app.tasks.recovery import assert_active_worker_lease
                 assert_active_worker_lease(session, context.worker_id, now=utcnow())
+            if expected_root is not None:
+                verify_root()
+                if session.scalar(select(IndexRoot.id).where(descendants(IndexRoot.root, root_str)).limit(1)) is not None:
+                    raise ValueError("索引范围新增了独立的子目录索引，请重新预览")
 
         def on_batch(current: int, total: int | None = None):
             effective_total = total if (total is not None and total > 0) else None
@@ -195,6 +218,7 @@ class IndexRootHandler(TaskHandler):
                 progress_message=f"Indexing {current} items...",
             )
 
+        verify_root()
         result = service.reindex_root(
             root_str,
             transaction_guard=guard,
