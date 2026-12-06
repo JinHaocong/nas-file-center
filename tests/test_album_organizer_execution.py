@@ -277,7 +277,10 @@ def test_changed_source_during_append_preserves_original_bucket_label(tmp_path, 
     assert not (root / "2026-12/P [2 7B]").exists()
 
 
-def test_interrupted_native_append_has_complete_new_bucket_and_resumes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fuse", [False, True], ids=["stable-inode", "fuse-inode-drift"])
+def test_interrupted_native_append_has_complete_new_bucket_and_resumes(
+    tmp_path, monkeypatch, drift_bucket_inode, fuse,
+):
     from app.batch import album_organizer_execution as execution
 
     root = tmp_path / "album"
@@ -290,26 +293,53 @@ def test_interrupted_native_append_has_complete_new_bucket_and_resumes(tmp_path,
             "identity": _identity(old.parent)[:2], "entries": {old.name: _identity(old)},
         }],
     }
-    real_save = execution._Journal.save
+    real_fsync = os.fsync
+    real_rename = execution.rename_noreplace_at
+    month_identity = _identity(old.parent.parent)[:2]
+    renamed = False
 
     class InterruptedProcess(BaseException):
         pass
 
-    def interrupt_after_rename(journal, name, value):
-        if name == "000000.json" and value["phase"] == "published":
+    def rename(*args):
+        nonlocal renamed
+        real_rename(*args)
+        renamed = True
+        if fuse:
+            drift_bucket_inode((root / move["target"]).parent)
+
+    def is_month(fd):
+        info = os.fstat(fd)
+        return [info.st_dev, info.st_ino] == month_identity
+
+    def interrupt_after_rename(fd):
+        if renamed and is_month(fd):
             raise InterruptedProcess
-        real_save(journal, name, value)
+        real_fsync(fd)
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(execution._Journal, "save", interrupt_after_rename)
+        scoped.setattr(execution, "rename_noreplace_at", rename)
+        scoped.setattr(os, "fsync", interrupt_after_rename)
         with pytest.raises(InterruptedProcess):
-            _execute(root, plan, tmp_path / "journal")
+            _execute(root, plan, tmp_path / "journal", allow_fuse_compat=fuse)
     assert old.read_bytes() == b"kept"
     assert (root / move["source"]).read_bytes() == b"new"
     assert (root / "2026-12/P [2 7B]/001.JPG").read_bytes() == b"kept"
     assert (root / move["target"]).read_bytes() == b"new"
 
-    _execute(root, plan, tmp_path / "journal")
+    def fail_month_sync(fd):
+        if is_month(fd):
+            raise OSError(errno.EIO, "month fsync failed")
+        real_fsync(fd)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "fsync", fail_month_sync)
+        with pytest.raises(OSError, match="month fsync failed"):
+            _execute(root, plan, tmp_path / "journal", allow_fuse_compat=fuse)
+    assert old.read_bytes() == b"kept"
+    assert (root / move["source"]).read_bytes() == b"new"
+
+    _execute(root, plan, tmp_path / "journal", allow_fuse_compat=fuse)
 
     assert not old.exists()
     assert not (root / move["source"]).exists()
@@ -393,3 +423,119 @@ def test_fuse_append_recovers_when_links_expose_different_inodes(tmp_path, monke
     assert not old.parent.exists()
     assert not (root / move["source"]).exists()
     assert sorted(path.name for path in (root / "2026-12").iterdir()) == ["P [2 7B]"]
+
+
+@pytest.fixture
+def drift_bucket_inode(monkeypatch):
+    """Simulate ZSpace reporting a new inode while the directory files stay intact."""
+    from app.batch import album_organizer_execution as execution
+
+    original_binding = execution._binding
+    reported_inodes = {}
+
+    def binding(info):
+        device, inode = original_binding(info)
+        return [device, reported_inodes.get((device, inode), inode)]
+
+    def drift(path):
+        key = tuple(_identity(path)[:2])
+        reported_inodes[key] = reported_inodes.get(key, key[1]) + 1_000_000_000
+
+    monkeypatch.setattr(execution, "_binding", binding)
+    return drift
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["rename", "fallback"])
+def test_fuse_album_accepts_directory_inode_drift_after_bucket_writes(
+    tmp_path, monkeypatch, drift_bucket_inode, fallback,
+):
+    from app.batch import album_organizer_execution as execution
+
+    root = tmp_path / "album"
+    old = _write(root / "2026-12/P [1 4B]/001.JPG", b"kept")
+    move = _move(root, "最近项目/new.jpg", "2026-12/P [2 7B]/002.jpg", b"new")
+    target = (root / move["target"]).parent
+    plan = {
+        "moves": [move],
+        "bucket_renames": [{
+            "source": "2026-12/P [1 4B]", "target": "2026-12/P [2 7B]",
+            "identity": _identity(old.parent)[:2], "entries": {old.name: _identity(old)},
+        }],
+    }
+    real_save = execution._Journal.save
+    real_rename = execution.rename_noreplace_at
+    drifted = set()
+
+    def save(journal, name, value):
+        real_save(journal, name, value)
+        if name in drifted or value.get("phase") != "published":
+            return
+        if name == "000000.json.stage":
+            drift_bucket_inode(next(target.parent.glob(".nfc-album-stage-*")))
+        if name == "000000.json" and fallback:
+            drift_bucket_inode(target)
+        drifted.add(name)
+
+    def rename(*args):
+        if fallback:
+            raise OSError(errno.EOPNOTSUPP, "native rename unavailable")
+        real_rename(*args)
+        drift_bucket_inode(target)
+
+    monkeypatch.setattr(execution._Journal, "save", save)
+    monkeypatch.setattr(execution, "rename_noreplace_at", rename)
+    _execute(root, plan, tmp_path / "journal", allow_fuse_compat=True)
+    _execute(root, plan, tmp_path / "journal", allow_fuse_compat=True)
+
+    assert (target / "001.JPG").read_bytes() == b"kept"
+    assert (target / "002.jpg").read_bytes() == b"new"
+    assert not old.parent.exists()
+    assert not (root / move["source"]).exists()
+    assert sorted(path.name for path in target.parent.iterdir()) == [target.name]
+
+
+@pytest.mark.parametrize("damage", [pytest.param(None, id="intact"), "unknown", "missing", "replaced", "disabled"])
+def test_album_recovers_completed_stage_only_with_verified_inventory(
+    tmp_path, monkeypatch, drift_bucket_inode, damage,
+):
+    from app.batch import album_organizer_execution as execution
+
+    root = tmp_path / "album"
+    move = _move(root, "最近项目/new.jpg", "2026-12/P [1 3B]/001.jpg", b"new")
+    plan = {"moves": [move]}
+    journal_dir = tmp_path / "journal"
+    real_save = execution._Journal.save
+
+    def interrupt_after_stage(journal, name, value):
+        real_save(journal, name, value)
+        if name == "000000.json.stage" and value["phase"] == "published":
+            raise RuntimeError("interrupted after staging")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(execution._Journal, "save", interrupt_after_stage)
+        with pytest.raises(RuntimeError, match="interrupted after staging"):
+            _execute(root, plan, journal_dir, allow_fuse_compat=True)
+
+    stage = next((root / "2026-12").glob(".nfc-album-stage-*"))
+    drift_bucket_inode(stage)
+    if damage == "unknown":
+        _write(stage / "foreign.jpg", b"foreign")
+    if damage == "missing":
+        (stage / "001.jpg").unlink()
+    if damage == "replaced":
+        replacement = _write(root / "replacement.jpg", b"new")
+        mtime = move["identity"][3]
+        os.utime(replacement, ns=(mtime, mtime))
+        replacement.replace(stage / "001.jpg")
+
+    if damage is None:
+        _execute(root, plan, journal_dir, allow_fuse_compat=True)
+        assert (root / move["target"]).read_bytes() == b"new"
+        assert not (root / move["source"]).exists()
+        assert not stage.exists()
+    else:
+        with pytest.raises(ValueError):
+            _execute(root, plan, journal_dir, allow_fuse_compat=damage != "disabled")
+        assert (root / move["source"]).read_bytes() == b"new"
+        assert not (root / move["target"]).exists()
+        assert stage.is_dir()

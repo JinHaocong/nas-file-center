@@ -152,18 +152,27 @@ class _Journal:
                 os.unlink(temp, dir_fd=self.fd)
 
 
-def _verified_entries(tree: _Tree, path: Path, snapshot: dict | None) -> None:
+def _verified_entries(tree: _Tree, path: Path, snapshot: dict | None, *,
+                      allow_inode_drift: bool = False) -> list[int] | None:
+    """Verify a frozen inventory and return the current directory binding."""
     present = tree.entry(path)
     if snapshot is None:
         if present is not None:
             _conflict("预览后的相册目录出现新文件夹", path)
-        return
-    if present is None or _binding(present) != snapshot["identity"]:
+        return None
+    if present is None or not stat.S_ISDIR(present.st_mode):
+        _conflict("预览后的相册目标目录已变化", path)
+    current = _binding(present)
+    expected_binding = snapshot["identity"]
+    files = snapshot["entries"]
+    folders = snapshot.get("reserved_dirs", {})
+    drifted = current != expected_binding
+    # On ZSpace FUSE a bucket can report a new inode after its children are
+    # written. Only a complete, nonempty inventory can prove this job's output.
+    if drifted and not (allow_inode_drift and current[0] == expected_binding[0] and files and not folders):
         _conflict("预览后的相册目标目录已变化", path)
     with tree.directory(path) as fd:
-        files = snapshot["entries"]
-        folders = snapshot.get("reserved_dirs", {})
-        if _binding(os.fstat(fd)) != snapshot["identity"] or set(os.listdir(fd)) != set(files) | set(folders):
+        if _binding(os.fstat(fd)) != current or set(os.listdir(fd)) != set(files) | set(folders):
             _conflict("预览后的相册目标目录内容已变化", path)
         for name, expected in files.items():
             _check_file(_entry(fd, name), expected, path / name)
@@ -171,6 +180,9 @@ def _verified_entries(tree: _Tree, path: Path, snapshot: dict | None) -> None:
             actual = _entry(fd, name)
             if actual is None or not stat.S_ISDIR(actual.st_mode) or _binding(actual) != expected:
                 _conflict("预览后的相册保留目录已变化", path / name)
+        if drifted:
+            tree.verify_fd(path, fd)
+    return current
 
 
 def _steps(month: Path, plan: dict) -> tuple[list[dict], list[list[dict]]]:
@@ -464,11 +476,16 @@ def _publish_bucket(tree: _Tree, journal: _Journal, name: str, row: dict, rows: 
 
     if state["phase"] != "published" and not state.get("fallback") and final_present is not None:
         # A native rename may have completed before the journal write. The full stage
-        # must now be present at the final name with its recorded directory binding.
+        # inventory must now be present at the final name.
         if stage_present is not None or not stage_state or stage_state["phase"] != "published":
             _conflict("相册分类桶目标已被占用", target)
-        _verified_entries(tree, target, _output_inventory(staged, stage_state))
-        state.update(phase="published", target_directory=stage_state["target_directory"],
+        with tree.directory(target.parent) as fd:
+            binding = _verified_entries(tree, target, _output_inventory(staged, stage_state),
+                                        allow_inode_drift=allow_fuse_compat)
+            tree.verify_fd(target.parent, fd)
+            # A visible rename may not have been synced before the interruption.
+            os.fsync(fd)
+        state.update(phase="published", target_directory=binding,
                      aliases=stage_state.get("aliases", {}))
         journal.save(name, state)
 
@@ -478,10 +495,14 @@ def _publish_bucket(tree: _Tree, journal: _Journal, name: str, row: dict, rows: 
         _verify_sources(tree, rows)
         if stage_present is not None and not stage_state:
             _conflict("无法核实中断时创建的相册整理暂存目录", stage)
-        stage_state = _publish_group(tree, journal, stage_record, staged, stage_state or {"phase": "pending"},
-                                     allow_fuse_compat=allow_fuse_compat, retire=False)
+        if not stage_state or stage_state["phase"] != "published":
+            stage_state = _publish_group(tree, journal, stage_record, staged, stage_state or {"phase": "pending"},
+                                         allow_fuse_compat=allow_fuse_compat, retire=False)
         stage_inventory = _output_inventory(staged, stage_state)
-        _verified_entries(tree, stage, stage_inventory)
+        binding = _verified_entries(tree, stage, stage_inventory, allow_inode_drift=allow_fuse_compat)
+        if stage_inventory["identity"] != binding:
+            stage_inventory["identity"] = stage_state["target_directory"] = binding
+            journal.save(stage_record, stage_state)
 
         if not state.get("fallback"):
             with tree.directory(target.parent) as fd:
@@ -499,8 +520,8 @@ def _publish_bucket(tree: _Tree, journal: _Journal, name: str, row: dict, rows: 
                     journal.save(name, state)
                 else:
                     os.fsync(fd)
-                    _verified_entries(tree, target, stage_inventory)
-                    state.update(phase="published", target_directory=stage_state["target_directory"],
+                    binding = _verified_entries(tree, target, stage_inventory, allow_inode_drift=allow_fuse_compat)
+                    state.update(phase="published", target_directory=binding,
                                  aliases=stage_state.get("aliases", {}))
                     journal.save(name, state)
         if state.get("fallback"):
@@ -522,7 +543,10 @@ def _publish_bucket(tree: _Tree, journal: _Journal, name: str, row: dict, rows: 
                 raise
 
     published = _output_inventory(rows, state)
-    _verified_entries(tree, target, published)
+    binding = _verified_entries(tree, target, published, allow_inode_drift=allow_fuse_compat)
+    if published["identity"] != binding:
+        published["identity"] = state["target_directory"] = binding
+        journal.save(name, state)
     if source is None:
         _publish_group(tree, journal, name, rows, state, allow_fuse_compat=allow_fuse_compat)
     elif tree.entry(source) is not None:
