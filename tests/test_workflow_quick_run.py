@@ -17,8 +17,8 @@ from app.worker import process_work_job
 from tests.test_workflow_api import workflow_test_env  # noqa: F401 - shared local test fixture
 
 
-def _workflow(env: dict, *, move_to: Path | None = None) -> int:
-    step = {"id": "rename", "type": "rename", "pattern": "movie", "replacement": "archived"}
+def _workflow(env: dict, *, move_to: Path | None = None, step: dict | None = None) -> int:
+    step = step or {"id": "rename", "type": "rename", "pattern": "movie", "replacement": "archived"}
     with env["service"].SessionLocal() as session:
         session.get(IndexRoot, env["root_id"]).last_indexed_at = utcnow()
         for indexed in session.scalars(select(IndexedPath).where(IndexedPath.root_key == str(env["media"]))):
@@ -74,6 +74,26 @@ def _take_lease(service: FileCenterService) -> str:
     worker = "test-quick-run-worker"
     assert acquire_worker_ownership(service.engine, service.SessionLocal, worker)
     return worker
+
+
+@pytest.mark.parametrize("mtime_ns", [None, 1_600_000_000_000_000_000])
+def test_quick_run_touch_uses_the_requested_time_instead_of_the_frozen_source(workflow_test_env, mtime_ns):
+    env = workflow_test_env
+    service = env["service"]
+    service.settings.allow_mutation = True
+    workflow_id = _workflow(env, step={"id": "touch", "type": "touch", "touch_now": mtime_ns is None,
+                                      "mtime_ns": mtime_ns})
+    source = Path(env["media"]) / "movie1.mkv"
+    previous = source.stat().st_mtime_ns
+    _, job_id = _ready_preview(env, workflow_id)
+    worker = _take_lease(service)
+    assert _process(service, job_id, worker)
+    child_id = env["admin_client"].get(f"/api/tasks/{job_id}").json()["checkpoint"]["execution_job_id"]
+    assert _process(service, child_id, worker)
+    if mtime_ns is None:
+        assert source.stat().st_mtime_ns > previous
+    else:
+        assert source.stat().st_mtime_ns == mtime_ns
 
 
 def test_quick_run_confirmation_only_enqueues_and_is_idempotent_per_actor(workflow_test_env):

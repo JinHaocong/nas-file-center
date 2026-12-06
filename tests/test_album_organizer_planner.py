@@ -130,6 +130,29 @@ def test_incomplete_iso_bmff_is_detected_before_any_metadata_tag_can_authorize_i
         assert not movie_or_heif_complete(source.fileno(), target.stat().st_size, movie=True)
 
 
+def test_large_jpeg_batch_uses_fast_metadata_and_still_rejects_truncated_image(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from app.batch import album_organizer_metadata as metadata
+    from app.batch.album_organizer_planner import build_album_plan
+
+    folder = tmp_path / "最近项目/2026-10"
+    folder.mkdir(parents=True)
+    Image.new("RGB", (48, 48)).save(folder / "complete.JPG")
+    (folder / "partial.JPG").write_bytes((folder / "complete.JPG").read_bytes()[:-30])
+
+    def probe(command, fds, timeout, checkpoint):
+        if "-fast" not in command or "-Validate" in command:
+            return None  # The old metadata scan times out on slow, large JPEG batches.
+        return [{"SourceFile": metadata._fd_path(fd), "File:FileType": "JPEG"} for fd in fds]
+
+    monkeypatch.setattr(metadata, "_json_probe", probe)
+    plan = build_album_plan(tmp_path.resolve())
+    month, = plan["months"]
+    assert [move["source"] for move in month["moves"]] == ["最近项目/2026-10/complete.JPG"]
+    assert [(issue["name"], issue["code"]) for issue in plan["issues"]] == [("partial.JPG", "unreadable_media")]
+
+
 @pytest.mark.skipif(not shutil.which("exiftool"), reason="ExifTool is provided by the production image")
 def test_capture_tag_overrides_disagreeing_source_folder(tmp_path):
     from PIL import Image

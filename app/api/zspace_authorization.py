@@ -54,6 +54,11 @@ def read_authorization(request: Request):
     return {"status": request.app.state.zspace_authorization.status()}
 
 
+@router.post("/check")
+def check_authorization(request: Request):
+    return {"status": request.app.state.zspace_authorization.status(verify_connection=True)}
+
+
 @router.post("/start")
 def start_authorization(request: Request, session: Session = Depends(get_current_session)):
     return request.app.state.zspace_authorization.start(session.token_hash)

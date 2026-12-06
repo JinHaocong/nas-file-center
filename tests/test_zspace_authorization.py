@@ -1,6 +1,7 @@
 """Exercise web authorization against a local stand-in for the official CLI."""
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -138,6 +139,43 @@ def test_member_cannot_view_or_start_authorization(tmp_path):
         _login(client, "member")
         assert client.get(ENDPOINT).status_code == 403
         assert client.post(f"{ENDPOINT}/start", headers=ORIGIN).status_code == 403
+        assert client.post(f"{ENDPOINT}/check", headers=ORIGIN).status_code == 403
+
+
+def test_explicit_connection_check_distinguishes_local_login_from_nas_access(tmp_path, monkeypatch):
+    with TestClient(_app(tmp_path)) as client:
+        _login(client)
+        run = subprocess.run
+        checks = []
+        results = iter([
+            (1, b'', b'{"ok":false,"error":{"code":"E_OAUTH","message":"private diagnostics"}}'),
+            (1, b'', b'{"ok":false,"error":{"code":"E_NETWORK"}}'),
+            None,
+            (0, b'{"ok":true,"data":{"account":"private diagnostics"}}', b''),
+        ])
+
+        def probe(args, **kwargs):
+            if args[-1] != "doctor":
+                return run(args, **kwargs)
+            checks.append(args)
+            result = next(results)
+            if result is None:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            code, output, error = result
+            return subprocess.CompletedProcess(args, code, stdout=output, stderr=error)
+
+        monkeypatch.setattr(subprocess, "run", probe)
+        assert client.post(f"{ENDPOINT}/check", headers=ORIGIN).json() == {"status": "needs_login"}
+        (tmp_path / "profile/fixture-authorized").touch()
+        assert client.get(ENDPOINT).json() == {"status": "authorized"}
+        assert not checks
+        assert client.post(f"{ENDPOINT}/check").status_code == 403
+        for expected in ("authorization_failed", "unreachable", "unreachable", "connected"):
+            response = client.post(f"{ENDPOINT}/check", headers=ORIGIN)
+            assert response.status_code == 200, response.text
+            assert response.json() == {"status": expected}
+            assert response.headers["Cache-Control"] == "no-store"
+        assert len(checks) == 4 and all("--yes" not in args for args in checks)
 
 
 def test_non_official_authorization_address_is_never_returned(tmp_path):

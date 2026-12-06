@@ -16,10 +16,19 @@ _CLI_TIMEOUT = 12
 _CONFIRM_TIMEOUT = 5.0
 _CLI_ENV = ("PATH", "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "TMPDIR", "LANG", "LC_ALL",
             "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY")
+_AUTHORIZATION_ERRORS = frozenset({"E_OAUTH", "E_NOT_LOGGED_IN"})
 
 
 class ZSpaceRecycleError(OSError):
     """The official recycle operation did not reach a confirmed outcome."""
+
+
+class ZSpaceConnectionError(ZSpaceRecycleError):
+    """A classified CLI failure with a safe message for local callers."""
+
+    def __init__(self, status: str, message: str):
+        super().__init__(message)
+        self.status = status
 
 
 def _valid_parts(parts: Sequence[str]) -> bool:
@@ -84,13 +93,25 @@ class ZSpaceRecycleClient:
         try:
             result = subprocess.run(
                 self.cli_arguments(*args), env=self.cli_environment(), stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=_CLI_TIMEOUT + 3,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=_CLI_TIMEOUT + 3,
             )
         except subprocess.TimeoutExpired:
-            raise ZSpaceRecycleError("极空间命令超时，回收结果待核对") from None
+            raise ZSpaceConnectionError("unreachable", "极空间命令超时，回收结果待核对") from None
         except OSError:
             raise ZSpaceRecycleError("无法启动极空间官方命令") from None
         if result.returncode != 0:
+            # Only recognize explicit codes. CLI diagnostics can contain sensitive paths or credentials.
+            for raw in (result.stderr, result.stdout):
+                try:
+                    failure = json.loads(raw or b"null")
+                except (ValueError, RecursionError):
+                    continue
+                detail = failure.get("error") if isinstance(failure, dict) and failure.get("ok") is False else None
+                code = detail.get("code") if isinstance(detail, dict) else None
+                if isinstance(code, str) and code in _AUTHORIZATION_ERRORS:
+                    raise ZSpaceConnectionError("authorization_failed", "极空间授权无法验证，请到设置检查回收授权")
+                if code in ("E_NETWORK", "E_TIMEOUT"):
+                    raise ZSpaceConnectionError("unreachable", "暂时无法连接极空间，回收结果待核对")
             raise ZSpaceRecycleError("极空间命令未返回成功")
         try:
             payload = json.loads(result.stdout)

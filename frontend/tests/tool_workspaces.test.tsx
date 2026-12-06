@@ -250,6 +250,30 @@ test('the safety tab offers ZSpace authorization to an administrator', async t =
   assert.ok(buttons().some(button => button.props.children === '连接极空间'));
 });
 
+test('refreshing ZSpace status checks the actual connection and keeps reauthorization available', async t => {
+  const requests: string[] = [];
+  const replies = ['authorization_failed', 'unreachable', 'connected'];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    requests.push((init?.method ?? 'GET') + ' ' + url);
+    if (url.endsWith('/check')) return Response.json({ status: replies.shift() });
+    return Response.json({ status: 'authorized' });
+  });
+  const { view } = await openSettings(t, '/settings#safety');
+  const buttons = () => view.root.findAllByType(ConsoleButton);
+  for (let attempt = 0; attempt < 30 && !buttons().some(button => button.props.children === '重新授权'); attempt++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  }
+  assert.deepEqual(requests, ['GET /api/settings/zspace-authorization']);
+  for (const label of ['授权验证失败', '暂时无法连接', '连接正常']) {
+    const refresh = buttons().find(button => button.props.children === '刷新状态')!;
+    await act(async () => { await refresh.props.onClick(); });
+    assert.match(JSON.stringify(view.toJSON()), new RegExp(label));
+    assert.ok(buttons().some(button => button.props.children === '重新授权'));
+  }
+  assert.deepEqual(requests.slice(1), Array(3).fill('POST /api/settings/zspace-authorization/check'));
+});
+
 test('a discarded cleanup preview cannot clear the pending state of a later request', async t => {
   const queries: Array<(preview: AuditRetentionPreview) => void> = [];
   t.mock.method(auditApi, 'getRetentionPreview', () => new Promise<AuditRetentionPreview>(resolve => { queries.push(resolve); }));

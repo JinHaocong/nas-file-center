@@ -6,14 +6,17 @@ import { ConsoleIcon } from '../ui/ConsoleIcon';
 import { ConsoleSheet } from '../ui/ConsoleSheet';
 import { SettingsGroup, SettingsRow, SettingsStatus } from './SettingsRows';
 import { getStructuredApiError } from '../../api/errors';
-import { zspaceAuthorizationApi, type ZSpaceAuthorizationAttempt } from '../../api/zspaceAuthorization';
+import { zspaceAuthorizationApi, type ZSpaceAuthorizationAttempt, type ZSpaceConnectionStatus } from '../../api/zspaceAuthorization';
 
 const queryKey = ['settings', 'zspace-authorization'] as const;
-const statusLabels = {
+const statusLabels: Record<ZSpaceConnectionStatus, string> = {
   authorized: '已授权',
   needs_login: '待授权',
   unconfigured: '待配置',
   unavailable: '连接不可用',
+  connected: '连接正常',
+  authorization_failed: '授权验证失败',
+  unreachable: '暂时无法连接',
 };
 
 interface PendingAuthorization extends ZSpaceAuthorizationAttempt {
@@ -35,9 +38,10 @@ function isAuthorizationUrl(value: string) {
 export function ZSpaceAuthorization() {
   const client = useQueryClient();
   const statusQuery = useQuery({ queryKey, queryFn: zspaceAuthorizationApi.status, retry: false });
+  const [connection, setConnection] = useState<ZSpaceConnectionStatus>();
   const [attempt, setAttempt] = useState<PendingAuthorization | null>(null);
   const [seconds, setSeconds] = useState(0);
-  const [busy, setBusy] = useState<'start' | 'complete' | null>(null);
+  const [busy, setBusy] = useState<'check' | 'start' | 'complete' | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const current = useRef<PendingAuthorization | null>(null);
@@ -72,6 +76,24 @@ export function ZSpaceAuthorization() {
     setAttempt(null);
     setError('');
     return id ? zspaceAuthorizationApi.cancel(id).catch(() => {}) : Promise.resolve();
+  }
+
+  /** Check the live connection only in response to the refresh button. */
+  async function checkConnection() {
+    if (action.current || current.current) return;
+    action.current = true;
+    setBusy('check');
+    setNotice('');
+    setError('');
+    try {
+      const result = await zspaceAuthorizationApi.check();
+      if (mounted.current) setConnection(result.status);
+    } catch {
+      if (mounted.current) setConnection('unavailable');
+    } finally {
+      action.current = false;
+      if (mounted.current) setBusy(null);
+    }
   }
 
   /** Request a new link only after releasing any locally held attempt. */
@@ -121,6 +143,7 @@ export function ZSpaceAuthorization() {
       if (!mounted.current) return;
       current.current = null;
       setAttempt(null);
+      setConnection(undefined);
       client.setQueryData(queryKey, { status: result.status });
       setNotice('极空间授权完成。');
     } catch (failure) {
@@ -131,20 +154,23 @@ export function ZSpaceAuthorization() {
     }
   }
 
-  const status = statusQuery.data?.status;
-  const available = status === 'authorized' || status === 'needs_login';
+  const status = connection ?? statusQuery.data?.status;
+  const authorization = status === 'unavailable' ? statusQuery.data?.status : status;
+  const available = authorization && authorization !== 'unconfigured' && authorization !== 'unavailable';
+  const tone = status === 'authorized' || status === 'connected' ? 'success'
+    : status === 'authorization_failed' || status === 'unreachable' ? 'warning' : 'neutral';
   return (
     <SettingsGroup title="极空间授权">
       <SettingsRow label="当前连接" description="供 Worker 将已确认的附带文件送入极空间系统回收站。">
-        <span role="status"><SettingsStatus tone={status === 'authorized' ? 'success' : 'neutral'}>
-          {statusQuery.isPending ? '正在读取' : status ? statusLabels[status] : '状态读取失败'}
+        <span role="status"><SettingsStatus tone={busy === 'check' ? 'neutral' : tone}>
+          {busy === 'check' ? '正在检查连接' : status ? statusLabels[status] : statusQuery.isPending ? '正在读取' : '状态读取失败'}
         </SettingsStatus></span>
-        <ConsoleButton size="sm" loading={statusQuery.isFetching} disabled={busy !== null}
+        <ConsoleButton size="sm" loading={busy === 'check'} disabled={busy !== null || statusQuery.isPending}
           leadingIcon={<ConsoleIcon name="refresh" size={15} />}
-          onClick={() => { void statusQuery.refetch(); }}>刷新状态</ConsoleButton>
-        {available && <ConsoleButton size="sm" loading={busy === 'start'} disabled={busy === 'complete'}
+          onClick={checkConnection}>刷新状态</ConsoleButton>
+        {available && <ConsoleButton size="sm" loading={busy === 'start'} disabled={busy !== null}
           leadingIcon={<ConsoleIcon name="lock" size={15} />} onClick={() => { void start(); }}>
-          {status === 'authorized' ? '重新授权' : '连接极空间'}
+          {authorization === 'needs_login' ? '连接极空间' : '重新授权'}
         </ConsoleButton>}
       </SettingsRow>
       {status === 'unconfigured' && <p className="nfc-settings-group-note">请在部署配置中为 API 和 Worker 配置极空间 CLI、共用授权卷和目录映射。</p>}

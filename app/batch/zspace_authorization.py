@@ -15,7 +15,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from app.batch.media_organizer_recycle import zspace_client
-from app.batch.zspace_recycle import ZSpaceRecycleClient, ZSpaceRecycleError
+from app.batch.zspace_recycle import ZSpaceConnectionError, ZSpaceRecycleClient, ZSpaceRecycleError
 from app.config import Settings
 
 
@@ -128,7 +128,8 @@ class ZSpaceAuthorization:
         self._lock = Lock()
         self._pending: _Pending | None = None
 
-    def status(self) -> str:
+    def status(self, *, verify_connection: bool = False) -> str:
+        """Read the stored login, contacting ZSpace only for an explicit check."""
         try:
             client = _available_client(self._settings)
             if client is None:
@@ -136,7 +137,14 @@ class ZSpaceAuthorization:
             result = client.run_cli("status")
             if not isinstance(result, dict) or type(result.get("logged_in")) is not bool:
                 return "unavailable"
-            return "authorized" if result["logged_in"] else "needs_login"
+            if not result["logged_in"]:
+                return "needs_login"
+            if not verify_connection:
+                return "authorized"
+            try:
+                return "connected" if isinstance(client.run_cli("doctor"), dict) else "unavailable"
+            except ZSpaceConnectionError as exc:
+                return exc.status
         except (ZSpaceAuthorizationError, ZSpaceRecycleError):
             return "unavailable"
 

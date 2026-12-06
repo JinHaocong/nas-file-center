@@ -906,8 +906,11 @@ def execute_item(
                 return ItemResult("completed", "restored", target)
 
         if item.operation == "touch":
-            target_mtime_ns = getattr(item, "target_mtime_ns", None) or getattr(item, "expected_mtime_ns", None)
-            if target_mtime_ns and target_mtime_ns > 0:
+            target_mtime_ns = getattr(item, "target_mtime_ns", None)
+            if target_mtime_ns is None:
+                expected_mtime_ns = getattr(item, "expected_mtime_ns", None)
+                target_mtime_ns = expected_mtime_ns if (expected_mtime_ns or 0) > 0 else None
+            if target_mtime_ns is not None:
                 try:
                     st = source.stat(follow_symlinks=False)
                     atime_ns = getattr(st, "st_atime_ns", int(st.st_atime * 1e9))

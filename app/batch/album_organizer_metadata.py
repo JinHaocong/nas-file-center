@@ -21,6 +21,7 @@ from PIL import Image
 from app.batch.file_rename import _DIRECTORY_FLAGS
 
 _METADATA_BATCH = 32
+_JPEG_SUFFIXES = frozenset({".jpg", ".jpeg", ".jfif"})
 _OUTPUT_LIMIT = 1024 * 1024
 _DATE = re.compile(r"^([0-9]{4})[:-]([0-9]{2})[:-]([0-9]{2})(?:$|[ T])")
 _IDENTIFIER = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I | re.ASCII)
@@ -252,6 +253,20 @@ def inspect_album_metadata(
     """Read metadata in bounded batches without moving or transforming the files."""
     results: dict[Path, AlbumMetadata] = {}
     media = [file for file in files if file.kind in ("P", "V")]
+    # JPEG trailer scans can read the entire file on NAS descriptor paths.
+    # The fast metadata pass still reads Apple MakerNotes. Pillow checks full image data below.
+    jpeg = [file for file in media if file.path.suffix.casefold() in _JPEG_SUFFIXES]
+    other = [file for file in media if file.path.suffix.casefold() not in _JPEG_SUFFIXES]
+    for partition, mode in ((jpeg, "-fast"), (other, "-Validate")):
+        _inspect_album_batches(root_fd, partition, mode, checkpoint, results)
+    return results
+
+
+def _inspect_album_batches(
+    root_fd: int, media: list[AlbumSource], mode: str, checkpoint: Callable[[], None] | None,
+    results: dict[Path, AlbumMetadata],
+) -> None:
+    """Read compatible formats together, preserving each bound descriptor and its result."""
     for offset in range(0, len(media), _METADATA_BATCH):
         if checkpoint is not None:
             checkpoint()
@@ -268,7 +283,7 @@ def inspect_album_metadata(
                 continue
             output = _json_probe([
                 "exiftool", "-config", "", "-json", "-G1", "-s", "-api", "LargeFileSupport=1",
-                "-api", "QuickTimeUTC=1", "-FileType", "-Error", "-Warning", "-Validate",
+                "-api", "QuickTimeUTC=1", "-FileType", "-Error", "-Warning", mode,
                 "-Apple:ContentIdentifier", "-Apple:MediaGroupUUID", "-Apple:LivePhotoVideoIndex", "-Keys:ContentIdentifier",
                 "-ExifIFD:DateTimeOriginal", "-IFD0:DateTimeOriginal", "-ExifIFD:CreateDate", "-XMP-exif:DateTimeOriginal",
                 "-XMP-photoshop:DateCreated", "-Keys:CreationDate", "-UserData:DateTimeOriginal",
@@ -287,4 +302,3 @@ def inspect_album_metadata(
                     results[source.path] = _interpret(source, fd, fields, checkpoint)
                 except OSError:
                     results[source.path] = AlbumMetadata(error="文件读取失败，已保留在备份入口。")
-    return results

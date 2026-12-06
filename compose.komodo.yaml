@@ -1,6 +1,6 @@
 services:
   nas-file-center-api:
-    image: kerwinjhc/nas-file-center:2.0.23
+    image: kerwinjhc/nas-file-center:2.0.24
     pull_policy: missing
     container_name: nas-file-center-api
     volumes:
@@ -31,7 +31,7 @@ services:
     restart: unless-stopped
 
   nas-file-center-worker:
-    image: kerwinjhc/nas-file-center:2.0.23
+    image: kerwinjhc/nas-file-center:2.0.24
     pull_policy: missing
     container_name: nas-file-center-worker
     command:

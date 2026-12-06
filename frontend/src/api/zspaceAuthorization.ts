@@ -1,6 +1,7 @@
 import { api } from './client';
 
 export type ZSpaceAuthorizationStatus = 'unconfigured' | 'needs_login' | 'authorized' | 'unavailable';
+export type ZSpaceConnectionStatus = ZSpaceAuthorizationStatus | 'connected' | 'authorization_failed' | 'unreachable';
 
 export interface ZSpaceAuthorizationAttempt {
   id: string;
@@ -12,6 +13,8 @@ const endpoint = '/api/settings/zspace-authorization';
 
 export const zspaceAuthorizationApi = {
   status: () => api.get<{ status: ZSpaceAuthorizationStatus }>(endpoint),
+  /** Perform the explicit connection check, which may renew the CLI session. */
+  check: () => api.post<{ status: ZSpaceConnectionStatus }>(endpoint + '/check', {}),
   start: () => api.post<ZSpaceAuthorizationAttempt>(endpoint + '/start', {}),
   complete: (id: string, code: string) =>
     api.post<{ status: 'authorized' }>(endpoint + '/complete', { id, code }),

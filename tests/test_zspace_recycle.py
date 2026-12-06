@@ -107,3 +107,19 @@ def test_accepted_or_failed_request_does_not_mutate_or_retry(recycler, monkeypat
     assert len(calls) == 1
     assert "secret" not in str(error.value)
     assert source.read_bytes() == b"confirmed"
+
+
+def test_recycle_can_report_authorization_failure_without_exposing_cli_output(recycler, monkeypatch):
+    source = recycler.local_root / "说明.txt"
+    source.write_bytes(b"confirmed")
+
+    def native_cli(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=(
+            b'{"ok":false,"error":{"code":"E_OAUTH","message":"secret"}}'
+        ))
+
+    monkeypatch.setattr(subprocess, "run", native_cli)
+    with pytest.raises(ZSpaceRecycleError, match="极空间授权无法验证") as error:
+        recycler.recycle(source, identity=file_identity(source), fence=lambda: None)
+    assert "secret" not in str(error.value)
+    assert source.read_bytes() == b"confirmed"

@@ -1147,14 +1147,14 @@ def _reconcile_executing_item(
     elif item.operation == "touch":
         meta = json.loads(item.metadata_json or "{}")
         exec_meta = meta.get("execution") or {}
-        target_mtime_ns = exec_meta.get("target_mtime_ns") or item.expected_mtime_ns
+        target_mtime_ns = exec_meta.get("target_mtime_ns", item.expected_mtime_ns or None)
         source_stat = exec_meta.get("source_stat") or {}
         before_mtime_ns = source_stat.get("mtime_ns")
 
         if src.exists():
             st = src.stat(follow_symlinks=False)
             curr_mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
-            if target_mtime_ns and curr_mtime_ns == target_mtime_ns:
+            if target_mtime_ns is not None and curr_mtime_ns == target_mtime_ns:
                 item.state = "completed"
                 item.reason = "reconciled after crash (touch target mtime matches)"
                 existing_j = session.scalar(select(OperationJournal).where(OperationJournal.plan_item_id == item.id))
@@ -2879,7 +2879,14 @@ class BatchPlanExecuteHandler(TaskHandler):
                 row.state = "executing"
 
                 if row.operation == "touch":
-                    target_touch_mtime_ns = row.expected_mtime_ns if (row.expected_mtime_ns and row.expected_mtime_ns > 0) else int(now.timestamp() * 1e9)
+                    if plan_meta.get("source") == "workflow":
+                        # Freeze captures the source's old mtime for freshness checks.
+                        # The workflow's requested destination time is in the operation metadata.
+                        target_touch_mtime_ns = json.loads(row.metadata_json or "{}").get("mtime_ns")
+                    else:
+                        target_touch_mtime_ns = row.expected_mtime_ns if (row.expected_mtime_ns or 0) > 0 else None
+                    if target_touch_mtime_ns is None:
+                        target_touch_mtime_ns = int(now.timestamp() * 1e9)
 
                 if is_gate6a_bulk_restore and row.operation == "restore":
                     try:
