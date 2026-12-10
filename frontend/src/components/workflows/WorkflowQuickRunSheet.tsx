@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 
 import { DirectoryPicker } from '../DirectoryPicker';
 import { CodePath } from '../ui/CodePath';
@@ -15,6 +16,7 @@ import { workflowApi } from '../../api/workflows';
 
 import { useAuth } from '../../contexts/AuthContext';
 import { isSqliteId, sqliteIdText } from '../../utils/sqliteId';
+import { initialUtilityCandidateIds, sanitizeUtilityCandidateIds } from '../../utils/workflowUtilityDraft';
 import {
   clearPendingQuickRun, createQuickRunRequestId, getReviewedQuickRun,
   quickRunIndexScope, readQuickRunIndex, rememberQuickRunIndex, type QuickRunIndexReceipt,
@@ -24,6 +26,7 @@ import {
 import { useWorkflowRunActivity, type WorkflowRunReceipt } from './WorkflowRunActivity';
 import { WorkflowRunPreview, WorkflowRunReceiptBody, WorkflowRunReceiptFooter, WorkflowRunReceiptIcon } from './WorkflowRunReceipt';
 import { WorkflowRunIndexCard } from './WorkflowRunIndexCard';
+import { getReviewedUtility, WorkflowUtilityQuickPreview } from './WorkflowUtilityQuickPreview';
 import type { WorkflowListItem, WorkflowPreviewResponse, WorkflowQuickRunRequest } from '../../types/workflow';
 
 interface WorkflowQuickRunSheetProps {
@@ -58,6 +61,8 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
   const [chosenDirectory, setChosenDirectory] = useState(indexReceipt?.selection.directory ?? directory ?? '');
   const [chosenWorkflow, setChosenWorkflow] = useState(indexReceipt?.selection.workflowId ?? sqliteIdText(workflow?.id) ?? '');
   const [acknowledgement, setAcknowledgement] = useState<WorkflowRunReceipt | null>(null);
+  const [utilityPreviewRequested, setUtilityPreviewRequested] = useState(false);
+  const [utilitySelection, setUtilitySelection] = useState<string[] | null>(null);
   const activity = useWorkflowRunActivity();
   const closeReceipt = useRef<HTMLElement | null>(null);
   const [submitIssue, setSubmitIssue] = useState<StructuredApiError | null>(null);
@@ -71,14 +76,18 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
     queryKey: ['workflowsList', false], queryFn: () => workflowApi.listWorkflows(),
     enabled: open && !workflow && account !== null, retry: false,
   });
-  const choices = (workflow ? [workflow] : workflowQuery.data ?? [])
-    .filter(item => item.mode === 'file' && !item.archived_at && sqliteIdText(item.id) !== null);
+  const allowsUtility = Boolean(directory && !workflow);
+  const choices = (workflow ? [workflow] : workflowQuery.data ?? []).filter(item =>
+    (item.mode === 'file' || (allowsUtility && item.mode === 'utility')) &&
+    !item.archived_at && sqliteIdText(item.id) !== null);
   const selected = choices.find(item => sqliteIdText(item.id) === chosenWorkflow);
-  const selection = selected && chosenDirectory ? {
-    workflowId: chosenWorkflow, revision: selected.current_revision, directory: chosenDirectory,
+  const utility = selected?.mode === 'utility';
+  const runDirectory = utility ? directory : chosenDirectory;
+  const selection = selected && runDirectory ? {
+    workflowId: chosenWorkflow, revision: selected.current_revision, directory: runDirectory,
   } : null;
   const pending = account && selection ? readPendingQuickRun(account, selection) : null;
-  const attachedIndex = selection && indexReceipt?.selection.workflowId === selection.workflowId &&
+  const attachedIndex = !utility && selection && indexReceipt?.selection.workflowId === selection.workflowId &&
     indexReceipt.selection.revision === selection.revision && indexReceipt.selection.directory === selection.directory
     ? indexReceipt : null;
 
@@ -127,17 +136,24 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
   const indexing = startIndex.isPending || (attachedIndex !== null && !indexCompleted && !indexFailed);
   const preview = useQuery({
     queryKey: ['workflow-quick-run-preview', account, selection?.workflowId, selection?.revision, selection?.directory,
-      indexCompleted ? attachedIndex?.jobId : undefined],
+      indexCompleted ? attachedIndex?.jobId : undefined, selected?.mode],
     queryFn: () => workflowApi.previewWorkflow(selection!.workflowId, {
-      revision: selection!.revision, runtime_inputs: { directory: selection!.directory },
+      revision: selection!.revision,
+      ...(utility ? { utility_directory: selection!.directory } : { runtime_inputs: { directory: selection!.directory } }),
       page: 1, page_size: previewLimit, only_changed: true,
     }),
-    enabled: open && account !== null && selection !== null && !pending && !acknowledgement && !indexing && !indexFailed,
+    enabled: open && account !== null && selection !== null && (!utility || utilityPreviewRequested) &&
+      !pending && !acknowledgement && !indexing && !indexFailed,
     retry: false, staleTime: 0, gcTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: false,
   });
-  const reviewed = getReviewedQuickRun(selection, preview.data);
+  const reviewed = utility ? null : getReviewedQuickRun(selection, preview.data);
+  const reviewedUtility = utility && utilityPreviewRequested ? getReviewedUtility(selection, preview.data) : null;
+  const selectedCandidates = reviewedUtility ? sanitizeUtilityCandidateIds(reviewedUtility.summary.candidates,
+    utilitySelection ?? initialUtilityCandidateIds(reviewedUtility.summary)) : [];
+  const approvedPreview = reviewedUtility?.preview ?? reviewed;
   const canConfirm = account !== null && settings.data?.allow_mutation === true && !indexing && !indexFailed && !preview.isFetching &&
-    !preview.isError && !settings.isError && !submitIssue && reviewed !== null && reviewed.planned_operations_count > 0;
+    !preview.isError && !settings.isError && !submitIssue &&
+    (utility ? selectedCandidates.length > 0 : (reviewed?.planned_operations_count ?? 0) > 0);
 
   const submit = useMutation({
     mutationFn: async ({ selection, request }: SubmitRun) => {
@@ -148,12 +164,12 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
       return receipt.job_id;
     },
     onSuccess: (id, { selection, workflowName, preview }) => {
-      if (account) clearPendingQuickRun(account, selection);
-      clearIndex();
       const receipt = { jobId: id, directory: selection.directory, workflowName,
         revision: selection.revision, preview };
-      activity?.remember(receipt);
       setAcknowledgement(receipt);
+      if (account) clearPendingQuickRun(account, selection);
+      clearIndex();
+      activity?.remember(receipt);
       void queryClient.invalidateQueries({ queryKey: ['tasksList'] });
     },
     onError: (error, { selection, retry }) => {
@@ -173,6 +189,8 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
     setChosenDirectory(remembered?.selection.directory ?? directory ?? '');
     setChosenWorkflow(remembered?.selection.workflowId ?? sqliteIdText(workflow?.id) ?? '');
     setAcknowledgement(null);
+    setUtilityPreviewRequested(false);
+    setUtilitySelection(null);
     setSubmitIssue(null);
     setIndexIssue(null);
   }, [open, directory, workflow?.id, launcher, account]);
@@ -183,13 +201,15 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
 
   /** Confirm once per reviewed input, or retry the already confirmed request. */
   function submitReviewedRun() {
-    if (submitting.current || submittingIndex.current || !selection || !selected || !account || acknowledgement || (!pending && (!canConfirm || !reviewed))) return;
+    if (submitting.current || submittingIndex.current || !selection || !selected || !account || acknowledgement) return;
     let request = pending;
     if (!request) {
+      if (!canConfirm || !approvedPreview) return;
       try {
         request = {
           revision: selection.revision, directory: selection.directory,
-          expected_compile_digest: reviewed!.compile_digest, request_id: createQuickRunRequestId(),
+          expected_compile_digest: approvedPreview.compile_digest, request_id: createQuickRunRequestId(),
+          ...(utility ? { selected_candidate_ids: selectedCandidates } : {}),
         };
       } catch {
         setSubmitIssue({ message: '无法生成本次请求编号，请重新预览后再试。' });
@@ -221,14 +241,16 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
   const busy = submit.isPending;
   const locked = busy || indexing || Boolean(pending || acknowledgement);
   const previewIssue = preview.isError ? getStructuredApiError(preview.error) : null;
-  const recommendedIndex = quickRunIndexScope(previewIssue, selection);
+  const recommendedIndex = utility ? null : quickRunIndexScope(previewIssue, selection);
   const indexScope = recommendedIndex ?? attachedIndex?.indexDirectory ?? null;
   const scopeChanged = indexIssue?.code === 'WORKFLOW_INDEX_SCOPE_CHANGED';
   const offerIndex = !pending && !indexing && !scopeChanged && Boolean(indexFailed || recommendedIndex);
   const canIndex = offerIndex && settings.data?.allow_mutation === true && !settings.isError && !preview.isFetching;
-  const retryReview = !pending && !indexing && !offerIndex && Boolean(previewIssue || submitIssue || scopeChanged);
+  const utilityOutsideScope = utility && previewIssue?.code === 'UTILITY_SCOPE_OUTSIDE_WORKFLOW';
+  const retryReview = !pending && !indexing && !offerIndex && !utilityOutsideScope && Boolean(previewIssue || submitIssue || scopeChanged);
   const indexReadFailed = indexing && attachedIndex && !startIndex.isPending && indexTask.isError;
-  const launchButton = !acknowledgement && !retryReview && !indexing && !offerIndex;
+  const launchButton = !acknowledgement && !retryReview && !indexing && !offerIndex && !utilityOutsideScope;
+  const requestUtilityPreview = utility && !utilityPreviewRequested && !pending;
   const indexPhase = indexing ? indexReadFailed ? 'unavailable' : 'running'
     : indexFailed || indexIssue && !scopeChanged ? 'failed'
     : recommendedIndex ? previewIssue?.code === 'WORKFLOW_DIRECTORY_STALE' ? 'stale' : 'missing'
@@ -247,11 +269,16 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
     <ConsoleSheet open={open} onClose={onClose} title="运行工作流" mobileDetents
       leadingIcon={acknowledgement ? <WorkflowRunReceiptIcon /> : undefined}
       description={acknowledgement ? '本次目录与执行结果'
-        : '本次目录只用于当前任务，工作流规则依据已保存版本。'}
+        : utility ? '沿用已保存的规则，预览当前选中的目录。' : '本次目录只用于当前任务，工作流规则依据已保存版本。'}
       className={'nfc-workflow-quick-run' + (acknowledgement ? ' nfc-workflow-run-receipt' : '')}
       dismissDisabled={busy || startIndex.isPending}
       footer={acknowledgement ? <WorkflowRunReceiptFooter receipt={acknowledgement} onClose={onClose} closeRef={closeReceipt} /> : <>
+        {utility && reviewedUtility && <span className="nfc-workflow-utility-selection-count" aria-live="polite">
+          已选 {selectedCandidates.length.toLocaleString()} 项
+        </span>}
         <ConsoleButton disabled={busy || startIndex.isPending} onClick={onClose}>{indexing ? '收起' : pending ? '关闭' : '取消'}</ConsoleButton>
+        {utilityOutsideScope && <Link to="/workflows" onClick={onClose}
+          className="nfc-console-button nfc-console-button-primary nfc-console-button-md">打开工作流中心</Link>}
         {indexReadFailed ? <ConsoleButton variant="primary" loading={indexTask.isFetching} onClick={() => {
           if (getStructuredApiError(indexTask.error).status === 404) {
             clearIndex();
@@ -266,16 +293,20 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
           </ConsoleButton>}
         {retryReview && !acknowledgement && <ConsoleButton variant="primary" loading={preview.isFetching} onClick={() => {
           setSubmitIssue(null);
+          if (utility) setUtilitySelection(null);
           if (scopeChanged) clearIndex();
           void preview.refetch();
         }}>重新预览</ConsoleButton>}
-        {launchButton && <ConsoleButton variant="primary"
+        {launchButton && requestUtilityPreview && <ConsoleButton variant="primary"
+          onClick={() => setUtilityPreviewRequested(true)}>生成预览</ConsoleButton>}
+        {launchButton && !requestUtilityPreview && <ConsoleButton variant="primary"
           leadingIcon={indexPhase === 'ready' ? undefined : <ConsoleIcon name="play" size={16} />}
           disabled={!pending && !canConfirm} loading={busy}
           onClick={submitReviewedRun}>{busy ? '正在提交' : pending ? '重试原提交' : '确认执行'}</ConsoleButton>}
       </>}>
       {acknowledgement ? <WorkflowRunReceiptBody receipt={acknowledgement} /> : <div className="nfc-workflow-quick-run-stack">
-        {directory && <DirectoryField value={chosenDirectory} onChange={selectDirectory} disabled={locked} indexing={indexing} />}
+        {directory && <DirectoryField value={runDirectory ?? directory} onChange={selectDirectory}
+          disabled={locked || utility} indexing={indexing} previewOnly={utility} />}
         <section className="nfc-workflow-quick-run-field">
           {(workflow || (locked && selected)) ? <>
             <h3>工作流</h3>
@@ -286,11 +317,14 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
             </div>
           </> : <ConsoleSelect id={fieldId} label="工作流" value={chosenWorkflow}
             disabled={locked || workflowQuery.isPending}
-            options={[{ value: '', label: '选择已保存的文件规则流', disabled: true },
-              ...choices.map(item => ({ value: sqliteIdText(item.id)!, label: `${item.name} · 第 ${item.current_revision} 版` }))]}
+            options={[{ value: '', label: allowsUtility ? '选择已保存的工作流' : '选择已保存的文件规则流', disabled: true },
+              ...choices.map(item => ({ value: sqliteIdText(item.id)!, label:
+                `${item.name} · 第 ${item.current_revision} 版${item.mode === 'utility' ? ' · 目录工具流' : ''}` }))]}
             onChange={value => {
               if (locked || submitting.current || submittingIndex.current || chosenWorkflow === value) return;
               setChosenWorkflow(value);
+              setUtilityPreviewRequested(false);
+              setUtilitySelection(null);
               clearIndex();
               setSubmitIssue(null);
             }} />}
@@ -298,8 +332,12 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
             <p>{getStructuredApiError(workflowQuery.error).message}</p>
             <ConsoleButton size="sm" onClick={() => { void workflowQuery.refetch(); }}>重新读取工作流</ConsoleButton>
           </div> : !workflow && workflowQuery.isPending ? <p role="status">正在读取工作流…</p>
-            : choices.length === 0 ? <p>当前没有可运行的文件规则流。</p> : null}
+            : choices.length === 0 ? <p>{allowsUtility ? '当前没有可运行的工作流。' : '当前没有可运行的文件规则流。'}</p> : null}
         </section>
+        {utility && !utilityOutsideScope && <section className="nfc-workflow-quick-run-hint">
+          <strong>目录工具流</strong>
+          <p>检查当前目录下的直属子文件夹。确认后，后台自动冻结、校验并执行已选项。</p>
+        </section>}
         {!directory && <DirectoryField value={chosenDirectory} onChange={selectDirectory} disabled={locked} indexing={indexing} />}
         {(!settings.data?.allow_mutation || settings.isError) && !settings.isPending && (
           <p className="nfc-workflow-quick-run-hint" role="status">
@@ -316,29 +354,33 @@ function WorkflowQuickRunSession({ open, onClose, directory, workflow, launcher,
           progress={indexTask.data?.progress} waiting={!indexTask.data || indexTask.data.status === 'queued'}
           detail={indexReadFailed ? getStructuredApiError(indexTask.error).message
             : indexPhase === 'failed' ? indexIssue?.message || indexTask.data?.error || undefined : undefined} />}
-        {scopeChanged && indexIssue ? <RunIssue issue={indexIssue} title="索引范围已变化" />
+        {utilityOutsideScope && previewIssue ? <RunIssue issue={previewIssue} title="选中目录超出工作流范围"
+          path={previewIssue.details?.scope_path} />
+          : scopeChanged && indexIssue ? <RunIssue issue={indexIssue} title="索引范围已变化" />
           : previewIssue && !pending && !indexing && !offerIndex && <RunIssue issue={previewIssue} title="预览未通过" />}
-        {preview.data && !reviewed && !previewIssue && !pending &&
+        {preview.data && (!utility || utilityPreviewRequested) && !approvedPreview && !previewIssue && !pending &&
           <p role="alert">预览无法核对当前目录或工作流版本，请重新选择。</p>}
         {reviewed && !previewIssue && !indexing && !indexFailed && <WorkflowRunPreview preview={reviewed} />}
+        {reviewedUtility && !previewIssue && <WorkflowUtilityQuickPreview summary={reviewedUtility.summary}
+          selection={selectedCandidates} disabled={locked || preview.isFetching} onChange={setUtilitySelection} />}
       </div>}
     </ConsoleSheet>
   );
 }
 
-function DirectoryField({ value, onChange, disabled, indexing }: {
-  value: string; onChange: (value: string | string[]) => void; disabled: boolean; indexing: boolean;
+function DirectoryField({ value, onChange, disabled, indexing, previewOnly = false }: {
+  value: string; onChange: (value: string | string[]) => void; disabled: boolean; indexing: boolean; previewOnly?: boolean;
 }) {
   return <section className="nfc-workflow-quick-run-field">
-    <h3>本次执行目录</h3>
+    <h3>{previewOnly ? '本次预览目录' : '本次执行目录'}</h3>
     {disabled && !indexing ? <div className="nfc-workflow-quick-run-selection">
       <ConsoleIcon name="folder" size={16} /><CodePath value={value} copy={false} />
     </div> : <DirectoryPicker value={value} onChange={onChange} allowManualInput={false} disabled={disabled} />}
   </section>;
 }
 
-function RunIssue({ issue, title }: { issue: StructuredApiError; title: string }) {
-  const target = typeof issue.details?.target === 'string' ? issue.details.target : null;
+function RunIssue({ issue, title, path }: { issue: StructuredApiError; title: string; path?: unknown }) {
+  const target = typeof path === 'string' ? path : typeof issue.details?.target === 'string' ? issue.details.target : null;
   return <section className="nfc-workflow-quick-run-feedback" data-tone="error" role="alert">
     <h3>{title}</h3><p>{issue.message}</p>
     {target && <CodePath value={target} />}

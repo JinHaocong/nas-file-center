@@ -1,10 +1,11 @@
-"""Queue and recover a confirmed file workflow through the existing Plan lifecycle."""
+"""Queue and recover a confirmed workflow through the existing Plan lifecycle."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 from time import monotonic
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import case, func, select, text
@@ -24,6 +25,7 @@ from app.workflows.schema import WorkflowGeneratePlanRequest
 
 QUICK_RUN_KIND = "workflow-quick-run"
 _FILE_OPERATIONS = frozenset({"move", "rename", "touch", "quarantine"})
+_CandidateId = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
 _PHASES = {
     "generate_plan": (0, "正在重新核对预览并生成执行计划"),
     "freeze": (1, "正在冻结文件状态"),
@@ -50,6 +52,19 @@ class QuickWorkflowDirectoryRequest(BaseModel):
 class QuickWorkflowRunRequest(QuickWorkflowDirectoryRequest):
     expected_compile_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")
+    selected_candidate_ids: list[_CandidateId] | None = Field(default=None, min_length=1, max_length=50_000)
+
+    @field_validator("selected_candidate_ids")
+    @classmethod
+    def unique_candidates(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("折叠候选不能重复")
+        return sorted(value) if value is not None else None
+
+    @property
+    def mode(self) -> Literal["file", "utility"]:
+        """The utility entry requires a nonempty, explicit selection."""
+        return "utility" if self.selected_candidate_ids is not None else "file"
 
 
 class QuickWorkflowIndexRequest(QuickWorkflowDirectoryRequest):
@@ -79,7 +94,8 @@ def _authorize_actor(session: Session, actor_id: int, settings: Settings) -> Non
         raise QuickWorkflowRunError("当前账号没有运行工作流的权限", code="WORKFLOW_RUN_FORBIDDEN", status_code=403)
 
 
-def _revision(session: Session, workflow_id: int, revision_number: int) -> WorkflowRevision:
+def _revision(session: Session, workflow_id: int, revision_number: int, *,
+              mode: Literal["file", "utility"] = "file") -> WorkflowRevision:
     workflow = session.get(Workflow, workflow_id)
     if workflow is None:
         raise WorkflowNotFoundError()
@@ -91,13 +107,55 @@ def _revision(session: Session, workflow_id: int, revision_number: int) -> Workf
     ))
     if revision is None:
         raise RecipeRevisionNotFoundError()
-    if _json_object(revision.definition_json).get("mode") != "file":
-        raise QuickWorkflowRunError("快捷运行适用于文件工作流", code="WORKFLOW_RUN_MODE", status_code=422)
+    if _json_object(revision.definition_json).get("mode") != mode:
+        raise QuickWorkflowRunError("运行方式与工作流类型不匹配，请重新选择", code="WORKFLOW_RUN_MODE", status_code=422)
     return revision
 
 
 def _checkpoint(phase: str, **data: str) -> dict:
     return {"schema_version": 1, "phase": phase, **data}
+
+
+def _verify_utility_plan(session: Session, plan: BatchPlan, metadata: dict, payload: QuickWorkflowRunRequest) -> None:
+    """Confirm the same scope and ordered MOVE/empty-wrapper pair for each selected candidate."""
+    compiled = metadata.get("compile_context") or {}
+    selected = set(payload.selected_candidate_ids or ())
+    scope = Path(payload.directory)
+
+    def conflict() -> QuickWorkflowRunError:
+        return QuickWorkflowRunError("折叠计划与已确认的目录或候选项不一致",
+                                     code="WORKFLOW_RUN_PLAN_CONFLICT", status_code=409)
+
+    if (compiled.get("utility_action") != "single_child_wrapper_collapse" or
+            compiled.get("scope_path") != payload.directory or
+            (metadata.get("runtime_inputs") or {}).get("directory") != payload.directory or
+            set(compiled.get("selected_candidate_ids") or ()) != selected):
+        raise conflict()
+
+    expected = []
+    seen = set()
+    for row in compiled.get("utility_candidates") or ():
+        candidate_id = row.get("candidate_id")
+        if candidate_id not in selected:
+            continue
+        wrapper, child, target = (row.get(key) for key in ("wrapper_path", "child_path", "target_path"))
+        if (candidate_id in seen or row.get("state") != "READY" or row.get("selectable") is not True
+                or not all(isinstance(path, str) for path in (wrapper, child, target))
+                or Path(wrapper).parent != scope or Path(child).parent != Path(wrapper)
+                or target != str(scope / Path(child).name)):
+            raise conflict()
+        seen.add(candidate_id)
+        expected.extend((("move", child, target, candidate_id), ("rmdir_empty", wrapper, None, candidate_id)))
+
+    if seen != selected:
+        raise conflict()
+    rows = session.scalars(select(BatchPlanItem).where(
+        BatchPlanItem.plan_id == plan.id,
+    ).order_by(BatchPlanItem.sequence))
+    actual = [(item.operation, item.source_path, item.target_path, _json_object(item.metadata_json).get("candidate_id"))
+              for item in rows]
+    if actual != expected:
+        raise conflict()
 
 
 def enqueue_workflow_index(
@@ -191,7 +249,7 @@ def enqueue_workflow_quick_run(
         if used is not None:
             raise QuickWorkflowRunError("此确认已使用，任务记录已清理", code="WORKFLOW_RUN_REQUEST_USED", status_code=409)
 
-        revision = _revision(session, workflow_id, payload.revision)
+        revision = _revision(session, workflow_id, payload.revision, mode=payload.mode)
         job = WorkJob(
             kind=QUICK_RUN_KIND,
             status="queued",
@@ -245,7 +303,7 @@ class WorkflowQuickRunHandler(TaskHandler):
             if check_lease:
                 assert_active_worker_lease(session, context.worker_id, now=utcnow())
             _authorize_actor(session, actor_id, settings)
-            revision = _revision(session, workflow_id, payload.revision)
+            revision = _revision(session, workflow_id, payload.revision, mode=payload.mode)
             if revision.definition_sha256 != stored["definition_sha256"]:
                 raise QuickWorkflowRunError("工作流版本已变化，请重新生成预览", code="PREVIEW_CHANGED", status_code=409)
 
@@ -253,8 +311,12 @@ class WorkflowQuickRunHandler(TaskHandler):
             metadata = _json_object(plan.metadata_json)
             if (metadata.get("workflow_quick_run") != binding or
                     metadata.get("compile_digest") != payload.expected_compile_digest or
-                    metadata.get("workflow_mode") != "file"):
+                    metadata.get("workflow_mode") != payload.mode):
                 raise QuickWorkflowRunError("执行计划与确认的预览不一致", code="WORKFLOW_RUN_PLAN_CONFLICT", status_code=409)
+
+            if payload.mode == "utility":
+                _verify_utility_plan(session, plan, metadata, payload)
+                return
 
             restricted = session.scalar(select(BatchPlanItem.id).where(
                 BatchPlanItem.plan_id == plan.id,
@@ -333,10 +395,12 @@ class WorkflowQuickRunHandler(TaskHandler):
                 actor_id, workflow_id,
                 WorkflowGeneratePlanRequest(
                     revision=payload.revision,
-                    runtime_inputs={"directory": payload.directory},
+                    runtime_inputs={"directory": payload.directory} if payload.mode == "file" else None,
                     expected_compile_digest=payload.expected_compile_digest,
+                    selected_candidate_ids=payload.selected_candidate_ids,
                 ),
                 before_commit=bind_draft,
+                **({"utility_directory": payload.directory} if payload.mode == "utility" else {}),
             )
             plan_id = generated["plan_id"]
 

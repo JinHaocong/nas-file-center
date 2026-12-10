@@ -8,6 +8,7 @@ from typing import Any, Iterable
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from app.batch_utilities.errors import BatchUtilityError
 from app.batch_utilities.single_child_wrapper import discover_single_child_wrappers
 from app.filters.compiler import compile_filter_to_sql
 from app.filters.excludes import DEFAULT_EXCLUDE_DIR_NAMES, build_exclude_predicates
@@ -39,7 +40,9 @@ from app.workflows.errors import (
 )
 from app.workflows.graph import VirtualCandidate, VirtualPathGraph
 from app.workflows.revisions import compute_definition_sha256
-from app.workflows.runtime_scope import descendants, require_current_source_parents, resolve_file_run_scope
+from app.workflows.runtime_scope import (
+    descendants, require_current_source_parents, require_file_run_directory, resolve_file_run_scope,
+)
 from app.workflows.schema import (
     DedupeStep,
     FilterStep,
@@ -104,6 +107,7 @@ class WorkflowCompiler:
         scan_job_id: int | None = None,
         selected_candidate_ids: list[str] | None = None,
         runtime_directory: str | None = None,
+        utility_directory: str | None = None,
         max_candidates: int = MAX_WORKFLOW_CANDIDATES,
         max_plan_items: int = MAX_WORKFLOW_PLAN_ITEMS,
     ) -> CompilationResult:
@@ -111,6 +115,10 @@ class WorkflowCompiler:
         if runtime_directory is not None and definition.mode != "file":
             raise WorkflowValidationError(
                 "仅文件工作流支持本次执行目录", code="WORKFLOW_DIRECTORY_MODE_FORBIDDEN",
+            )
+        if utility_directory is not None and definition.mode != "utility":
+            raise WorkflowValidationError(
+                "仅目录工具流支持本次预览目录", code="WORKFLOW_DIRECTORY_MODE_FORBIDDEN",
             )
         if definition.mode == "organizer":
             return self._compile_organizer_workflow(
@@ -149,6 +157,7 @@ class WorkflowCompiler:
                 workflow_revision=workflow_revision,
                 definition_sha256=definition_sha256,
                 selected_candidate_ids=selected_candidate_ids,
+                utility_directory=utility_directory,
                 max_candidates=max_candidates,
                 max_plan_items=max_plan_items,
             )
@@ -163,6 +172,7 @@ class WorkflowCompiler:
         workflow_revision: int | None = None,
         definition_sha256: str | None = None,
         selected_candidate_ids: list[str] | None = None,
+        utility_directory: str | None = None,
         max_candidates: int = MAX_WORKFLOW_CANDIDATES,
         max_plan_items: int = MAX_WORKFLOW_PLAN_ITEMS,
     ) -> CompilationResult:
@@ -196,6 +206,26 @@ class WorkflowCompiler:
                 else authoritative_root
             )
         )
+        if utility_directory is not None:
+            selected = Path(utility_directory)
+            if not selected.is_relative_to(scope_path):
+                raise WorkflowValidationError(
+                    "选中目录超出工作流范围", code="UTILITY_SCOPE_OUTSIDE_WORKFLOW",
+                    details={"directory": utility_directory, "scope_path": scope_path},
+                )
+            protected = self.protected_roots
+            if self.quarantine_root:
+                protected = (*protected, self.quarantine_root)
+            selected, _ = require_file_run_directory(
+                utility_directory, allowed_roots=self.allowed_roots, protected_roots=protected,
+                excluded_names=DEFAULT_EXCLUDE_DIR_NAMES,
+            )
+            # Folding an immediate child may also move its entire subtree.
+            if any(Path(path).resolve().is_relative_to(selected) for path in protected):
+                raise WorkflowValidationError(
+                    "预览范围包含受保护目录，请选择更具体的目录", code="WORKFLOW_DIRECTORY_FORBIDDEN",
+                )
+            scope_path = str(selected)
         try:
             decisions = discover_single_child_wrappers(
                 scope_path,
@@ -211,6 +241,12 @@ class WorkflowCompiler:
                     "scope_path": scope_path,
                 },
                 status_code=422,
+            ) from exc
+        except BatchUtilityError as exc:
+            if utility_directory is None:
+                raise
+            raise WorkflowValidationError(
+                exc.message, code=exc.code, details=exc.details, status_code=exc.status_code,
             ) from exc
 
         decision_by_id = {decision.candidate_id: decision for decision in decisions}
@@ -343,6 +379,8 @@ class WorkflowCompiler:
             "root_id": step.root_id,
             "subpath": step.subpath,
         }
+        if utility_directory is not None:
+            runtime_inputs["directory"] = scope_path
         digest_payload = {
             "workflow_id": workflow_id,
             "workflow_revision": workflow_revision,

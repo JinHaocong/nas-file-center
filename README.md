@@ -4,7 +4,7 @@
 
 <a href="https://jinhaocong.github.io/nas-file-center/"><img src="README.assets/demo-button.svg" alt="在线体验" width="104" height="37" align="absmiddle"></a>&nbsp;&nbsp; 免登录 · 可点击操作 · 使用示例文件
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.25`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.26`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -154,10 +154,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.25
+    image: kerwinjhc/nas-file-center:2.0.26
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.25
+    image: kerwinjhc/nas-file-center:2.0.26
     platform: linux/amd64
 ```
 

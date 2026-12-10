@@ -107,6 +107,98 @@ test('quick run indexes the reviewed scope, restores its receipt and waits for a
   assert.equal((confirmation.body as { expected_compile_digest: string }).expected_compile_digest, digest);
 });
 
+test('file space confirms selected utility candidates with one scoped quick-run request', async t => {
+  const directory = '/data/下载归档/海岸线素材';
+  const workflowId = '9007199254740996';
+  const digest = 'a'.repeat(64);
+  const ready = 'b'.repeat(64);
+  const omitted = 'c'.repeat(64);
+  const conflict = 'd'.repeat(64);
+  const requests: { endpoint: string; body: Record<string, unknown> }[] = [];
+  t.mock.method(authApi, 'getMe', async () => ({ id: 14, username: 'demo', role: 'admin' }));
+  const sheets = require('../src/components/ui/ConsoleSheet') as typeof import('../src/components/ui/ConsoleSheet');
+  t.mock.method(sheets, 'ConsoleSheet', ({ open, children, footer }: React.ComponentProps<typeof sheets.ConsoleSheet>) =>
+    open ? <section>{children}<footer>{footer}</footer></section> : null);
+  t.mock.method(globalThis, 'fetch', async (endpoint: string, init?: RequestInit) => {
+    if (endpoint === '/api/settings') return Response.json({ allow_mutation: true });
+    if (endpoint.startsWith('/api/workflows?')) return Response.json([
+      { id: workflowId, name: '单子目录壳折叠', mode: 'utility', current_revision: 4 },
+    ]);
+    requests.push({ endpoint, body: JSON.parse(String(init?.body)) });
+    if (endpoint.endsWith('/preview')) {
+      return Response.json({
+        workflow_id: workflowId, workflow_revision: 4, workflow_mode: 'utility', compile_digest: digest,
+        utility_summary: {
+          utility_action: 'single_child_wrapper_collapse', scope_path: directory, candidate_count: 3, ready_count: 2,
+          selected_candidate_ids: [ready, omitted, conflict],
+          candidates: [
+            { candidate_id: ready, wrapper_path: directory + '/相机导出', child_path: directory + '/相机导出/冲印原图',
+              target_path: directory + '/冲印原图', state: 'READY', selectable: true, selected: true },
+            { candidate_id: omitted, wrapper_path: directory + '/备份目录', child_path: directory + '/备份目录/视频',
+              target_path: directory + '/视频', state: 'READY', selectable: true, selected: true },
+            { candidate_id: conflict, wrapper_path: directory + '/网盘下载', child_path: directory + '/网盘下载/原片包',
+              target_path: directory + '/原片包', state: 'TARGET_EXISTS', selectable: false, selected: false },
+          ],
+        },
+      });
+    }
+    if (endpoint.endsWith('/quick-run')) return Response.json({ job_id: '9007199254740997' });
+    throw new Error('Unexpected endpoint: ' + endpoint);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {} });
+  let view!: ReactTestRenderer;
+  t.after(() => { act(() => view?.unmount()); client.clear(); Reflect.deleteProperty(globalThis, 'document'); });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter><QueryClientProvider client={client}>
+      <ConsoleToastProvider><AuthProvider>
+        <WorkflowQuickRunSheet open onClose={() => {}} directory={directory} />
+      </AuthProvider></ConsoleToastProvider>
+    </QueryClientProvider></MemoryRouter>);
+  });
+  const button = (label: string) => view.root.findAllByType('button').find(node => node.findAllByType('span')
+    .some(child => child.props.className === 'nfc-console-button-label' && child.children.join('') === label));
+  /** Wait until the asynchronous view exposes the requested control. */
+  async function awaitControl<T>(find: () => T | undefined) {
+    for (let attempt = 0; attempt < 50 && !find(); attempt++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    }
+    const control = find();
+    assert.ok(control);
+    return control;
+  }
+  const select = await awaitControl(() => view.root.findAllByType('select').find(node =>
+    node.findAllByType('option').some(option => option.props.value === workflowId)));
+  await act(async () => { select.props.onChange({ currentTarget: { value: workflowId } }); });
+  assert.deepEqual(requests, []);
+  assert.match(JSON.stringify(view.toJSON()), /本次预览目录.*海岸线素材/);
+  const previewButton = await awaitControl(() => button('生成预览'));
+  await act(async () => { previewButton.props.onClick(); });
+  const confirm = await awaitControl(() => {
+    const control = button('确认执行');
+    return control && !control.props.disabled ? control : undefined;
+  });
+  assert.match(JSON.stringify(view.toJSON()), /目标已存在/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].endpoint, '/api/workflows/' + workflowId + '/preview');
+  assert.deepEqual(requests[0].body,
+    { revision: 4, utility_directory: directory, page: 1, page_size: 8, only_changed: true });
+  const checkboxes = view.root.findAllByType('input').filter(input => input.props.type === 'checkbox');
+  assert.equal(checkboxes.length, 2);
+  act(() => checkboxes[1].props.onChange({ currentTarget: { checked: false } }));
+  const confirmClick = confirm.props.onClick;
+  await act(async () => { confirmClick(); confirmClick(); });
+  const submissions = requests.filter(request => request.endpoint.endsWith('/quick-run'));
+  assert.equal(submissions.length, 1);
+  assert.ok(requests.every(request => !request.endpoint.endsWith('/quick-run/index')));
+  const request = submissions[0];
+  assert.equal(request.endpoint, '/api/workflows/' + workflowId + '/quick-run');
+  assert.deepEqual({ ...request.body, request_id: undefined }, {
+    revision: 4, directory, expected_compile_digest: digest, selected_candidate_ids: [ready], request_id: undefined,
+  });
+  assert.match(String(request.body.request_id), /^[a-f0-9-]{36}$/);
+});
+
 test('workflow steps open individually and follow a step through reordering', t => {
   const scan: WorkflowStep = { id: 'scan', type: 'scan', root_ids: [1] };
   const rename: WorkflowStep = { id: 'first', type: 'rename', pattern: 'IMG', replacement: '相册' };

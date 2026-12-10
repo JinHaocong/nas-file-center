@@ -76,6 +76,85 @@ def _take_lease(service: FileCenterService) -> str:
     return worker
 
 
+@pytest.mark.parametrize("target_changed", [False, True])
+def test_quick_run_folds_only_confirmed_wrappers_after_scoped_preview(workflow_test_env, target_changed):
+    env = workflow_test_env
+    service = env["service"]
+    service.settings.allow_mutation = True
+    service.settings.allow_delete = False
+    root = env["media"]
+    scope = root / "collection"
+    selected = scope / "first" / "keep.txt"
+    unselected = scope / "second" / "other.txt"
+    outside = root / "elsewhere" / "outside.txt"
+    for file in (selected, unselected, outside):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(file.name)
+
+    admin = env["admin_client"]
+    created = admin.post("/api/workflows", json={
+        "name": "单子目录壳折叠",
+        "definition": {"mode": "utility", "steps": [{
+            "id": "collapse", "type": "single_child_wrapper_collapse",
+            "root_id": env["root_id"], "subpath": "",
+        }]},
+    })
+    assert created.status_code == 201, created.text
+    workflow_id = created.json()["id"]
+    # The saved scope also supports a legacy preview, but the new entry only considers the selected directory.
+    preview = admin.post(f"/api/workflows/{workflow_id}/preview", json={
+        "revision": 1, "utility_directory": str(scope),
+    })
+    assert preview.status_code == 200, preview.text
+    result = preview.json()
+    candidates = {Path(row["wrapper_path"]).name: row for row in result["utility_summary"]["candidates"]}
+    assert candidates.keys() == {"first", "second"}
+    payload = {**_request(env, result["compile_digest"]), "directory": str(scope),
+               "selected_candidate_ids": [candidates["first"]["candidate_id"]]}
+    receipt = _confirm(env, workflow_id, payload)
+    assert receipt.status_code == 202, receipt.text
+    assert _confirm(env, workflow_id, payload).json() == receipt.json()
+    other = _confirm(env, workflow_id, {**payload, "selected_candidate_ids": [candidates["second"]["candidate_id"]]})
+    assert other.status_code == 409
+    assert selected.is_file() and not (scope / selected.name).exists()
+
+    job_id = receipt.json()["job_id"]
+    worker = _take_lease(service)
+    if target_changed:
+        (scope / selected.name).write_text("foreign")
+        assert not _process(service, job_id, worker)
+        status = admin.get(f"/api/tasks/{job_id}").json()
+        assert status["error_code"] == "PREVIEW_CHANGED"
+        assert (scope / selected.name).read_text() == "foreign"
+        assert selected.read_text() == selected.name
+        with service.SessionLocal() as session:
+            assert session.scalar(select(func.count(BatchPlan.id))) == 0
+    else:
+        assert _process(service, job_id, worker)
+        child_id = admin.get(f"/api/tasks/{job_id}").json()["checkpoint"]["execution_job_id"]
+        assert _process(service, child_id, worker)
+        assert (scope / selected.name).read_text() == selected.name
+        assert not selected.parent.exists()
+        receipt = admin.get(f"/api/workflows/quick-runs/{job_id}/result")
+        assert receipt.status_code == 200, receipt.text
+        assert receipt.json()["outcome"] == "completed"
+        assert receipt.json()["moved_count"] == 1
+    assert unselected.read_text() == unselected.name
+    assert outside.read_text() == outside.name
+
+
+def test_utility_confirmation_requires_an_explicit_nonempty_selection(workflow_test_env):
+    env = workflow_test_env
+    env["service"].settings.allow_mutation = True
+    legacy_file = _workflow(env)
+    payload = {**_request(env), "selected_candidate_ids": ["b" * 64]}
+    response = _confirm(env, legacy_file, payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "WORKFLOW_RUN_MODE"
+    empty = _confirm(env, legacy_file, {**payload, "selected_candidate_ids": []})
+    assert empty.status_code == 422
+
+
 def test_quick_run_index_confirmation_reuses_job_and_keeps_file_execution_separate(workflow_test_env):
     env = workflow_test_env
     service = env["service"]

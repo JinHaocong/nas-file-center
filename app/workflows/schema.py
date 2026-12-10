@@ -424,6 +424,7 @@ class WorkflowPreviewRequest(BaseModel):
     revision: int | None = Field(default=None, ge=1)
     runtime_inputs: WorkflowRunInputs | None = None
     root_ids: list[int] | None = None
+    utility_directory: str | None = Field(default=None, min_length=1, max_length=4096, strict=True)
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=500)
     only_changed: bool = False

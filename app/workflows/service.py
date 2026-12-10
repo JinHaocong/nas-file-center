@@ -105,6 +105,7 @@ class WorkflowService:
         selected_candidate_ids: list[str] | None = None,
         safety_snapshot: DedupeWorkflowSafetySnapshot | None = None,
         runtime_directory: str | None = None,
+        utility_directory: str | None = None,
     ):
         if safety_snapshot is not None:
             allowed_roots = safety_snapshot.allowed_roots
@@ -132,6 +133,7 @@ class WorkflowService:
             scan_job_id=scan_job_id,
             selected_candidate_ids=selected_candidate_ids,
             runtime_directory=runtime_directory,
+            utility_directory=utility_directory,
             max_candidates=MAX_WORKFLOW_CANDIDATES,
             max_plan_items=MAX_WORKFLOW_PLAN_ITEMS,
         )
@@ -674,6 +676,7 @@ class WorkflowService:
                 scan_job_id=scan_job_id,
                 safety_snapshot=safety_snapshot,
                 runtime_directory=payload.runtime_inputs.directory if payload.runtime_inputs else None,
+                utility_directory=payload.utility_directory,
             )
 
             if definition.mode == "dedupe":
@@ -836,6 +839,7 @@ class WorkflowService:
         payload: WorkflowGeneratePlanRequest,
         *,
         before_commit: Callable[[Session, BatchPlan], None] | None = None,
+        utility_directory: str | None = None,
     ) -> dict[str, Any]:
         with self.SessionLocal() as session:
             wf = session.get(Workflow, workflow_id)
@@ -858,7 +862,11 @@ class WorkflowService:
             mode = def_dict.get("mode")
             validate_raw_steps_types(def_dict.get("steps", []), mode=mode)
             definition = WorkflowDefinition.model_validate(def_dict)
-            if before_commit is not None and definition.mode != "file":
+            if utility_directory is not None and (before_commit is None or definition.mode != "utility"):
+                raise WorkflowValidationError(
+                    "仅目录工具流的后台任务可提交本次目录", code="WORKFLOW_DIRECTORY_MODE_FORBIDDEN",
+                )
+            if before_commit is not None and definition.mode != "file" and utility_directory is None:
                 raise WorkflowValidationError("此工作流不支持快速运行", code="WORKFLOW_DIRECTORY_MODE_FORBIDDEN")
 
             if definition.mode == "utility":
@@ -903,6 +911,7 @@ class WorkflowService:
                 ),
                 safety_snapshot=safety_snapshot,
                 runtime_directory=payload.runtime_inputs.directory if payload.runtime_inputs else None,
+                utility_directory=utility_directory,
             )
 
             if not payload.expected_compile_digest or payload.expected_compile_digest != res.compile_digest:
