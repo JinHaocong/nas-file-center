@@ -1,3 +1,4 @@
+import { requestResponse } from './request';
 export interface ApiError {
   status: number;
   message: string;
@@ -66,7 +67,7 @@ class ApiClient {
     };
 
     try {
-      const response = await fetch(url, config);
+      const response = await requestResponse(url, config);
 
       if (response.status === 401) {
         if (this.onUnauthorizedCallback && !window.location.pathname.startsWith('/login')) {

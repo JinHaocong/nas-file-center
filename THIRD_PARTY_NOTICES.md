@@ -19,3 +19,7 @@ NAS File Center bundles the following libraries locally in the frontend package 
 - **libarchive** — BSD-style License — https://www.libarchive.org/ (Debian runtime package `libarchive13`; used to read 7z/RAR without unsafe extraction paths)
 
 All bundled assets retain their respective licenses and are built into the final self-contained Docker container.
+
+## GitHub Pages demo
+
+The sample photographs in the public demo are distributed under the [Unsplash License](https://unsplash.com/license). The originals are [coast](https://images.unsplash.com/photo-1473116763249-2faaef81ccda) and [landscape](https://images.unsplash.com/photo-1500530855697-b586d89ba3ee).

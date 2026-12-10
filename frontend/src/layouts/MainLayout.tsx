@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Outlet, Navigate, matchPath, useLocation } from 'react-router-dom';
 
 import { useAuth } from '../contexts/AuthContext';
+import { isDemo } from '../api/request';
 import { useWorkspaceMotion } from '../hooks/useWorkspaceMotion';
 import { useWorkspaceScroll } from '../hooks/useWorkspaceScroll';
 import { Header } from '../components/Header';
@@ -12,6 +13,7 @@ import { currentDestination } from '../components/layout/navItems';
 import { ConsoleIcon } from '../components/ui/ConsoleIcon';
 import { WorkflowRunActivityProvider } from '../components/workflows/WorkflowRunActivity';
 import { useResponsive } from '../hooks/useResponsive';
+import { DemoBar } from '../demo/DemoBar';
 
 const navigationCompactKey = 'nfc_navigation_compact';
 
@@ -29,12 +31,13 @@ function readNavigationCompact(): boolean | undefined {
 /** Mount the workspace and preserve the actual opener across menu navigation. */
 export const MainLayout: React.FC = () => {
   const { user, isAuthenticated, loading } = useAuth();
+  const demo = isDemo();
   const { isMobile, isDesktop } = useResponsive();
   const { pathname, search } = useLocation();
   const fileSpace = Boolean(matchPath('/dashboard', pathname)) && new URLSearchParams(search).get('view') !== 'overview';
   const [preferredCompact, setPreferredCompact] = useState(readNavigationCompact);
   const compactNavigation = preferredCompact ?? (
-    fileSpace || currentDestination(pathname, search) === '/batch?operation=media-organize'
+    !demo && (fileSpace || currentDestination(pathname, search) === '/batch?operation=media-organize')
   );
   const [navigationOpen, setNavigationOpen] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
@@ -63,6 +66,24 @@ export const MainLayout: React.FC = () => {
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   }, [isAuthenticated, loading, navigationOpen]);
+
+  useEffect(() => {
+    if (!demo) return;
+    /** Keep in-page section links from replacing the demo's hash route. */
+    function focusSection(event: MouseEvent) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+          !(event.target instanceof Element)) return;
+      const id = event.target.closest('a[href^="#"]')?.getAttribute('href')?.slice(1);
+      const section = id ? document.getElementById(id) : null;
+      if (!section) return;
+      event.preventDefault();
+      if (!section.hasAttribute('tabindex')) section.tabIndex = -1;
+      section.focus({ preventScroll: true });
+      section.scrollIntoView({ block: 'start' });
+    }
+    document.addEventListener('click', focusSection);
+    return () => document.removeEventListener('click', focusSection);
+  }, [demo]);
 
   /** Keep focus restoration bound to the exact trigger, including the phone dock. */
   function openNavigation(event: React.MouseEvent<HTMLButtonElement>) {
@@ -94,6 +115,7 @@ export const MainLayout: React.FC = () => {
       <a className="nfc-v2-skip-link" href="#main-content">跳转到主要内容</a>
       <div className="nfc-app-main nfc-v2-main">
         <Header isMobile={isMobile} navigationOpen={navigationOpen} onOpenNavigation={openNavigation} />
+        {demo && <DemoBar />}
         <div className="nfc-workspace-frame">
           {isDesktop && <WorkspaceNavigation compact={compactNavigation} onToggleCompact={toggleNavigationCompact} />}
           <main ref={main} className="nfc-page-content nfc-v2-page-content" id="main-content" tabIndex={-1}>

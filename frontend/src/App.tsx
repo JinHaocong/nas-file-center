@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter } from 'react-router-dom';
+import { BrowserRouter, HashRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { DisplayPreferencesProvider } from './contexts/DisplayPreferencesContext';
@@ -16,10 +16,11 @@ const queryClient = new QueryClient({
   },
 });
 
-export const App: React.FC = () => {
+export const App: React.FC<{ demo?: boolean }> = ({ demo }) => {
+  const Router = demo ? HashRouter : BrowserRouter;
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <Router>
         <ThemeProvider>
           <DisplayPreferencesProvider>
             <ConsoleToastProvider>
@@ -29,7 +30,7 @@ export const App: React.FC = () => {
             </ConsoleToastProvider>
           </DisplayPreferencesProvider>
         </ThemeProvider>
-      </BrowserRouter>
+      </Router>
     </QueryClientProvider>
   );
 };

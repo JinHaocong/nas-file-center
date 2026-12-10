@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { isDemo } from './api/request';
 import './index.css';
 import './styles/v047.css';
 import './styles/v048.css';
@@ -83,6 +84,6 @@ import './styles/console-v2-worker-queue.css';
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    <App demo={isDemo()} />
   </React.StrictMode>
 );

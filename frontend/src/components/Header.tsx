@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { isDemo } from '../api/request';
 import { useTheme } from '../contexts/ThemeContext';
 import { SafeModeBadge } from './SafeModeBadge';
 import { WorkerStatusBadge } from './WorkerStatusBadge';
@@ -25,6 +26,7 @@ function dismissMenu(menu: HTMLDetailsElement | null, restoreFocus = false) {
 /** Keep location, search, session controls and live safety indicators in the top row. */
 export const Header: React.FC<Props> = ({ isMobile, navigationOpen, onOpenNavigation }) => {
   const { user, logout } = useAuth();
+  const demo = isDemo();
   const { mode, setMode } = useTheme();
   const location = useLocation();
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -74,7 +76,9 @@ export const Header: React.FC<Props> = ({ isMobile, navigationOpen, onOpenNaviga
       <div className="nfc-header-command-cluster">
         {!isMobile && <WorkflowRunActivityButton />}
         <div className="nfc-header-status" aria-label="系统安全与任务状态">
-          <SafeModeBadge /><WorkerStatusBadge isMobile={isMobile} blocked={navigationOpen} />
+          {demo ? <span className="nfc-header-status-badge is-safe" title="操作仅影响当前演示">模拟执行</span>
+            : <SafeModeBadge />}
+          <WorkerStatusBadge isMobile={isMobile} blocked={navigationOpen} />
         </div>
         <button type="button" className="nfc-v2-icon-button nfc-header-nav-toggle" onClick={onOpenNavigation}
           aria-label="打开导航菜单" aria-haspopup="dialog" aria-expanded={navigationOpen} aria-keyshortcuts="Control+K Meta+K" title="所有工具">
@@ -107,12 +111,14 @@ export const Header: React.FC<Props> = ({ isMobile, navigationOpen, onOpenNaviga
               <span>{user?.role || '管理员'}</span></div>
             <Link to="/settings" onClick={event => dismissMenu(event.currentTarget.closest('details'))}>
               <ConsoleIcon name="settings" size={16} />系统设置</Link>
-            <button type="button" onClick={event => {
-              dismissMenu(event.currentTarget.closest('details'), true);
-              setPasswordModalOpen(true);
-            }}><ConsoleIcon name="lock" size={16} /> 修改密码</button>
-            <button type="button" className="nfc-v2-menu-danger" onClick={() => logout()}>
-              <ConsoleIcon name="log-out" size={16} /> 退出登录</button>
+            {!demo && <>
+              <button type="button" onClick={event => {
+                dismissMenu(event.currentTarget.closest('details'), true);
+                setPasswordModalOpen(true);
+              }}><ConsoleIcon name="lock" size={16} /> 修改密码</button>
+              <button type="button" className="nfc-v2-menu-danger" onClick={() => logout()}>
+                <ConsoleIcon name="log-out" size={16} /> 退出登录</button>
+            </>}
           </div>
         </details>
       </div>

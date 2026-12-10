@@ -1,3 +1,4 @@
+import { requestResponse } from '../../api/request';
 import { useEffect, useRef, useState } from 'react';
 import { useDisplayPreferences } from '../../contexts/DisplayPreferencesContext';
 import { ConsoleIcon } from './ConsoleIcon';
@@ -75,7 +76,7 @@ function VisibleThumbnail({ url, kind, size, inspectorCover }: {
     /** Publish the blob only when the inspector can paint the decoded image. */
     async function load() {
       try {
-        const response = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
+        const response = await requestResponse(url, { credentials: 'same-origin', signal: controller.signal });
         if (!response.ok || !response.headers.get('content-type')?.startsWith('image/jpeg')) {
           if (!controller.signal.aborted) setFailed(true);
           return;

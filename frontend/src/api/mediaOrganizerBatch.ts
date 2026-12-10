@@ -1,3 +1,4 @@
+import { requestResponse } from './request';
 import { api, readApiErrorResponse } from './client';
 import type { TaskProgress, TaskStatus } from '../types/task';
 import { isSqliteId } from '../utils/sqliteId';
@@ -239,7 +240,7 @@ const base = '/api/media-organizer';
 /** Fetch the server-resolved image for one exact report side. */
 export async function loadConflictImage(jobId: OrganizerJobId, unit: string, side: ConflictImageSide, signal: AbortSignal) {
   const query = new URLSearchParams({ unit, side });
-  const response = await fetch(`${base}/batches/${jobId}/conflict/image?${query}`, { credentials: 'same-origin', signal });
+  const response = await requestResponse(`${base}/batches/${jobId}/conflict/image?${query}`, { credentials: 'same-origin', signal });
   if (!response.ok) throw await readApiErrorResponse(response);
   if (response.headers.get('content-type')?.split(';', 1)[0] !== 'image/jpeg') throw new Error('无法读取图片');
   const width = Number(response.headers.get('x-image-width'));
