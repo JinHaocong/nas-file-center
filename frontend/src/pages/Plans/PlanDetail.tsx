@@ -5,6 +5,7 @@ import { isSqliteId, sqliteIdText } from '../../utils/sqliteId';
 import { OperationJournalDrawer } from './OperationJournalDrawer';
 import { RenamePlanResults } from './RenamePlanResults';
 import { StaleRebuildDrawer } from '../../components/plans/StaleRebuildDrawer';
+import { RecyclePlanDescription } from '../../components/recycle/RecyclePlanDescription';
 import { isWorkflowPlanMetadata, WorkflowPlanMetadata } from '../../types/workflow';
 import { plansApi, settingsApi } from '../../api/domain';
 import { mediaSortApi } from '../../api/mediaSort';
@@ -13,7 +14,9 @@ import { getStructuredApiError } from '../../api/errors';
 import { TaskProgress } from '../../components/tasks/TaskProgress';
 import { useTitle } from '../../hooks/useTitle';
 import { formatBytes, formatDateTime } from '../../utils/format';
+import { validRecyclePreflight } from '../../utils/recycleState';
 import type { PlanItem, PlanStatus } from '../../types';
+import type { RecycleDestination } from '../../types/recycle';
 import { PlanDeleteButton } from '../../components/plans/PlanDeleteButton';
 import { invalidatePlanDeleteFailure, getPlanDetailRenderState, getPlanDetailView } from '../../components/plans/plan_cleanup';
 import { canPlanLifecycleAction, getPlanPrimaryAction, planConfirmationSnapshot, samePlanConfirmation, type PlanConfirmationSnapshot } from '../../utils/planDetailActions';
@@ -95,6 +98,16 @@ export const PlanDetailPage: React.FC = () => {
   const { data: settings } = useQuery({
     queryKey: ['settings'],
     queryFn: () => settingsApi.getSettings(),
+  });
+
+  const preflight = useQuery({
+    queryKey: ['planRecyclePreflight', planId],
+    queryFn: () => plansApi.getRecyclePreflight(planId),
+    enabled: validPlanId && confirmation?.action === 'execute' && confirmation.id === planId,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
   });
 
   const {
@@ -212,14 +225,17 @@ export const PlanDetailPage: React.FC = () => {
   });
 
   const executeMutation = useMutation({
-    mutationFn: () => plansApi.executePlan(planId),
-    onSuccess: (data) => {
+    mutationFn: (destination?: RecycleDestination) => destination
+      ? plansApi.executePlan(planId, destination) : plansApi.executePlan(planId),
+    onSuccess: (data, destination) => {
       toast.success(`计划已加入任务队列，任务 #${data.work_job_id}`);
       refetch();
       queryClient.invalidateQueries({ queryKey: ['plansList'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] });
       queryClient.invalidateQueries({ queryKey: ['tasksList'] });
       queryClient.invalidateQueries({ queryKey: ['workJobs'] });
+      const workJobId = sqliteIdText(data.work_job_id);
+      if (destination && workJobId) navigate('/tasks?task=' + workJobId);
     },
     onError: (err: any) => {
       toast.error(err.message || '执行失败');
@@ -320,9 +336,15 @@ export const PlanDetailPage: React.FC = () => {
   });
   const actionVariant = (action: typeof primaryAction) =>
     primaryAction === action ? 'primary' : 'secondary';
-  const currentConfirmation = confirmation
+  const currentConfirmation = confirmation && !(confirmation.action === 'undo' && plan.undo_available === false)
     ? planConfirmationSnapshot(confirmation.action, actionContext) : null;
   const confirmationValid = samePlanConfirmation(confirmation, currentConfirmation);
+  const executionConfirm = confirmation?.action === 'execute';
+  const verdict = preflight.isSuccess && validRecyclePreflight(preflight.data) ? preflight.data : null;
+  const recyclePreflight = verdict?.status !== 'not_applicable' ? verdict : null;
+  const fallback = recyclePreflight?.status === 'unavailable';
+  const destination = recyclePreflight ? fallback ? 'quarantine' : 'native' : undefined;
+  const checkingRecycle = preflight.isFetching || preflight.isPending;
   const beginAction = (action: 'freeze' | 'validate') => {
     if (actionInFlight.current || !canPlanLifecycleAction(action, actionContext)) return;
     actionInFlight.current = true;
@@ -337,6 +359,7 @@ export const PlanDetailPage: React.FC = () => {
   const openConfirmation = (action: 'execute' | 'undo') => {
     if (!actionInFlight.current) setConfirmation(planConfirmationSnapshot(action, actionContext));
   };
+  /** Submit only the current review and the chosen destination. */
   const submitConfirmation = async () => {
     if (!confirmation || actionInFlight.current || !confirmationValid ||
         !canPlanLifecycleAction(confirmation.action, actionContext)) {
@@ -344,18 +367,24 @@ export const PlanDetailPage: React.FC = () => {
       return;
     }
     const action = confirmation.action;
+    if (action === 'execute' && (checkingRecycle || !verdict)) return;
     actionInFlight.current = true;
+    let close = true;
     try {
       if (action === 'execute') {
-        await executeMutation.mutateAsync();
+        await executeMutation.mutateAsync(destination);
       } else {
         await undoPlanMutation.mutateAsync();
       }
-    } catch {
-      // Existing mutation onError reports the server's error.
+    } catch (error: unknown) {
+      // The server can reject a choice if authorization changed after preflight.
+      if (action === 'execute' && getStructuredApiError(error).status === 409) {
+        close = false;
+        void preflight.refetch();
+      }
     } finally {
       actionInFlight.current = false;
-      setConfirmation(null);
+      if (close) setConfirmation(null);
     }
   };
   const renderTarget = (item: PlanItem) => {
@@ -411,7 +440,7 @@ export const PlanDetailPage: React.FC = () => {
       onClick={() => { void refetchJournal(); setJournalDrawerOpen(true); }}>
       操作日志 {journalTotal > 0 ? '(' + journalTotal + ')' : ''}
     </ConsoleButton>,
-    undo: ['completed', 'partial'].includes(plan.status) && journalTotal > 0 && (
+    undo: plan.undo_available !== false && ['completed', 'partial'].includes(plan.status) && journalTotal > 0 && (
       <ConsoleButton leadingIcon={<ConsoleIcon name="refresh" size={16} />}
         title={hasActiveJob ? '后台任务进行中，暂时不能撤销' : undefined}
         loading={undoPlanMutation.isPending} disabled={!canUndo}
@@ -722,9 +751,15 @@ export const PlanDetailPage: React.FC = () => {
       <ConsoleConfirmDialog
         open={confirmation !== null}
         onOpenChange={next => { if (!next && !pendingAction && !actionInFlight.current) setConfirmation(null); }}
-        title={confirmation?.action === 'execute' ? '确认执行计划？' : '确认生成撤销计划？'}
-        description={confirmation?.action === 'execute'
-          ? <div className="nfc-v2-plan-confirm">
+        title={!executionConfirm ? '确认生成撤销计划？' : fallback ? '极空间授权不可用'
+          : recyclePreflight ? '确认移入极空间回收站？' : '确认执行计划？'}
+        description={executionConfirm
+          ? recyclePreflight ? <RecyclePlanDescription name={plan.name} preflight={recyclePreflight} />
+          : checkingRecycle ? <p role="status">正在检查文件去向…</p>
+          : !verdict ? <div className="nfc-recycle-preview">
+              <p role="alert">无法检查文件去向，请重试。</p>
+            </div>
+          : <div className="nfc-v2-plan-confirm">
               <p>请核对计划 #{confirmation.id}、当前校验状态、目标路径及全部计划项。</p>
               <p>Execute 将通过既有 Worker 任务队列对真实 NAS 文件进行变更或隔离。</p>
               <p>执行前必须保持 ALLOW_MUTATION=true、Ready/Partial 状态并且没有活动任务。</p>
@@ -733,10 +768,14 @@ export const PlanDetailPage: React.FC = () => {
               <p>系统将基于 Operation Journal 已完成的操作倒序创建一份新的 Undo Draft。</p>
               <p>该 Draft 仍需完成 Freeze → Validate → Execute；不会直接原地撤销文件。</p>
             </div>}
-        confirmText={confirmation?.action === 'execute' ? '确认执行' : '生成撤销计划'}
-        danger={confirmation?.action === 'execute'}
+        cancelText={fallback ? '终止本次' : '取消'}
+        confirmText={!executionConfirm ? '生成撤销计划' : fallback ? '本次改用隔离区' : '确认执行'}
+        actionFeedback={executionConfirm && !checkingRecycle && !verdict
+          ? <ConsoleButton onClick={() => { void preflight.refetch(); }}>重试检查</ConsoleButton> : undefined}
+        confirmVariant={recyclePreflight ? 'primary' : undefined}
+        danger={executionConfirm}
         busy={pendingAction}
-        disabled={!confirmationValid}
+        disabled={!confirmationValid || executionConfirm && (checkingRecycle || !verdict)}
         onConfirm={() => { void submitConfirmation(); }}
       />
 

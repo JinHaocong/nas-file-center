@@ -139,7 +139,7 @@ def test_directory_quarantine(tmp_path: Path):
         p.status = "ready"
         session.commit()
 
-    result = service.execute_plan(plan.id)
+    result = service.execute_plan(plan.id, recycle_destination="quarantine")
     assert result["status"] == "completed"
     assert not folder.exists()
 

@@ -11,16 +11,25 @@ const indexCopy = {
   unavailable: { title: '暂时无法获取索引进度', detail: '可以重新读取任务状态。', tone: 'warning' },
 } as const;
 
+const utilityCopy = {
+  missing: { title: '原索引根已失效', detail: '确认使用当前选中的目录作为本次范围。建立索引后会自动生成折叠预览。' },
+  running: { title: '正在建立文件索引', detail: '完成后自动生成折叠预览。' },
+  ready: { title: '索引已完成', detail: '已自动生成本次目录的折叠预览。' },
+  failed: { title: '索引未完成', detail: '暂时无法读取目录。恢复访问后可重试索引。' },
+} as const;
+
 /** Render index preparation inside the existing run drawer, before any file-operation preview. */
-export function WorkflowRunIndexCard({ phase, indexDirectory, jobId, progress, waiting, detail }: {
+export function WorkflowRunIndexCard({ phase, indexDirectory, jobId, progress, waiting, detail, utilityRecovery }: {
   phase: keyof typeof indexCopy;
   indexDirectory: string;
   jobId?: string;
   progress?: TaskProgress;
   waiting?: boolean;
   detail?: string;
+  utilityRecovery?: boolean;
 }) {
-  const copy = indexCopy[phase];
+  const copy = { ...indexCopy[phase], ...(utilityRecovery && phase in utilityCopy
+    ? utilityCopy[phase as keyof typeof utilityCopy] : {}) };
   const percent = progress?.total && progress.percent !== null ? progress.percent : undefined;
   return <section className="nfc-workflow-index-card" aria-label="工作流索引准备">
     <div className="nfc-workflow-index-banner" data-tone={copy.tone}
@@ -35,10 +44,10 @@ export function WorkflowRunIndexCard({ phase, indexDirectory, jobId, progress, w
     {phase !== 'ready' && <div className="nfc-workflow-index-scope">
       <span>索引范围</span><code>{indexDirectory}</code>
     </div>}
-    {jobId && phase !== 'ready' ? <div className="nfc-workflow-index-note">
+    {jobId && phase !== 'ready' && !(utilityRecovery && phase === 'failed') ? <div className="nfc-workflow-index-note">
       <Link to={'/tasks?' + new URLSearchParams({ task: jobId })}>查看索引任务 #{jobId}</Link>
     </div> : (phase === 'missing' || phase === 'stale') && <div className="nfc-workflow-index-note">
-      索引会记录文件信息，文件内容和时间保持不变。
+      {utilityRecovery ? '本次只扫描所选目录。' : '索引会记录文件信息，文件内容和时间保持不变。'}
     </div>}
   </section>;
 }

@@ -69,7 +69,7 @@ def test_two_phase_quarantine_execution(tmp_path: Path):
         p.status = "ready"
         session.commit()
 
-    exec_res = service.execute_plan(plan.id)
+    exec_res = service.execute_plan(plan.id, recycle_destination="quarantine")
     assert exec_res["status"] == "completed"
 
     # Source should no longer exist

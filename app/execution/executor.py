@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from app.batch.plans import OperationItem
 from app.execution.utility_structural_cleanup import remove_authorized_empty_wrapper
@@ -236,201 +236,39 @@ def _resolve_frozen_unlink_purge_authority(
         return raw_entry_id, frozen_manifest, None
 
 
-def _is_single_child_wrapper_cleanup_plan_context(plan_metadata: dict[str, Any]) -> bool:
-    """Return True only for the two frozen plan contexts allowed to remove a wrapper."""
-    if not isinstance(plan_metadata, dict):
-        return False
-
-    compile_context = plan_metadata.get("compile_context")
-    utility_context = (
-        plan_metadata.get("source") == "workflow"
-        and plan_metadata.get("workflow_mode") == "utility"
-        and isinstance(compile_context, dict)
-        and compile_context.get("utility_action") == "single_child_wrapper_collapse"
-    )
-    if utility_context:
-        return True
-
-    return _is_organizer_single_child_wrapper_cleanup_plan_context(plan_metadata)
-
-
-def _is_organizer_single_child_wrapper_cleanup_plan_context(
-    plan_metadata: dict[str, Any],
-) -> bool:
-    return bool(
-        plan_metadata.get("organizer_advanced") is True
-        and plan_metadata.get("organizer_stage") == "structural"
-        and plan_metadata.get("organizer_structural_action") == "single_child_wrapper_collapse"
-        and (
-            plan_metadata.get("source") == "organizer"
-            or (
-                plan_metadata.get("source") == "workflow"
-                and plan_metadata.get("workflow_mode") == "organizer"
-            )
-        )
-    )
-
-
 def _resolve_utility_empty_wrapper_cleanup_authority(
     item: OperationItem,
     *,
     plan_id: str,
     session_factory: Any,
 ) -> bool:
-    """Authorize only an exact frozen single-child MOVE -> empty-wrapper cleanup pair."""
-    try:
-        numeric_plan_id = int(plan_id)
-    except (TypeError, ValueError):
-        return False
-
+    """Bind the exact requested operation to the completed frozen move and cleanup pair."""
     from sqlalchemy import select
 
+    from app.execution.recycle_policy import is_frozen_wrapper_cleanup
     from app.models import BatchPlan, BatchPlanItem
 
     try:
         with session_factory() as session:
-            plan = session.get(BatchPlan, numeric_plan_id)
+            plan = session.get(BatchPlan, plan_id)
             if plan is None:
                 return False
 
-            try:
-                plan_metadata = json.loads(plan.metadata_json or "{}")
-            except Exception:
+            rows = list(session.scalars(select(BatchPlanItem).where(
+                BatchPlanItem.plan_id == plan.id,
+                BatchPlanItem.sequence == item.sequence,
+            )))
+            if len(rows) != 1:
                 return False
-            if not _is_single_child_wrapper_cleanup_plan_context(plan_metadata):
-                return False
-
-            current_rows = list(
-                session.scalars(
-                    select(BatchPlanItem).where(
-                        BatchPlanItem.plan_id == numeric_plan_id,
-                        BatchPlanItem.sequence == item.sequence,
-                    )
-                ).all()
+            row = rows[0]
+            return (
+                row.source_path == os.fspath(item.source)
+                and type(item.expected_device) is int
+                and type(item.expected_inode) is int
+                and row.expected_device == item.expected_device
+                and row.expected_inode == item.expected_inode
+                and is_frozen_wrapper_cleanup(row, plan, session, require_completed=True)
             )
-            if len(current_rows) != 1:
-                return False
-            current = current_rows[0]
-            if current.operation != "rmdir_empty":
-                return False
-            if current.source_path != os.fspath(item.source):
-                return False
-            for frozen_identity in (
-                current.expected_device,
-                current.expected_inode,
-                item.expected_device,
-                item.expected_inode,
-            ):
-                if (
-                    not isinstance(frozen_identity, int)
-                    or isinstance(frozen_identity, bool)
-                    or frozen_identity <= 0
-                ):
-                    return False
-            if current.expected_device != item.expected_device:
-                return False
-            if current.expected_inode != item.expected_inode:
-                return False
-
-            try:
-                current_metadata = json.loads(current.metadata_json or "{}")
-            except Exception:
-                return False
-            if not isinstance(current_metadata, dict):
-                return False
-            candidate_id = current_metadata.get("candidate_id")
-            wrapper_path = current_metadata.get("wrapper_path")
-            child_path = current_metadata.get("child_path")
-            target_path = current_metadata.get("target_path")
-            if not isinstance(candidate_id, str) or not candidate_id.strip():
-                return False
-            if wrapper_path != current.source_path:
-                return False
-            if not isinstance(child_path, str) or not child_path.strip():
-                return False
-            if not isinstance(target_path, str) or not target_path.strip():
-                return False
-
-            organizer_structural_context = (
-                _is_organizer_single_child_wrapper_cleanup_plan_context(plan_metadata)
-            )
-            if organizer_structural_context:
-                try:
-                    wrapper_device = int(current_metadata.get("wrapper_device") or 0)
-                    wrapper_inode = int(current_metadata.get("wrapper_inode") or 0)
-                    child_device = int(current_metadata.get("child_device") or 0)
-                    child_inode = int(current_metadata.get("child_inode") or 0)
-                except (TypeError, ValueError):
-                    return False
-
-                from app.batch_utilities.single_child_wrapper import (
-                    matches_single_child_wrapper_candidate_id,
-                )
-
-                if not matches_single_child_wrapper_candidate_id(
-                    candidate_id=candidate_id,
-                    wrapper_path=wrapper_path,
-                    wrapper_device=wrapper_device,
-                    wrapper_inode=wrapper_inode,
-                    child_path=child_path,
-                    child_device=child_device,
-                    child_inode=child_inode,
-                    child_object_type=current_metadata.get("child_object_type"),
-                    target_path=target_path,
-                    capability_reason=current_metadata.get("capability_reason"),
-                ):
-                    return False
-
-            predecessor_rows = list(
-                session.scalars(
-                    select(BatchPlanItem).where(
-                        BatchPlanItem.plan_id == numeric_plan_id,
-                        BatchPlanItem.sequence == current.sequence - 1,
-                    )
-                ).all()
-            )
-            if len(predecessor_rows) != 1:
-                return False
-            predecessor = predecessor_rows[0]
-            if predecessor.operation != "move":
-                return False
-            if predecessor.state != "completed":
-                return False
-            if predecessor.source_path != child_path:
-                return False
-            if predecessor.target_path != target_path:
-                return False
-
-            try:
-                predecessor_metadata = json.loads(predecessor.metadata_json or "{}")
-            except Exception:
-                return False
-            if not isinstance(predecessor_metadata, dict):
-                return False
-            binding_keys = (
-                "candidate_id",
-                "wrapper_path",
-                "child_path",
-                "target_path",
-            )
-            if organizer_structural_context:
-                binding_keys = (
-                    "candidate_id",
-                    "wrapper_path",
-                    "wrapper_device",
-                    "wrapper_inode",
-                    "child_path",
-                    "child_device",
-                    "child_inode",
-                    "child_object_type",
-                    "capability_reason",
-                    "target_path",
-                )
-            for binding_key in binding_keys:
-                if predecessor_metadata.get(binding_key) != current_metadata.get(binding_key):
-                    return False
-
-            return True
     except Exception:
         return False
 
@@ -451,6 +289,8 @@ def execute_item(
     negative_capability_probe_cache: set[int] | None = None,
     directory_move_transaction_id: str | None = None,
     move_parent_cache: dict[str, tuple[int, int]] | None = None,
+    native_recycle: Callable[[OperationItem, Path], ItemResult] | None = None,
+    allow_app_quarantine: bool | None = None,
 ) -> ItemResult:
     if item.state == "completed":
         return ItemResult("completed", "already completed")
@@ -922,6 +762,10 @@ def execute_item(
             return ItemResult("completed", "mtime refreshed", source)
 
         if item.operation == "quarantine":
+            if native_recycle is not None:
+                return native_recycle(item, source)
+            if allow_app_quarantine is False:
+                return ItemResult("failed", "未确认本次文件去向")
             quarantine = Path(quarantine_root).expanduser().resolve(strict=False)
             quarantine_valid_roots = list(allowed_roots)
             resolved_allowed_roots = [Path(r).expanduser().resolve(strict=False) for r in quarantine_valid_roots]
@@ -1127,6 +971,10 @@ def execute_item(
                 )
                 return ItemResult(structural.state, structural.reason)
 
+            if native_recycle is not None:
+                return native_recycle(item, source)
+            if allow_app_quarantine is False:
+                return ItemResult("failed", "未确认本次空目录去向")
             from app.batch_utilities.empty_dir_quarantine import relocate_empty_dir_to_quarantine
 
             reloc_res = relocate_empty_dir_to_quarantine(

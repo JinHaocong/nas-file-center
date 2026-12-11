@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -102,12 +103,14 @@ class WorkflowCompiler:
         *,
         workflow_id: int | None = None,
         workflow_revision: int | None = None,
+        revision_created_at: datetime | None = None,
         definition_sha256: str | None = None,
         override_root_ids: list[int] | None = None,
         scan_job_id: int | None = None,
         selected_candidate_ids: list[str] | None = None,
         runtime_directory: str | None = None,
         utility_directory: str | None = None,
+        utility_index: tuple[str, IndexRoot] | None = None,
         max_candidates: int = MAX_WORKFLOW_CANDIDATES,
         max_plan_items: int = MAX_WORKFLOW_PLAN_ITEMS,
     ) -> CompilationResult:
@@ -116,7 +119,7 @@ class WorkflowCompiler:
             raise WorkflowValidationError(
                 "仅文件工作流支持本次执行目录", code="WORKFLOW_DIRECTORY_MODE_FORBIDDEN",
             )
-        if utility_directory is not None and definition.mode != "utility":
+        if (utility_directory is not None or utility_index is not None) and definition.mode != "utility":
             raise WorkflowValidationError(
                 "仅目录工具流支持本次预览目录", code="WORKFLOW_DIRECTORY_MODE_FORBIDDEN",
             )
@@ -155,34 +158,62 @@ class WorkflowCompiler:
                 definition,
                 workflow_id=workflow_id,
                 workflow_revision=workflow_revision,
+                revision_created_at=revision_created_at,
                 definition_sha256=definition_sha256,
                 selected_candidate_ids=selected_candidate_ids,
                 utility_directory=utility_directory,
+                utility_index=utility_index,
                 max_candidates=max_candidates,
                 max_plan_items=max_plan_items,
             )
         else:
             raise WorkflowValidationError(f"Unsupported workflow mode: {definition.mode}")
 
-    def _compile_utility_workflow(
-        self,
-        definition: WorkflowDefinition,
-        *,
-        workflow_id: int | None = None,
-        workflow_revision: int | None = None,
-        definition_sha256: str | None = None,
-        selected_candidate_ids: list[str] | None = None,
-        utility_directory: str | None = None,
-        max_candidates: int = MAX_WORKFLOW_CANDIDATES,
-        max_plan_items: int = MAX_WORKFLOW_PLAN_ITEMS,
-    ) -> CompilationResult:
-        step: SingleChildWrapperCollapseStep = definition.steps[0]  # type: ignore
-        root_obj = self.session.get(IndexRoot, step.root_id)
-        if not root_obj:
+    def _require_utility_scope(self, requested: str) -> Path:
+        """Reject aliases or a scope containing protected directories before offering recovery."""
+        protected = self.protected_roots
+        if self.quarantine_root:
+            protected = (*protected, self.quarantine_root)
+        selected, _ = require_file_run_directory(
+            requested, allowed_roots=self.allowed_roots, protected_roots=protected,
+            excluded_names=DEFAULT_EXCLUDE_DIR_NAMES,
+        )
+        # Folding an immediate child may also move its entire subtree.
+        if any(Path(path).resolve().is_relative_to(selected) for path in protected):
             raise WorkflowValidationError(
-                f"Index root {step.root_id} not found",
-                code="INDEX_ROOT_NOT_FOUND",
+                "预览范围包含受保护目录，请选择更具体的目录", code="WORKFLOW_DIRECTORY_FORBIDDEN",
             )
+        return selected
+
+    def _utility_scope(
+        self,
+        step: SingleChildWrapperCollapseStep,
+        selected: Path | None,
+        revision_created_at: datetime | None,
+        utility_index: tuple[str, IndexRoot] | None,
+    ) -> tuple[str, str]:
+        """Return the authoritative root and exact folder for one utility preview."""
+        if utility_index is not None:
+            _, index_root = utility_index
+            if selected is None or not selected.is_relative_to(index_root.root):
+                raise WorkflowValidationError("索引范围已变化，请重新预览", code="WORKFLOW_INDEX_SCOPE_CHANGED")
+            # A covering index can satisfy preparation but may not grant a wider operation scope.
+            return str(selected), str(selected)
+
+        root_obj = self.session.get(IndexRoot, step.root_id)
+        # SQLite can reuse an ID once the old index root is deleted.
+        recycled_id = (
+            root_obj is not None and revision_created_at is not None
+            and root_obj.created_at.replace(tzinfo=None) > revision_created_at.replace(tzinfo=None)
+        )
+        if root_obj is None or recycled_id:
+            if selected is not None:
+                raise WorkflowValidationError(
+                    "原索引根已失效，请确认本次目录后建立索引",
+                    code="WORKFLOW_UTILITY_INDEX_REQUIRED",
+                    details={"directory": str(selected), "index_directory": str(selected)},
+                )
+            raise WorkflowValidationError(f"Index root {step.root_id} not found", code="INDEX_ROOT_NOT_FOUND")
 
         lexical_root = Path(root_obj.root).expanduser()
         try:
@@ -195,37 +226,35 @@ class WorkflowCompiler:
                 details={"root_id": step.root_id},
             ) from exc
 
-        # Keep the authoritative Index Root lexical so discovery can lstat each
-        # component and fail closed on a symlink instead of silently following it.
+        # Discovery must check the saved path components without following a symlink.
         authoritative_root = os.path.abspath(os.path.normpath(str(lexical_root)))
-        subpath = step.subpath.strip()
-        scope_path = os.path.abspath(
-            os.path.normpath(
-                os.path.join(authoritative_root, subpath)
-                if subpath
-                else authoritative_root
+        scope = os.path.abspath(os.path.join(authoritative_root, step.subpath.strip()))
+        if selected is None:
+            return authoritative_root, scope
+        if not selected.is_relative_to(scope):
+            raise WorkflowValidationError(
+                "选中目录超出工作流范围", code="UTILITY_SCOPE_OUTSIDE_WORKFLOW",
+                details={"directory": str(selected), "scope_path": scope},
             )
-        )
-        if utility_directory is not None:
-            selected = Path(utility_directory)
-            if not selected.is_relative_to(scope_path):
-                raise WorkflowValidationError(
-                    "选中目录超出工作流范围", code="UTILITY_SCOPE_OUTSIDE_WORKFLOW",
-                    details={"directory": utility_directory, "scope_path": scope_path},
-                )
-            protected = self.protected_roots
-            if self.quarantine_root:
-                protected = (*protected, self.quarantine_root)
-            selected, _ = require_file_run_directory(
-                utility_directory, allowed_roots=self.allowed_roots, protected_roots=protected,
-                excluded_names=DEFAULT_EXCLUDE_DIR_NAMES,
-            )
-            # Folding an immediate child may also move its entire subtree.
-            if any(Path(path).resolve().is_relative_to(selected) for path in protected):
-                raise WorkflowValidationError(
-                    "预览范围包含受保护目录，请选择更具体的目录", code="WORKFLOW_DIRECTORY_FORBIDDEN",
-                )
-            scope_path = str(selected)
+        return authoritative_root, str(selected)
+
+    def _compile_utility_workflow(
+        self,
+        definition: WorkflowDefinition,
+        *,
+        workflow_id: int | None = None,
+        workflow_revision: int | None = None,
+        revision_created_at: datetime | None = None,
+        definition_sha256: str | None = None,
+        selected_candidate_ids: list[str] | None = None,
+        utility_directory: str | None = None,
+        utility_index: tuple[str, IndexRoot] | None = None,
+        max_candidates: int = MAX_WORKFLOW_CANDIDATES,
+        max_plan_items: int = MAX_WORKFLOW_PLAN_ITEMS,
+    ) -> CompilationResult:
+        step: SingleChildWrapperCollapseStep = definition.steps[0]  # type: ignore
+        selected = self._require_utility_scope(utility_directory) if utility_directory is not None else None
+        authoritative_root, scope_path = self._utility_scope(step, selected, revision_created_at, utility_index)
         try:
             decisions = discover_single_child_wrappers(
                 scope_path,
@@ -381,6 +410,8 @@ class WorkflowCompiler:
         }
         if utility_directory is not None:
             runtime_inputs["directory"] = scope_path
+        if utility_index is not None:
+            runtime_inputs["utility_index_job_id"] = utility_index[0]
         digest_payload = {
             "workflow_id": workflow_id,
             "workflow_revision": workflow_revision,

@@ -76,7 +76,7 @@ def test_undo_of_restore_generates_quarantine_and_executes_to_new_entry(tmp_path
 
     now = utcnow()
     with svc.SessionLocal() as session:
-        j1 = WorkJob(id=201, kind="batch-plan-execute", status="running", state_json=json.dumps({"plan_id": p1.id}), started_at=now, created_at=now)
+        j1 = WorkJob(id=201, kind="batch-plan-execute", status="running", state_json=json.dumps({"plan_id": p1.id, "recycle_destination": "quarantine"}), started_at=now, created_at=now)
         session.add(j1)
         session.commit()
         ctx = JobContext(svc.engine, svc.SessionLocal, j1.id, worker_id="test-worker-1")
@@ -140,7 +140,7 @@ def test_undo_of_restore_generates_quarantine_and_executes_to_new_entry(tmp_path
     svc.validate_plan(undo2_id)
 
     with svc.SessionLocal() as session:
-        j3 = WorkJob(id=203, kind="batch-plan-execute", status="running", state_json=json.dumps({"plan_id": undo2_id}), started_at=utcnow(), created_at=utcnow())
+        j3 = WorkJob(id=203, kind="batch-plan-execute", status="running", state_json=json.dumps({"plan_id": undo2_id, "recycle_destination": "quarantine"}), started_at=utcnow(), created_at=utcnow())
         session.add(j3)
         session.commit()
         ctx = JobContext(svc.engine, svc.SessionLocal, j3.id, worker_id="test-worker-1")

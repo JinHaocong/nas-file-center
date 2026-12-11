@@ -180,7 +180,7 @@ def test_gate5e_e1_worker_last_file_fence_preserved(lifecycle_test_env):
     assert file1.exists()
 
     # Enqueue execution
-    enqueue_res = client.post(f"/api/plans/{plan_id}/execute")
+    enqueue_res = client.post(f"/api/plans/{plan_id}/execute", json={"recycle_destination": "quarantine"})
     assert enqueue_res.status_code == 200
     job_id = enqueue_res.json()["work_job_id"]
 
@@ -312,7 +312,7 @@ def test_gate5e_e1_draft_lifecycle_end_to_end(lifecycle_test_env):
     assert val_res["status"] == "ready"
 
     # 6. Execute plan
-    enqueue_res = client.post(f"/api/plans/{plan_id}/execute")
+    enqueue_res = client.post(f"/api/plans/{plan_id}/execute", json={"recycle_destination": "quarantine"})
     assert enqueue_res.status_code == 200
     job_id = enqueue_res.json()["work_job_id"]
 

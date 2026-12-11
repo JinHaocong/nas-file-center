@@ -21,8 +21,13 @@ interface Props {
 const beforePath = (record: OperationJournalEntry) =>
   record.before?.path || record.before?.original_path || record.before?.quarantine_path || '—';
 
-const afterPath = (record: OperationJournalEntry) =>
-  record.after?.path || record.after?.restored_path || record.after?.quarantine_path || '—';
+/** Project the native submission path without implying it is an app quarantine location. */
+function afterPath(record: OperationJournalEntry): string {
+  if (record.after?.recycle_destination === 'native' && typeof record.after.remote_path === 'string') {
+    return record.after.remote_path;
+  }
+  return record.after?.path || record.after?.restored_path || record.after?.quarantine_path || '—';
+}
 
 /** All four original evidence objects are available without mutating the journal. */
 const JournalEvidence: React.FC<{ record: OperationJournalEntry }> = ({ record }) => (
@@ -45,6 +50,7 @@ const JournalEvidence: React.FC<{ record: OperationJournalEntry }> = ({ record }
 );
 
 const JournalFlow: React.FC<{ record: OperationJournalEntry }> = ({ record }) => {
+  const nativeRecycle = record.after?.recycle_destination === 'native';
   const bSize = record.before?.size != null ? formatBytes(record.before.size) : null;
   const aSize = record.after?.size != null ? formatBytes(record.after.size) : null;
   const bInode = record.metadata_before?.inode;
@@ -54,7 +60,10 @@ const JournalFlow: React.FC<{ record: OperationJournalEntry }> = ({ record }) =>
       <div className="nfc-journal-path-flow">
         <div className="nfc-record-journal-path"><span>执行前</span><CodePath value={beforePath(record)} /></div>
         <ConsoleIcon name="arrow-right" size={15} />
-        <div className="nfc-record-journal-path"><span>执行后</span><CodePath value={afterPath(record)} /></div>
+        <div className="nfc-record-journal-path">
+          <span>{nativeRecycle ? '极空间回收站（提交路径）' : '执行后'}</span>
+          <CodePath value={afterPath(record)} />
+        </div>
       </div>
       <div className="nfc-journal-meta">
         {(bSize || aSize) && <span>大小 {bSize || '—'} → {aSize || '—'}</span>}
@@ -93,7 +102,7 @@ export const OperationJournalDrawer: React.FC<Props> = ({ planId, open, onClose 
       onClose={onClose}
       className="nfc-v2-operation-journal nfc-record-dialog nfc-reading-sheet"
       title={'计划 #' + planId + ' 操作日志'}
-      description="Worker 真实文件系统变更的只读审计证据；Undo Plan 根据这些记录逆向生成。"
+      description="核对 Worker 执行记录、实际去向和可生成撤销计划的操作。"
       titleAside={
         <ConsoleButton size="sm" leadingIcon={<ConsoleIcon name="refresh" size={16} />}
           loading={isFetching} onClick={() => { void refetch(); }}>刷新</ConsoleButton>

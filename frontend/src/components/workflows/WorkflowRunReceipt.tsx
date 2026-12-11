@@ -8,6 +8,7 @@ import { ConsoleIcon } from '../ui/ConsoleIcon';
 import { ProgressMotionTrack } from '../ui/ProgressMotionTrack';
 
 import { getStructuredApiError } from '../../api/errors';
+import { readTaskRecycle } from '../../utils/recycleState';
 
 import {
   useWorkflowRunSnapshot, workflowRunDirectoryName, workflowRunExecutionEnded, workflowRunStage, workflowRunTask,
@@ -18,7 +19,7 @@ import { WorkflowRunResultPanel } from './WorkflowRunResultPanel';
 import type { WorkflowPreviewResponse } from '../../types/workflow';
 
 const operationNames: Record<string, string> = {
-  move: '移动', rename: '改名', quarantine: '移入隔离区', touch: '更新时间戳', rmdir_empty: '清理空目录',
+  move: '移动', rename: '改名', quarantine: '回收文件', touch: '更新时间戳', rmdir_empty: '清理空目录',
 };
 const stages = ['生成计划', '冻结文件状态', '校验计划', '执行整理'];
 const phaseOrder = ['generate_plan', 'freeze', 'validate', 'enqueue', 'queued'];
@@ -175,6 +176,8 @@ export function WorkflowRunReceiptFooter({ receipt, onClose, closeRef }: {
 }) {
   const run = useWorkflowRunSnapshot(receipt.jobId);
   const id = run?.executionId ?? receipt.jobId;
+  const recycle = readTaskRecycle(run?.execution?.checkpoint);
+  const chooseDestination = run?.execution?.status === 'paused' && recycle?.status === 'awaiting';
   const terminal = workflowRunExecutionEnded(run);
   const queued = workflowRunTask(run)?.status === 'queued';
   const directory = run?.resultReadFailed ? null : run?.result?.result_directory;
@@ -193,13 +196,15 @@ export function WorkflowRunReceiptFooter({ receipt, onClose, closeRef }: {
   return <div className="nfc-run-receipt-footer">
     <span className="nfc-run-receipt-ack"><ConsoleIcon name={terminal ? 'check-circle' : queued ? 'clock' : 'play'} size={16} />
       {terminal ? '执行回执' : queued ? '已入队' : '已提交'}</span>
-    <div><Link to={'/tasks?task=' + encodeURIComponent(id)} aria-label={'查看任务 #' + id}
-      onClick={onClose} className="nfc-console-button nfc-console-button-secondary">
-      <ConsoleIcon name="arrow-right" size={14} />查看任务</Link>
+    <div><Link ref={chooseDestination ? bindPrimary : undefined} to={'/tasks?task=' + encodeURIComponent(id)}
+      aria-label={chooseDestination ? '选择任务 #' + id + ' 的文件去向' : '查看任务 #' + id}
+      onClick={onClose} className={'nfc-console-button nfc-console-button-' + (chooseDestination ? 'primary' : 'secondary')}>
+      <ConsoleIcon name="arrow-right" size={14} />{chooseDestination ? '选择文件去向' : '查看任务'}</Link>
       {directory ? <Link ref={bindPrimary} className="nfc-console-button nfc-console-button-primary"
         to={'/dashboard?' + new URLSearchParams({ directory })} onClick={onClose}>
         <ConsoleIcon name="folder-open" size={15} />打开结果目录
-      </Link> : <ConsoleButton ref={bindPrimary} variant="primary" onClick={onClose}
+      </Link> : <ConsoleButton ref={chooseDestination ? undefined : bindPrimary}
+        variant={chooseDestination ? 'secondary' : 'primary'} onClick={onClose}
         leadingIcon={<ConsoleIcon name={terminal ? 'x' : 'chevron-down'} size={15} />}>
         {terminal ? '关闭回执' : '收起进度'}
       </ConsoleButton>}</div>

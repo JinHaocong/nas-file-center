@@ -80,7 +80,7 @@ def test_undo_restore_rejects_tampered_quarantine_content(tmp_path: Path):
     service.validate_plan(plan.id)
 
     # Enqueue and execute
-    enqueue_res = client.post(f"/api/plans/{plan.id}/execute")
+    enqueue_res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     assert enqueue_res.status_code == 200
     job_id = enqueue_res.json()["work_job_id"]
 
@@ -171,7 +171,7 @@ def test_undo_restore_rejects_symlink_quarantine_target(tmp_path: Path):
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    enqueue_res = client.post(f"/api/plans/{plan.id}/execute")
+    enqueue_res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     job_id = enqueue_res.json()["work_job_id"]
     handler = get_handler("batch-plan-execute")
     _acquire_lease(service, "test-worker-1")
@@ -239,7 +239,7 @@ def test_plan_validation_checks_quarantine_entry_for_restore(tmp_path: Path):
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    enqueue_res = client.post(f"/api/plans/{plan.id}/execute")
+    enqueue_res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     job_id = enqueue_res.json()["work_job_id"]
     handler = get_handler("batch-plan-execute")
     _acquire_lease(service, "test-worker-1")

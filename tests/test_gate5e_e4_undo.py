@@ -88,8 +88,8 @@ def test_undo_rmdir_empty_produces_restore_empty_dir_in_shallowest_first_order(u
     service.freeze_plan(plan_id)
     service.validate_plan(plan_id)
 
-    # Execute plan via job handler
-    job = service.enqueue_plan_execution(plan_id)
+    # Execute plan via job handler with the explicit application quarantine choice.
+    job = service.enqueue_plan_execution(plan_id, recycle_destination="quarantine")
     from app.tasks.handlers import BatchPlanExecuteHandler
     from app.tasks.context import JobContext
     from app.models import TaskLock, WorkJob, utcnow
@@ -294,7 +294,7 @@ def test_undo_mkdir_empty_inverts_to_rmdir_empty(undo_test_env):
     val_undo = service.validate_plan(undo_id)
     assert val_undo["status"] == "ready"
 
-    job_undo = service.enqueue_plan_execution(undo_id)
+    job_undo = service.enqueue_plan_execution(undo_id, recycle_destination="quarantine")
     with service.SessionLocal() as session:
         job_undo_db = session.get(WorkJob, job_undo["work_job_id"])
         job_undo_db.status = "running"
@@ -324,7 +324,7 @@ def test_undo_mkdir_empty_validation_conflicts(undo_test_env):
     service.freeze_plan(plan_id)
     service.validate_plan(plan_id)
 
-    job = service.enqueue_plan_execution(plan_id)
+    job = service.enqueue_plan_execution(plan_id, recycle_destination="quarantine")
     from app.tasks.handlers import BatchPlanExecuteHandler
     from app.tasks.context import JobContext
     from app.models import TaskLock, WorkJob, utcnow

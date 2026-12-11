@@ -1,6 +1,6 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ConsoleButton } from './ConsoleButton';
+import { ConsoleButton, type ConsoleButtonProps } from './ConsoleButton';
 import { ConsoleIcon } from './ConsoleIcon';
 
 interface Props {
@@ -17,6 +17,7 @@ interface Props {
   icon?: React.ReactNode;
   confirmIcon?: React.ReactNode;
   confirmButtonRef?: React.Ref<HTMLButtonElement>;
+  confirmVariant?: ConsoleButtonProps['variant'];
   cancelText?: string;
   secondaryAction?: React.ReactNode;
   actionFeedback?: React.ReactNode;
@@ -29,20 +30,22 @@ interface Props {
 export const ConsoleConfirmDialog: React.FC<Props> = ({
   open, onOpenChange, title, description, confirmText, onConfirm,
   busy = false, disabled = false, danger = true, className = '', icon, confirmIcon, role, launcher, returnFocusFallback,
-  confirmButtonRef, cancelText = '取消', secondaryAction, actionFeedback,
+  confirmButtonRef, confirmVariant, cancelText = '取消', secondaryAction, actionFeedback,
 }) => {
   // Controlled dialogs have no Dialog.Trigger: remember the actual keyboard
   // opener before Radix moves focus into the confirmation portal.
   const returnFocusTarget = React.useRef<HTMLElement | null>(null);
   const cancelButton = React.useRef<HTMLButtonElement>(null);
   const leavingCopy = React.useRef<{ title: string; description: React.ReactNode; confirmText: string; danger: boolean;
+    cancelText: string; confirmVariant?: ConsoleButtonProps['variant'];
     confirmIcon: React.ReactNode; secondaryAction: React.ReactNode; actionFeedback: React.ReactNode }>();
   // A caller may clear its pending action as soon as the dialog starts closing.
   React.useLayoutEffect(() => {
-    if (open) leavingCopy.current = { title, description, confirmText, danger, confirmIcon, secondaryAction, actionFeedback };
-  }, [open, title, description, confirmText, danger, confirmIcon, secondaryAction, actionFeedback]);
+    if (open) leavingCopy.current = { title, description, confirmText, danger, cancelText, confirmVariant,
+      confirmIcon, secondaryAction, actionFeedback };
+  }, [open, title, description, confirmText, danger, cancelText, confirmVariant, confirmIcon, secondaryAction, actionFeedback]);
   const copy = (open ? undefined : leavingCopy.current) ?? {
-    title, description, confirmText, danger, confirmIcon, secondaryAction, actionFeedback,
+    title, description, confirmText, danger, cancelText, confirmVariant, confirmIcon, secondaryAction, actionFeedback,
   };
 
   return (
@@ -110,8 +113,8 @@ export const ConsoleConfirmDialog: React.FC<Props> = ({
           <div className="nfc-v2-confirm-actions">
             {copy.actionFeedback}
             {copy.secondaryAction ?? <ConsoleButton ref={cancelButton} disabled={busy}
-              onClick={() => { if (!busy) onOpenChange(false); }}>{cancelText}</ConsoleButton>}
-            <ConsoleButton ref={confirmButtonRef} variant={copy.danger ? 'danger' : 'primary'}
+              onClick={() => { if (!busy) onOpenChange(false); }}>{copy.cancelText}</ConsoleButton>}
+            <ConsoleButton ref={confirmButtonRef} variant={copy.confirmVariant ?? (copy.danger ? 'danger' : 'primary')}
               disabled={busy || disabled} loading={busy}
               leadingIcon={copy.confirmIcon}
               onClick={() => { if (!busy && !disabled) onConfirm(); }}>

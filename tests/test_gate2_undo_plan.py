@@ -93,7 +93,7 @@ def test_undo_plan_generation_and_execution_restores_files(tmp_path: Path):
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    res = client.post(f"/api/plans/{plan.id}/execute")
+    res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     job_id = res.json()["work_job_id"]
 
     handler = get_handler("batch-plan-execute")
@@ -236,7 +236,7 @@ def test_quarantine_restore_records_operation_journal(tmp_path: Path):
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    res = client.post(f"/api/plans/{plan.id}/execute")
+    res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     job_id = res.json()["work_job_id"]
 
     handler = get_handler("batch-plan-execute")

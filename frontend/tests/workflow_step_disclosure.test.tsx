@@ -199,6 +199,129 @@ test('file space confirms selected utility candidates with one scoped quick-run 
   assert.match(String(request.body.request_id), /^[a-f0-9-]{36}$/);
 });
 
+test('utility quick run restores scoped index recovery and waits for explicit execution confirmation', async t => {
+  const directory = '/data/Download/海岸线素材';
+  const workflowId = '9007199254740999';
+  const indexJobId = '9007199254741000';
+  const digest = 'a'.repeat(64);
+  const candidate = 'b'.repeat(64);
+  let status: TaskDetail['status'] = 'running';
+  let finishScopedPreview!: () => void;
+  const scopedPreviewReady = new Promise<void>(resolve => { finishScopedPreview = resolve; });
+  const calls: { endpoint: string; body: Record<string, unknown> }[] = [];
+  t.mock.method(authApi, 'getMe', async () => ({ id: 15, username: 'demo', role: 'admin' }));
+  const sheets = require('../src/components/ui/ConsoleSheet') as typeof import('../src/components/ui/ConsoleSheet');
+  t.mock.method(sheets, 'ConsoleSheet', ({ open, children, footer }: React.ComponentProps<typeof sheets.ConsoleSheet>) =>
+    open ? <section>{children}<footer>{footer}</footer></section> : null);
+  t.mock.method(globalThis, 'fetch', async (endpoint: string, init?: RequestInit) => {
+    if (endpoint === '/api/settings') return Response.json({ allow_mutation: true });
+    if (endpoint.startsWith('/api/workflows?')) return Response.json([
+      { id: workflowId, name: '单子目录壳折叠', mode: 'utility', current_revision: 37 },
+    ]);
+    if (endpoint === '/api/tasks/' + indexJobId) return Response.json({
+      id: indexJobId, job_type: 'index-root', status,
+      progress: { current: 126, total: 0, percent: null, message: null }, payload: { root: directory },
+      error: status === 'failed' ? '目录暂时不可读取' : null,
+    });
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    calls.push({ endpoint, body });
+    if (endpoint.endsWith('/preview') && status === 'completed' && body.utility_index_job_id === indexJobId) {
+      await scopedPreviewReady;
+      return Response.json({
+        workflow_id: workflowId, workflow_revision: 37, workflow_mode: 'utility', compile_digest: digest,
+        utility_summary: {
+          utility_action: 'single_child_wrapper_collapse', scope_path: directory, candidate_count: 1, ready_count: 1,
+          selected_candidate_ids: [candidate], candidates: [
+            { candidate_id: candidate, wrapper_path: directory + '/相机导出',
+              child_path: directory + '/相机导出/冲印原图', target_path: directory + '/冲印原图',
+              state: 'READY', selectable: true, selected: true },
+          ],
+        },
+      });
+    }
+    if (endpoint.endsWith('/preview')) return Response.json({
+      error: { code: 'WORKFLOW_UTILITY_INDEX_REQUIRED', message: '原索引根已失效',
+        details: { directory, index_directory: directory } },
+    }, { status: 422 });
+    if (endpoint.endsWith('/quick-run/index')) return Response.json({ job_id: indexJobId, index_directory: directory });
+    if (endpoint.endsWith('/quick-run')) return Response.json({ job_id: '9007199254741001' });
+    throw new Error('Unexpected endpoint: ' + endpoint);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {} });
+  let reopen!: () => void;
+  function Driver() {
+    const [open, setOpen] = useState(true);
+    reopen = () => setOpen(true);
+    return <WorkflowQuickRunSheet open={open} directory={open ? directory : undefined} onClose={() => setOpen(false)} />;
+  }
+  let view!: ReactTestRenderer;
+  t.after(() => { act(() => view?.unmount()); client.clear(); Reflect.deleteProperty(globalThis, 'document'); });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter><QueryClientProvider client={client}>
+      <ConsoleToastProvider><AuthProvider><Driver /></AuthProvider></ConsoleToastProvider>
+    </QueryClientProvider></MemoryRouter>);
+  });
+  /** Wait until the rendered drawer and query state expose the requested control. */
+  async function waitFor<T>(find: () => T | undefined, label: string) {
+    for (let attempt = 0; attempt < 50 && !find(); attempt++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    }
+    const control = find();
+    assert.ok(control, label);
+    return control;
+  }
+  const button = (label: string) => view.root.findAllByType('button').find(node => node.findAllByType('span')
+    .some(child => child.props.className === 'nfc-console-button-label' && child.children.join('') === label));
+  const waitButton = (label: string) => waitFor(() => button(label), label);
+  const select = await waitFor(() => view.root.findAllByType('select').find(node =>
+    node.findAllByType('option').some(option => option.props.value === workflowId)), '工作流已加载');
+  await act(async () => select.props.onChange({ currentTarget: { value: workflowId } }));
+  await act(async () => (await waitButton('生成预览')).props.onClick());
+  const prepare = await waitButton('建立索引并预览');
+  assert.match(JSON.stringify(view.toJSON()), /原索引根已失效.*索引范围.*海岸线素材/);
+  assert.equal(calls.length, 1);
+  await act(async () => { prepare.props.onClick(); prepare.props.onClick(); });
+  await waitButton('正在建立索引');
+  assert.deepEqual(calls.filter(call => call.endpoint.endsWith('/index')), [{
+    endpoint: '/api/workflows/' + workflowId + '/quick-run/index',
+    body: { revision: 37, directory, index_directory: directory, utility_recovery: true },
+  }]);
+  const hide = await waitButton('收起');
+  act(() => hide.props.onClick());
+  act(reopen);
+  await waitButton('正在建立索引');
+
+  status = 'failed';
+  await act(async () => { await client.refetchQueries({ queryKey: ['workflow-quick-run-index-task'] }); });
+  const retry = await waitButton('重试索引');
+  assert.match(JSON.stringify(view.toJSON()), /目录暂时不可读取/);
+  status = 'running';
+  await act(async () => retry.props.onClick());
+  await waitButton('正在建立索引');
+  status = 'completed';
+  await act(async () => { await client.refetchQueries({ queryKey: ['workflow-quick-run-index-task'] }); });
+  const preparingConfirmation = await waitButton('确认执行');
+  assert.equal(preparingConfirmation.props.disabled, true);
+  await act(async () => finishScopedPreview());
+  const confirm = await waitFor(() => {
+    const control = button('确认执行');
+    return control && !control.props.disabled ? control : undefined;
+  }, '补索引后的预览已就绪，可以确认执行');
+  assert.match(JSON.stringify(view.toJSON()), /索引已完成.*已自动生成本次目录的折叠预览.*相机导出/);
+  assert.equal(calls.filter(call => call.endpoint.endsWith('/quick-run')).length, 0);
+  assert.deepEqual(calls.at(-1)?.body, {
+    revision: 37, utility_directory: directory, utility_index_job_id: indexJobId,
+    page: 1, page_size: 8, only_changed: true,
+  });
+  await act(async () => confirm.props.onClick());
+  const submission = calls.find(call => call.endpoint.endsWith('/quick-run'));
+  assert.deepEqual({ ...submission?.body, request_id: undefined }, {
+    revision: 37, directory, expected_compile_digest: digest, request_id: undefined,
+    utility_index_job_id: indexJobId, selected_candidate_ids: [candidate],
+  });
+});
+
 test('workflow steps open individually and follow a step through reordering', t => {
   const scan: WorkflowStep = { id: 'scan', type: 'scan', root_ids: [1] };
   const rename: WorkflowStep = { id: 'first', type: 'rename', pattern: 'IMG', replacement: '相册' };

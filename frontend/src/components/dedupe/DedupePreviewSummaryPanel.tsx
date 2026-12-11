@@ -55,7 +55,7 @@ export const DedupePreviewSummaryPanel: React.FC<Props> = ({
         : {
             key: 'quarantine', label: '计划隔离副本',
             value: String(summary.planned_quarantine_count ?? 0), suffix: '个',
-            meta: '执行后进入隔离区',
+            meta: '执行时确认回收去向',
             icon: 'trash' as ConsoleIconName, tone: 'warning',
           };
   const metrics = [

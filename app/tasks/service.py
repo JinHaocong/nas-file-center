@@ -1,7 +1,7 @@
 from datetime import datetime
 import inspect
 import json
-from typing import Any
+from typing import Any, Literal
 from sqlalchemy import Integer, String, case, cast, delete, func, or_, select, text
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
@@ -13,11 +13,12 @@ from app.batch.organizer_report_cleanup import (
 from app.config import Settings
 from app.exceptions import StateConflictError
 from app.maintenance.task_journal_cleanup import purge_released_task_journals, remember_task_journals
-from app.models import BatchPlan, ScanJob, TaskEvent, WorkJob, WorkerState, utcnow
+from app.models import BatchPlan, BatchPlanItem, ScanJob, TaskEvent, WorkJob, WorkerState, utcnow
 from app.tasks.handlers import get_job_capabilities
 from app.tasks.history import history_description, history_match, history_scopes
 from app.tasks.logging import log_task_event
 from app.tasks.recovery import compute_worker_status
+from app.tasks.recycle_review import authorize_staging_recovery, record_reviewed_recycle, reviewable_recycle_intent
 from app.tasks.state_machine import (
     JobState,
     JobTransitionError,
@@ -57,21 +58,70 @@ def _task_capabilities(kind: str) -> dict[str, bool]:
     return caps
 
 
-def _public_id(job: WorkJob) -> int | str:
-    exact_id = job.kind in (*_NEW_ORGANIZER_TASKS, QUICK_RUN_KIND) or (
-        job.kind == "batch-plan-execute" and "workflow_quick_run_job_id" in _task_json(job.state_json)
-    ) or (
-        job.kind == "index-root" and _task_json(job.state_json).get("workflow_index_preparation") is True
-    )
-    return str(job.id) if exact_id else job.id
-
-
 def _task_json(raw: str | None) -> dict:
     try:
         data = json.loads(raw or "{}")
     except (TypeError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def public_task_id(job: WorkJob) -> int | str:
+    """Keep exact IDs for workflows, organizers, and recycle routing."""
+    if job.kind in (*_NEW_ORGANIZER_TASKS, QUICK_RUN_KIND):
+        return str(job.id)
+    if job.kind == "batch-plan-execute":
+        state = _task_json(job.state_json)
+        if (
+            "workflow_quick_run_job_id" in state or "recycle_destination" in state
+            or "recycle" in _task_json(job.checkpoint_json)
+        ):
+            return str(job.id)
+    if job.kind == "index-root" and _task_json(job.state_json).get("workflow_index_preparation") is True:
+        return str(job.id)
+    return job.id
+
+
+def _recycle_decision_pending(job: WorkJob) -> bool:
+    """Fence generic task controls while a recycle decision or outcome is pending."""
+    if job.kind != "batch-plan-execute":
+        return False
+    recycle = _task_json(job.checkpoint_json).get("recycle")
+    return isinstance(recycle, dict) and (
+        recycle.get("status") in ("awaiting", "uncertain") or isinstance(recycle.get("intent"), dict)
+    )
+
+
+def pending_recycle_intent_filter():
+    """Hold a batch task with durable intent independently of its job status."""
+    checkpoint = case((func.json_valid(WorkJob.checkpoint_json), WorkJob.checkpoint_json), else_="{}")
+    return (WorkJob.kind == "batch-plan-execute") & (
+        func.coalesce(func.json_type(checkpoint, "$.recycle.intent"), "") == "object"
+    )
+
+
+def _require_generic_task_control(job: WorkJob) -> None:
+    if _recycle_decision_pending(job):
+        raise StateConflictError("此任务正在等待确认回收去向或回收结果")
+
+
+def _public_checkpoint(job: WorkJob) -> dict:
+    """Expose recycle status without leaking the internal dispatch witness."""
+    checkpoint = _organizer_context(job, _task_json(job.checkpoint_json))
+    recycle = checkpoint.get("recycle")
+    if job.kind == "batch-plan-execute" and isinstance(recycle, dict):
+        public_recycle = {key: value for key, value in recycle.items() if key not in {"intent", "binding"}}
+        intent = recycle.get("intent")
+        staging = isinstance(intent, dict) and intent.get("phase") == "staging"
+        if staging and recycle.get("status") == "uncertain":
+            public_recycle["staging_pending"] = True
+        if job.status == JobState.PAUSED.value:
+            phase = "staging" if staging else "dispatched"
+            if evidence := reviewable_recycle_intent(recycle, phase=phase):
+                public_recycle["staging_recovery_available" if staging else "review_available"] = True
+                public_recycle.update(review_remote_path=evidence["remote_path"], review_token=evidence["review_token"])
+        checkpoint["recycle"] = public_recycle
+    return checkpoint
 
 
 def _organizer_context(job: WorkJob, data: dict) -> dict:
@@ -171,6 +221,8 @@ def filter_retry_payload(kind: str, state_json: str | None) -> str:
 
 def format_task(job: WorkJob) -> dict:
     caps = _task_capabilities(job.kind)
+    if _recycle_decision_pending(job):
+        caps = dict.fromkeys(caps, False)
     curr = job.progress_current or 0
     tot = job.progress_total or 0
     percent = round((curr / tot) * 100, 1) if tot > 0 else None
@@ -178,7 +230,7 @@ def format_task(job: WorkJob) -> dict:
         percent = min(100.0, max(0.0, percent))
 
     return {
-        "id": _public_id(job),
+        "id": public_task_id(job),
         "job_type": job.kind,
         "status": job.status,
         "pause_requested": job.status == JobState.RUNNING.value and job.pause_requested_at is not None,
@@ -338,7 +390,7 @@ class TaskService:
                 raise KeyError(task_id)
 
             data = format_task(job)
-            data["checkpoint"] = _organizer_context(job, _task_json(job.checkpoint_json))
+            data["checkpoint"] = _public_checkpoint(job)
             data["payload"] = _organizer_context(job, _task_json(job.state_json))
             if job.kind == "archive-recovery":
                 # A one-time tmpfs reference is a secret capability, not task UI data.
@@ -364,6 +416,7 @@ class TaskService:
 
     def pause_task(self, task_id: int) -> dict:
         def _transition(session: Session, job: WorkJob, now: datetime):
+            _require_generic_task_control(job)
             caps = _task_capabilities(job.kind)
             if not caps.get("supports_pause", False):
                 raise ValueError("Job type does not support pause")
@@ -407,6 +460,7 @@ class TaskService:
 
     def resume_task(self, task_id: int) -> dict:
         def _transition(session: Session, job: WorkJob, now: datetime):
+            _require_generic_task_control(job)
             caps = _task_capabilities(job.kind)
             if not caps.get("supports_resume", False):
                 raise ValueError("Job type does not support resume")
@@ -429,8 +483,90 @@ class TaskService:
 
         return atomic_task_transition(self.SessionLocal, task_id, _transition)
 
+    def decide_recycle_destination(
+        self,
+        task_id: int,
+        decision: Literal["stop", "quarantine", "review_recycled", "recover_staging"],
+        *,
+        actor_id: int,
+        is_admin: bool,
+        review_token: str | None = None,
+    ) -> dict:
+        """Apply a one-time disposition choice to this paused task."""
+        if decision not in ("stop", "quarantine", "review_recycled", "recover_staging"):
+            raise ValueError("无效的回收去向选择")
+
+        def _transition(session: Session, job: WorkJob, now: datetime) -> dict:
+            if job.kind != "batch-plan-execute":
+                raise StateConflictError("此任务不需要选择回收去向")
+            state = _task_json(job.state_json)
+            owner_id = state.get("requested_by_user_id")
+            if not is_admin and (
+                type(owner_id) not in (int, str) or str(actor_id) != str(owner_id)
+            ):
+                raise PermissionError("只有任务发起人或管理员可以确认本次回收去向")
+
+            checkpoint = _task_json(job.checkpoint_json)
+            recycle = checkpoint.get("recycle")
+            if job.status != JobState.PAUSED.value or not isinstance(recycle, dict):
+                raise StateConflictError("此任务当前无法选择回收去向")
+
+            if decision in ("review_recycled", "recover_staging"):
+                if self.report_settings is None:
+                    raise StateConflictError("无法检查极空间回收配置")
+                if decision == "review_recycled":
+                    record_reviewed_recycle(session, job, recycle, self.report_settings, review_token=review_token)
+                    recycle.pop("intent", None)
+                else:
+                    authorize_staging_recovery(
+                        session, job, recycle, self.report_settings, review_token=review_token,
+                    )
+            elif recycle.get("status") != "awaiting" or isinstance(recycle.get("intent"), dict):
+                raise StateConflictError("此任务当前无法选择回收去向")
+
+            if decision == "quarantine" and self.report_settings is not None and not self.report_settings.allow_mutation:
+                raise StateConflictError("文件变更已禁用")
+
+            if decision != "stop":
+                validate_transition(job.status, JobState.QUEUED.value)
+                job.status = JobState.QUEUED.value
+                destination = "quarantine" if decision == "quarantine" else "native"
+                job.progress_message = {
+                    "quarantine": "本次改用隔离区",
+                    "review_recycled": "已确认回收结果，等待继续执行",
+                    "recover_staging": "已排队恢复暂存项目",
+                }[decision]
+                state["recycle_destination"] = destination
+                job.state_json = json.dumps(state, ensure_ascii=False)
+                if decision != "recover_staging":
+                    recycle["status"] = destination
+            else:
+                validate_transition(job.status, JobState.CANCELLED.value)
+                job.status = JobState.CANCELLED.value
+                job.finished_at = now
+                job.progress_message = "本次任务已终止"
+                recycle["status"] = "stopped"
+                plan = sync_batch_plan_status(session, job, JobState.CANCELLED.value, finished_at=now)
+                if plan is not None and plan.status == "failed":
+                    states = set(session.scalars(select(BatchPlanItem.state).where(BatchPlanItem.plan_id == plan.id)))
+                    if states <= {"pending", "planned", "validated", "skipped"}:
+                        plan.status = "partial" if "skipped" in states else "ready"
+            job.pause_requested_at = None
+            if decision != "recover_staging":
+                recycle.pop("reason", None)
+                recycle.pop("pending_file", None)
+            job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
+            log_task_event(
+                session, job_id=job.id, event_type="recycle_decision", message=job.progress_message,
+                timestamp=now, context={"decision": decision, "user_id": str(actor_id)},
+            )
+            return {**format_task(job), "checkpoint": _public_checkpoint(job)}
+
+        return atomic_task_transition(self.SessionLocal, task_id, _transition)
+
     def cancel_task(self, task_id: int) -> dict:
         def _transition(session: Session, job: WorkJob, now: datetime):
+            _require_generic_task_control(job)
             caps = _task_capabilities(job.kind)
             if not caps.get("supports_cancel", False):
                 raise ValueError("Job type does not support cancel")
@@ -497,6 +633,7 @@ class TaskService:
 
     def retry_task(self, task_id: int, user_id: int | None = None) -> dict:
         def _transition(session: Session, job: WorkJob, now: datetime):
+            _require_generic_task_control(job)
             caps = _task_capabilities(job.kind)
             if not caps.get("supports_retry", False):
                 raise ValueError("Job type does not support retry")
@@ -525,7 +662,10 @@ class TaskService:
                     select(WorkJob)
                     .where(
                         WorkJob.kind == "batch-plan-execute",
-                        WorkJob.status.in_(("queued", "running", "paused", "cancel_requested")),
+                        or_(
+                            WorkJob.status.in_(("queued", "running", "paused", "cancel_requested")),
+                            pending_recycle_intent_filter(),
+                        ),
                         func.cast(func.json_extract(WorkJob.state_json, "$.plan_id"), Integer) == int(plan_id),
                     )
                     .order_by(WorkJob.id.desc())
@@ -578,13 +718,14 @@ class TaskService:
 
     def delete_task(self, task_id: int, *, reclaim_reports: bool = True) -> dict:
         def _transition(session: Session, job: WorkJob, *args: Any):
+            _require_generic_task_control(job)
             if job.status not in TERMINAL_STATES:
                 raise ValueError(f"Only terminal jobs can be deleted (current status is '{job.status}')")
             if self.report_settings is not None and is_report_task(job):
                 disposition = (request_report_cleanup(session, job, self.report_settings)
                                if reclaim_reports else "retained_count")
                 _dismiss_task(job)
-                return {"deleted": True, "id": _public_id(job), "report_cleanup": {
+                return {"deleted": True, "id": public_task_id(job), "report_cleanup": {
                     name: int(name == disposition) for name in ("queued_count", "retained_count")
                 }}
             if ((job.kind == "media_package-package-execute" and job.status == "failed")
@@ -592,14 +733,14 @@ class TaskService:
                         WorkJob.id == task_id, _preserved_organizer_history(),
                     )) is not None)):
                 _dismiss_task(job)
-                return {"deleted": True, "id": _public_id(job)}
+                return {"deleted": True, "id": public_task_id(job)}
 
             remember_task_journals(session, [task_id])
             session.execute(delete(TaskEvent).where(TaskEvent.job_id == task_id))
             session.delete(job)
             session.flush()
             purge_released_task_journals(session)
-            return {"deleted": True, "id": _public_id(job)}
+            return {"deleted": True, "id": public_task_id(job)}
 
         return atomic_task_transition(self.SessionLocal, task_id, _transition)
 
@@ -639,6 +780,7 @@ class TaskService:
             deletable = select(WorkJob.id).where(
                 WorkJob.status.in_(target_statuses),
                 ~_preserved_organizer_history(),
+                ~pending_recycle_intent_filter(),
                 (WorkJob.kind != "media_package-package-execute") |
                 (WorkJob.status != "failed"),
             )

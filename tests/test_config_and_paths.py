@@ -55,3 +55,30 @@ def test_require_allowed_path_rejects_symlink_escape(tmp_path):
 
     with pytest.raises(UnsafePathError):
         require_allowed_path(link / "x.txt", [root])
+
+
+def test_native_recycle_stage_blocks_direct_paths_and_both_directions_of_symlinks(tmp_path):
+    from app.path_safety import (
+        UnsafePathError,
+        is_path_allowed,
+        require_allowed_path,
+        require_unreserved_path,
+        validate_mutation_destination,
+    )
+
+    stage = tmp_path / ".nfc-native-recycle-0123456789abcdef0123456789abcdef-photo"
+    stage.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(stage, target_is_directory=True)
+    reverse = tmp_path / ".NFC-NATIVE-RECYCLE-alias"
+    reverse.symlink_to(tmp_path, target_is_directory=True)
+
+    for path in (stage, stage / "child", alias / "child", reverse / "child"):
+        assert not is_path_allowed(path, [tmp_path])
+        with pytest.raises(UnsafePathError):
+            require_allowed_path(path, [tmp_path])
+        with pytest.raises(UnsafePathError):
+            require_unreserved_path(path, None)
+        with pytest.raises(UnsafePathError):
+            validate_mutation_destination(path, [tmp_path])
+    assert is_path_allowed(tmp_path / "unrelated", [tmp_path])

@@ -1,11 +1,9 @@
 """
 Native Atomic Filesystem Primitives.
 
-This module provides atomic filesystem primitives only (`renameat2(..., RENAME_NOREPLACE)`
-on Linux and `renameatx_np(..., RENAME_EXCL)` on macOS Darwin).
-The transactional quarantine engine (app.quarantine.engine and app.quarantine.restore) is
-the sole source of atomic/isolated mutations on COMPAT filesystems where native no-replace
-rename primitives are unsupported.
+This module provides atomic no-replace rename (`renameat2` on Linux and `renameatx_np`
+on macOS) and filesystem capability probes. Callers may use a COMPAT rename only when
+the probe confirms no-clobber behavior for the source kind and actual parents.
 """
 from __future__ import annotations
 
@@ -20,6 +18,7 @@ __all__ = [
     "NoreplaceProbeCleanupError",
     "probe_existing_noreplace_capability_at",
     "probe_directory_rename_noreplace_compat_at",
+    "probe_file_rename_noreplace_compat_at",
     "probe_plain_directory_rename_noclobber_at",
     "rename_directory_noreplace_compat",
     "rename_noreplace",
@@ -249,6 +248,24 @@ def probe_directory_rename_noreplace_compat_at(
     the filesystem definitely does not provide the required behavior; None
     means authority could not be established safely.
     """
+    return _probe_plain_rename_noreplace_at(source_parent_fd, target_parent_fd, directory=True)
+
+
+def probe_file_rename_noreplace_compat_at(
+    source_parent_fd: int,
+    target_parent_fd: int,
+) -> bool | None:
+    """Verify ordinary regular-file rename refuses existing file, directory and symlink targets."""
+    return _probe_plain_rename_noreplace_at(source_parent_fd, target_parent_fd, directory=False)
+
+
+def _probe_plain_rename_noreplace_at(
+    source_parent_fd: int,
+    target_parent_fd: int,
+    *,
+    directory: bool,
+) -> bool | None:
+    create_source = _probe_mkdir_at if directory else _probe_file_at
     src_fd = _normalize_dir_fd(source_parent_fd)
     dst_fd = _normalize_dir_fd(target_parent_fd)
     token = os.urandom(10).hex()
@@ -280,7 +297,7 @@ def probe_directory_rename_noreplace_compat_at(
         dst_name = f".__probe_plain_move_dst_{token}_{index}"
         owned = [(src_name, src_fd), (dst_name, dst_fd)]
         try:
-            src_before = _probe_mkdir_at(src_fd, src_name)
+            src_before = create_source(src_fd, src_name)
             if target_kind == "directory":
                 dst_before = _probe_mkdir_at(dst_fd, dst_name)
             elif target_kind == "file":
@@ -317,7 +334,7 @@ def probe_directory_rename_noreplace_compat_at(
                     cleanup(owned)
                     return None
             else:
-                # Plain POSIX rename may replace an empty directory. Any
+                # Plain POSIX rename may replace an existing target. Any
                 # successful collision mutation proves no-clobber is absent.
                 cleanup(owned)
                 return False
@@ -332,7 +349,7 @@ def probe_directory_rename_noreplace_compat_at(
     dst_name = f".__probe_plain_move_dst_{token}_success"
     owned = [(src_name, src_fd), (dst_name, dst_fd)]
     try:
-        src_before = _probe_mkdir_at(src_fd, src_name)
+        src_before = create_source(src_fd, src_name)
         try:
             os.rename(
                 src_name,

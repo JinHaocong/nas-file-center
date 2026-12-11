@@ -365,6 +365,14 @@ def process_work_job(
 
             work = session.get(WorkJob, work_job_id)
             if work and work.status not in (JobState.CANCELLED.value, JobState.PAUSED.value):
+                from app.tasks.batch_recycle import mark_interrupted_native_recycle
+
+                if mark_interrupted_native_recycle(work):
+                    sync_batch_plan_status(session, work, "paused")
+                    log_task_event(session, job_id=work_job_id, event_type="paused",
+                                   message=work.progress_message, level="warning")
+                    session.commit()
+                    return True
                 work.status = JobState.FAILED.value
                 work.finished_at = now
                 work.error_text = str(exc)

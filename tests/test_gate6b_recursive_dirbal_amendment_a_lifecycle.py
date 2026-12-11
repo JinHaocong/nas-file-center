@@ -187,7 +187,7 @@ def _acquire_lease(service: FileCenterService, worker_id: str) -> None:
 
 def _execute_with_worker(env: dict, plan_id: int, *, worker_id: str) -> None:
     service: FileCenterService = env["service"]
-    enqueued = service.enqueue_plan_execution(plan_id)
+    enqueued = service.enqueue_plan_execution(plan_id, recycle_destination="quarantine")
     job_id = int(enqueued["work_job_id"])
     handler = get_handler("batch-plan-execute")
     assert handler is not None

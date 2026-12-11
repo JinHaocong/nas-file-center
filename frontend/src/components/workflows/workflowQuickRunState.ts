@@ -15,6 +15,7 @@ export interface QuickRunIndexReceipt {
   selection: QuickRunSelection;
   indexDirectory: string;
   jobId: string;
+  utilityRecovery?: true;
 }
 
 const digestPattern = /^[0-9a-f]{64}$/;
@@ -29,10 +30,13 @@ function indexCoversDirectory(indexDirectory: unknown, directory: string): index
 }
 
 /** Offer indexing only when the service bound its recommendation to this run's directory. */
-export function quickRunIndexScope(issue: StructuredApiError | null, selection: QuickRunSelection | null) {
-  if (!selection || (issue?.code !== 'WORKFLOW_DIRECTORY_NOT_INDEXED' && issue?.code !== 'WORKFLOW_DIRECTORY_STALE') ||
-      issue.details?.directory !== selection.directory) return null;
+export function quickRunIndexScope(issue: StructuredApiError | null, selection: QuickRunSelection | null, utility = false) {
+  if (!selection || issue?.details?.directory !== selection.directory) return null;
   const scope: unknown = issue.details.index_directory;
+  if (utility) {
+    return issue.code === 'WORKFLOW_UTILITY_INDEX_REQUIRED' && scope === selection.directory ? scope : null;
+  }
+  if (issue.code !== 'WORKFLOW_DIRECTORY_NOT_INDEXED' && issue.code !== 'WORKFLOW_DIRECTORY_STALE') return null;
   return indexCoversDirectory(scope, selection.directory) ? scope : null;
 }
 
@@ -48,7 +52,11 @@ export function readQuickRunIndex(launcher: string): QuickRunIndexReceipt | null
         typeof selection.workflowId === 'string' && isSqliteId(selection.workflowId) &&
         Number.isSafeInteger(selection.revision) && selection.revision > 0 &&
         typeof receipt?.jobId === 'string' && isSqliteId(receipt.jobId) &&
-        indexCoversDirectory(receipt.indexDirectory, selection.directory)) return receipt as QuickRunIndexReceipt;
+        indexCoversDirectory(receipt.indexDirectory, selection.directory) &&
+        (receipt.utilityRecovery === undefined ||
+          (receipt.utilityRecovery === true && receipt.indexDirectory === selection.directory))) {
+      return receipt as QuickRunIndexReceipt;
+    }
   } catch { /* In-memory receipts still work when browser storage is unavailable. */ }
   return null;
 }

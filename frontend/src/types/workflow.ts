@@ -118,6 +118,7 @@ export interface WorkflowOrganizerSummary {
 export interface WorkflowPreviewRequest {
   revision?: number; runtime_inputs?: { root_ids?: number[]; scan_job_id?: number; directory?: string; [key: string]: any; };
   utility_directory?: string;
+  utility_index_job_id?: string;
   root_ids?: number[]; page?: number; page_size?: number; only_changed?: boolean;
 }
 export interface WorkflowFileSummary { directory: string; operation_counts: Record<string, number>; }
@@ -132,10 +133,12 @@ export interface WorkflowPreviewResponse {
 export interface WorkflowQuickRunRequest {
   revision: number; directory: string; expected_compile_digest: string; request_id: string;
   selected_candidate_ids?: string[];
+  utility_index_job_id?: string;
 }
 export interface WorkflowQuickRunResponse { job_id: string; }
 export interface WorkflowQuickRunIndexRequest {
   revision: number; directory: string; index_directory: string;
+  utility_recovery?: true;
 }
 export interface WorkflowQuickRunIndexResponse { job_id: string; index_directory: string; }
 

@@ -160,7 +160,7 @@ def _enqueue_and_run_worker(
     *,
     worker_id: str,
 ) -> int:
-    enqueued = service.enqueue_plan_execution(plan_id)
+    enqueued = service.enqueue_plan_execution(plan_id, recycle_destination="quarantine")
     job_id = int(enqueued["work_job_id"])
     handler = get_handler("batch-plan-execute")
     assert handler is not None
@@ -454,7 +454,7 @@ def test_nonrecursive_synchronous_execute_plan_remains_compatible(tmp_path: Path
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    result = service.execute_plan(plan.id)
+    result = service.execute_plan(plan.id, recycle_destination="quarantine")
 
     assert result["status"] == "completed"
     assert not source.exists()

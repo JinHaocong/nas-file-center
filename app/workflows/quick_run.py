@@ -21,7 +21,8 @@ from app.tasks.logging import log_task_event
 from app.tasks.state_machine import JobLeaseLost, TERMINAL_STATES
 from app.workflows.errors import RecipeRevisionNotFoundError, WorkflowArchivedError, WorkflowError, WorkflowNotFoundError
 from app.workflows.runtime_scope import file_run_index_directory, require_file_run_directory
-from app.workflows.schema import WorkflowGeneratePlanRequest
+from app.workflows.schema import ExactWorkflowIndexJobId, WorkflowGeneratePlanRequest
+from app.workflows.utility_index_recovery import enqueue_utility_index, resolve_utility_index
 
 QUICK_RUN_KIND = "workflow-quick-run"
 _FILE_OPERATIONS = frozenset({"move", "rename", "touch", "quarantine"})
@@ -53,6 +54,7 @@ class QuickWorkflowRunRequest(QuickWorkflowDirectoryRequest):
     expected_compile_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")
     selected_candidate_ids: list[_CandidateId] | None = Field(default=None, min_length=1, max_length=50_000)
+    utility_index_job_id: ExactWorkflowIndexJobId | None = None
 
     @field_validator("selected_candidate_ids")
     @classmethod
@@ -69,6 +71,7 @@ class QuickWorkflowRunRequest(QuickWorkflowDirectoryRequest):
 
 class QuickWorkflowIndexRequest(QuickWorkflowDirectoryRequest):
     index_directory: str = Field(min_length=1, max_length=4096)
+    utility_recovery: bool = Field(default=False, strict=True)
 
 
 class QuickWorkflowRunError(WorkflowError):
@@ -170,6 +173,14 @@ def enqueue_workflow_index(
     with sessions() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         _authorize_actor(session, actor_id, settings)
+        if payload.utility_recovery:
+            revision = _revision(session, workflow_id, payload.revision, mode="utility")
+            result = enqueue_utility_index(
+                session, settings, actor_id=actor_id, workflow_id=workflow_id, revision=revision,
+                directory=payload.directory, index_directory=payload.index_directory,
+            )
+            session.commit()
+            return result
         _revision(session, workflow_id, payload.revision)
         policy = session.get(FilterPolicy, 1)
         excludes = DEFAULT_EXCLUDE_DIR_NAMES
@@ -250,6 +261,7 @@ def enqueue_workflow_quick_run(
             raise QuickWorkflowRunError("此确认已使用，任务记录已清理", code="WORKFLOW_RUN_REQUEST_USED", status_code=409)
 
         revision = _revision(session, workflow_id, payload.revision, mode=payload.mode)
+        _verify_utility_index_receipt(session, settings, actor_id, workflow_id, revision, payload)
         job = WorkJob(
             kind=QUICK_RUN_KIND,
             status="queued",
@@ -264,6 +276,16 @@ def enqueue_workflow_quick_run(
         job_id = str(job.id)
         session.commit()
         return {"job_id": job_id}
+
+
+def _verify_utility_index_receipt(session: Session, settings: Settings, actor_id: int, workflow_id: int,
+                                  revision: WorkflowRevision, payload: QuickWorkflowRunRequest) -> None:
+    if payload.utility_index_job_id is None:
+        return
+    if payload.mode != "utility":
+        raise QuickWorkflowRunError("本次索引确认只适用于目录工具流", code="WORKFLOW_RUN_MODE", status_code=422)
+    resolve_utility_index(session, settings, actor_id=actor_id, workflow_id=workflow_id, revision=revision,
+                          directory=payload.directory, job_id=payload.utility_index_job_id)
 
 
 @register_handler
@@ -306,12 +328,14 @@ class WorkflowQuickRunHandler(TaskHandler):
             revision = _revision(session, workflow_id, payload.revision, mode=payload.mode)
             if revision.definition_sha256 != stored["definition_sha256"]:
                 raise QuickWorkflowRunError("工作流版本已变化，请重新生成预览", code="PREVIEW_CHANGED", status_code=409)
+            _verify_utility_index_receipt(session, settings, actor_id, workflow_id, revision, payload)
 
         def check_plan(session: Session, plan: BatchPlan) -> None:
             metadata = _json_object(plan.metadata_json)
             if (metadata.get("workflow_quick_run") != binding or
                     metadata.get("compile_digest") != payload.expected_compile_digest or
-                    metadata.get("workflow_mode") != payload.mode):
+                    metadata.get("workflow_mode") != payload.mode or
+                    (metadata.get("runtime_inputs") or {}).get("utility_index_job_id") != payload.utility_index_job_id):
                 raise QuickWorkflowRunError("执行计划与确认的预览不一致", code="WORKFLOW_RUN_PLAN_CONFLICT", status_code=409)
 
             if payload.mode == "utility":
@@ -391,6 +415,9 @@ class WorkflowQuickRunHandler(TaskHandler):
 
         if plan_id is None:
             snapshot("generate_plan")
+            utility_args = {"utility_directory": payload.directory} if payload.mode == "utility" else {}
+            if payload.utility_index_job_id is not None:
+                utility_args["utility_index_job_id"] = payload.utility_index_job_id
             generated = service.workflow_service.generate_plan(
                 actor_id, workflow_id,
                 WorkflowGeneratePlanRequest(
@@ -400,7 +427,7 @@ class WorkflowQuickRunHandler(TaskHandler):
                     selected_candidate_ids=payload.selected_candidate_ids,
                 ),
                 before_commit=bind_draft,
-                **({"utility_directory": payload.directory} if payload.mode == "utility" else {}),
+                **utility_args,
             )
             plan_id = generated["plan_id"]
 

@@ -1,5 +1,6 @@
 import { api } from './client';
 import type { MediaBatchScanProgress } from './mediaOrganizerBatch';
+import type { RecycleDecision } from '../types/recycle';
 import {
   TaskItem,
   TaskId,
@@ -105,6 +106,12 @@ export const tasksApi = {
   resumeTask: (taskId: TaskId): Promise<TaskItem> => {
     return api.post<TaskItem>(`/api/tasks/${taskId}/resume`);
   },
+
+  /** Resolve the destination only for the remaining operations in this task. */
+  chooseRecycleDestination: (taskId: TaskId, decision: RecycleDecision, reviewToken?: string) =>
+    api.post<unknown>(`/api/tasks/${taskId}/recycle-decision`, {
+      decision, ...(reviewToken !== undefined ? { review_token: reviewToken } : {}),
+    }),
 
   cancelTask: (taskId: TaskId): Promise<TaskItem> => {
     return api.post<TaskItem>(`/api/tasks/${taskId}/cancel`);

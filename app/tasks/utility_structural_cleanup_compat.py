@@ -10,10 +10,8 @@ from typing import Any
 from sqlalchemy import select
 
 from app.batch.plans import OperationItem
-from app.execution.executor import (
-    _is_single_child_wrapper_cleanup_plan_context,
-    _resolve_utility_empty_wrapper_cleanup_authority,
-)
+from app.execution.executor import _resolve_utility_empty_wrapper_cleanup_authority
+from app.execution.recycle_policy import _is_single_child_wrapper_cleanup_plan_context
 from app.models import BatchPlan, BatchPlanItem, OperationJournal
 from app.path_safety import UnsafePathError, is_reserved_quarantine_path, require_allowed_path
 from app.batch_utilities.empty_dir_quarantine import safe_open_parent_fd

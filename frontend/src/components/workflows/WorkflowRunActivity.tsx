@@ -5,6 +5,7 @@ import { tasksApi } from '../../api/tasks';
 import { workflowApi } from '../../api/workflows';
 
 import { isSqliteId } from '../../utils/sqliteId';
+import { readTaskRecycle } from '../../utils/recycleState';
 import {
   quickRunConnection, quickRunConnectionInterrupted, quickRunExecutionId, quickRunFocusMissed,
   type QuickRunBrowserConnection, type QuickRunConnection,
@@ -200,7 +201,14 @@ export function workflowRunStage(run?: WorkflowRunSnapshot) {
   if (status === 'failed') return run?.executionId ? '执行失败' : '准备失败';
   if (status === 'cancelled') return '已取消';
   if (status === 'cancel_requested') return '正在取消';
-  if (status === 'paused') return '已暂停';
+  if (status === 'paused') {
+    const recycle = readTaskRecycle(run?.execution?.checkpoint);
+    if (recycle?.status === 'awaiting') return '等待确认文件去向';
+    if (recycle?.status === 'uncertain') {
+      return recycle.staging_pending || recycle.staging_recovery_available ? '暂存位置待核对' : '回收结果待核对';
+    }
+    return '已暂停';
+  }
   if (run?.executionId && status === 'running') return '正在整理';
   if (status === 'queued' || !status) return '等待执行';
   return typeof phase === 'string' ? phaseNames[phase] ?? '准备执行' : '准备执行';

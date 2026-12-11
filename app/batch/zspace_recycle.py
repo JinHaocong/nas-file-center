@@ -23,6 +23,22 @@ class ZSpaceRecycleError(OSError):
     """The official recycle operation did not reach a confirmed outcome."""
 
 
+class RecycleUnavailable(ZSpaceRecycleError):
+    """The recycle operation was not submitted or was explicitly rejected."""
+
+
+class RecycleSourceChanged(ZSpaceRecycleError):
+    """The source failed its identity or emptiness check before submission."""
+
+
+class RecycleUncertain(ZSpaceRecycleError):
+    """Do not replay or use another destination until this path is reconciled."""
+
+    def __init__(self, path: Path, message: str):
+        super().__init__(message)
+        self.path = path
+
+
 class ZSpaceConnectionError(ZSpaceRecycleError):
     """A classified CLI failure with a safe message for local callers."""
 
@@ -36,8 +52,9 @@ def _valid_parts(parts: Sequence[str]) -> bool:
                and "\\" not in part and all(ord(char) >= 32 for char in part) for part in parts)
 
 
-def _identity(info: os.stat_result) -> tuple[int, int, int, int]:
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+def _identity(info: os.stat_result, include_ctime: bool) -> tuple[int, ...]:
+    identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    return (*identity, info.st_ctime_ns) if include_ctime else identity
 
 
 @dataclass(frozen=True)
@@ -98,7 +115,7 @@ class ZSpaceRecycleClient:
         except subprocess.TimeoutExpired:
             raise ZSpaceConnectionError("unreachable", "极空间命令超时，回收结果待核对") from None
         except OSError:
-            raise ZSpaceRecycleError("无法启动极空间官方命令") from None
+            raise RecycleUnavailable("无法启动极空间官方命令") from None
         if result.returncode != 0:
             # Only recognize explicit codes. CLI diagnostics can contain sensitive paths or credentials.
             for raw in (result.stderr, result.stdout):
@@ -110,6 +127,8 @@ class ZSpaceRecycleClient:
                 code = detail.get("code") if isinstance(detail, dict) else None
                 if isinstance(code, str) and code in _AUTHORIZATION_ERRORS:
                     raise ZSpaceConnectionError("authorization_failed", "极空间授权无法验证，请到设置检查回收授权")
+                if code == "E_PERMISSION" and args[:2] == ("file", "delete"):
+                    raise RecycleUnavailable("极空间拒绝当前授权执行回收")
                 if code in ("E_NETWORK", "E_TIMEOUT"):
                     raise ZSpaceConnectionError("unreachable", "暂时无法连接极空间，回收结果待核对")
             raise ZSpaceRecycleError("极空间命令未返回成功")
@@ -130,7 +149,18 @@ class ZSpaceRecycleClient:
         # Version the fingerprint so older recycle previews must be renewed.
         return "config-v1:" + hashlib.sha256(json.dumps(config).encode("utf-8")).hexdigest()
 
-    def _local_identity(self, path: Path) -> tuple[int, int, int, int] | None:
+    def probe_recycle_root(self) -> None:
+        """Check live read access to the configured NAS root without requesting a mutation."""
+        try:
+            result = self._run("list", {"path": self.remote_root, "num": 1})
+        except ZSpaceRecycleError as exc:
+            raise RecycleUnavailable("极空间当前无法验证授权或访问回收映射目录") from exc
+        if not isinstance(result, (dict, list)):
+            raise RecycleUnavailable("极空间未确认回收映射目录可用")
+
+    def _local_identity(
+        self, path: Path, *, directory: bool, include_ctime: bool, require_empty: bool = False
+    ) -> tuple[int, ...] | None:
         try:
             if path.parent.resolve(strict=True) != path.parent:
                 raise ZSpaceRecycleError("回收文件的父目录已变化")
@@ -138,30 +168,81 @@ class ZSpaceRecycleClient:
                 info = path.lstat()
             except FileNotFoundError:
                 return None
-            if not stat.S_ISREG(info.st_mode):
-                raise ZSpaceRecycleError("回收路径已不再指向原普通文件")
-            return _identity(info)
+            expected_kind = stat.S_ISDIR if directory else stat.S_ISREG
+            if not expected_kind(info.st_mode):
+                raise ZSpaceRecycleError("回收路径已不再指向原目录" if directory else "回收路径已不再指向原普通文件")
+            identity = _identity(info, include_ctime)
+            if require_empty:
+                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                fd = os.open(path, flags)
+                try:
+                    if _identity(os.fstat(fd), include_ctime) != identity or os.listdir(fd):
+                        raise ZSpaceRecycleError("目录已变化或不再为空，已保留目录内容")
+                finally:
+                    os.close(fd)
+            return identity
         except ZSpaceRecycleError:
             raise
         except (OSError, RuntimeError):
             raise ZSpaceRecycleError("无法核对回收文件原路径") from None
 
-    def recycle(self, source: Path, *, identity: Sequence[int], fence: Callable[[], None]) -> None:
-        """Request one native soft deletion and verify the confirmed file left its path."""
-        path = self.remote_path(source)
+    def recycle(
+        self,
+        source: Path,
+        *,
+        identity: Sequence[int],
+        fence: Callable[[], None],
+        before_dispatch: Callable[[Path], None] | None = None,
+        directory: bool = False,
+        require_empty: bool = False,
+    ) -> None:
+        """Recycle the bound path once, recording request intent when a callback is provided."""
+        try:
+            path = self.remote_path(source)
+        except ValueError as exc:
+            raise RecycleUnavailable(str(exc)) from exc
         expected = tuple(identity)
+        include_ctime = len(expected) == 5
+
+        def verify_before_dispatch() -> None:
+            try:
+                current = self._local_identity(
+                    source, directory=directory, include_ctime=include_ctime, require_empty=require_empty,
+                )
+            except ZSpaceRecycleError as exc:
+                raise RecycleSourceChanged(str(exc)) from exc
+            if current != expected:
+                raise RecycleSourceChanged("回收文件已变化，需重新预览")
+
         fence()
-        if self._local_identity(source) != expected:
-            raise ZSpaceRecycleError("回收文件已变化，需重新预览")
-        self._run("delete", {"paths": [path]}, confirm=True)
+        verify_before_dispatch()
+        if before_dispatch is not None:
+            before_dispatch(source)
+            fence()
+            verify_before_dispatch()
+
+        try:
+            self._run("delete", {"paths": [path]}, confirm=True)
+        except RecycleUnavailable:
+            raise
+        except ZSpaceConnectionError as exc:
+            if exc.status == "authorization_failed":
+                raise RecycleUnavailable(str(exc)) from exc
+            raise RecycleUncertain(source, str(exc)) from exc
+        except ZSpaceRecycleError as exc:
+            raise RecycleUncertain(source, str(exc)) from exc
+
         deadline = time.monotonic() + _CONFIRM_TIMEOUT
         while True:
-            current = self._local_identity(source)
+            try:
+                current = self._local_identity(source, directory=directory, include_ctime=include_ctime)
+            except ZSpaceRecycleError as exc:
+                raise RecycleUncertain(source, str(exc)) from exc
             if current is None:
                 fence()
                 return
             if current != expected:
-                raise ZSpaceRecycleError("回收期间原路径已被替换，结果待核对")
+                raise RecycleUncertain(source, "回收期间原路径已被替换，结果待核对")
             if time.monotonic() >= deadline:
-                raise ZSpaceRecycleError("极空间已接收请求，原文件仍在，回收结果待核对")
+                raise RecycleUncertain(source, "极空间已接收请求，原文件仍在，回收结果待核对")
             time.sleep(0.1)

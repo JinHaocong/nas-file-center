@@ -12,12 +12,12 @@ import re
 import stat
 import time
 from uuid import uuid4
-from typing import Callable
+from typing import Callable, Literal
 
 
 from app.utils.sorting import _MaxHeapCandidate, natural_sort_key
 
-from sqlalchemy import Integer, and_, delete, func, or_, select, text
+from sqlalchemy import Integer, and_, case, delete, func, or_, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -234,7 +234,7 @@ from app.organizers.templates import (
     validate_template,
 )
 from app.planning.engine import CandidateFile, CandidateGroup, generate_plan
-from app.tasks.service import TaskService
+from app.tasks.service import TaskService, pending_recycle_intent_filter, public_task_id
 from app.workflows.service import WorkflowService
 
 
@@ -267,16 +267,73 @@ def _index_job_root(job: WorkJob) -> str | None:
 ACTIVE_EXECUTION_JOB_STATUSES: tuple[str, ...] = ("queued", "running", "paused", "cancel_requested")
 
 
+def _active_plan_execution_filter():
+    return (WorkJob.kind == "batch-plan-execute") & or_(
+        WorkJob.status.in_(ACTIVE_EXECUTION_JOB_STATUSES), pending_recycle_intent_filter(),
+    )
+
+
 def _get_active_execution_job(session, plan_id: int) -> WorkJob | None:
     return session.scalars(
         select(WorkJob)
         .where(
-            WorkJob.kind == "batch-plan-execute",
-            WorkJob.status.in_(ACTIVE_EXECUTION_JOB_STATUSES),
+            _active_plan_execution_filter(),
             func.cast(func.json_extract(WorkJob.state_json, "$.plan_id"), Integer) == plan_id,
         )
         .order_by(WorkJob.id.desc())
     ).first()
+
+
+def _native_recycle_journal():
+    after = case((func.json_valid(OperationJournal.after_json), OperationJournal.after_json), else_="{}")
+    return func.coalesce(func.json_extract(after, "$.recycle_destination"), "") == "native"
+
+
+def _recycle_plan_rows(
+    session: Session, plan: BatchPlan, rows: list[BatchPlanItem], settings: Settings,
+) -> list[BatchPlanItem]:
+    from app.execution.recycle_policy import uses_recycle_destination
+
+    if not settings.allow_mutation:
+        return []
+    return [
+        row for row in rows
+        if row.state not in {"completed", "skipped", "failed"}
+        and (row.operation != "rmdir_empty" or settings.allow_delete)
+        and uses_recycle_destination(row, plan, session)
+    ]
+
+
+def _require_unprotected_recycle_rows(rows: list[BatchPlanItem], settings: Settings) -> None:
+    from app.execution.recycle_policy import protected_recycle_source
+
+    if any(protected_recycle_source(row.source_path, settings) for row in rows):
+        raise StateConflictError("计划包含受保护的路径，无法回收或移入隔离区")
+
+
+def _recycle_scope(rows: list[BatchPlanItem]) -> list[tuple[int, str, str]]:
+    return [(row.id, row.operation, row.source_path) for row in rows]
+
+
+def _recycle_row_is_directory(row: BatchPlanItem) -> bool:
+    if row.operation == "rmdir_empty":
+        return True
+    metadata = json.loads(row.metadata_json or "{}")
+    snapshot = metadata.get("snapshot") if isinstance(metadata, dict) else None
+    if isinstance(snapshot, dict) and snapshot.get("object_type"):
+        return snapshot.get("object_type") == "directory"
+    return Path(row.source_path).is_dir()
+
+
+def _check_recycle_scope(
+    session: Session, plan: BatchPlan, scope: list[tuple[int, str, str]], settings: Settings,
+) -> None:
+    rows = list(session.scalars(select(BatchPlanItem).where(
+        BatchPlanItem.plan_id == plan.id,
+        BatchPlanItem.operation.in_(("quarantine", "rmdir_empty")),
+    ).order_by(BatchPlanItem.sequence, BatchPlanItem.id)))
+    if _recycle_scope(_recycle_plan_rows(session, plan, rows, settings)) != scope:
+        raise StateConflictError("本次回收范围已变化，请重新核对执行计划")
 
 
 def _is_restart_recovered_execution_job(session, work_job_id: int) -> bool:
@@ -613,8 +670,7 @@ class FileCenterService:
                 active_jobs = session.scalars(
                     select(WorkJob)
                     .where(
-                        WorkJob.kind == "batch-plan-execute",
-                        WorkJob.status.in_(ACTIVE_EXECUTION_JOB_STATUSES),
+                        _active_plan_execution_filter(),
                         func.cast(func.json_extract(WorkJob.state_json, "$.plan_id"), Integer).in_(plan_ids),
                     )
                     .order_by(WorkJob.id.desc())
@@ -3074,14 +3130,61 @@ class FileCenterService:
             session.refresh(plan)
             return plan
 
+    def _recycle_preflight_for_rows(self, rows: list[BatchPlanItem]) -> dict:
+        from app.execution.native_recycle import RecycleUnavailable, native_client, probe_native
+
+        _require_unprotected_recycle_rows(rows, self.settings)
+        scope = {
+            "count": len(rows),
+            "directory_count": sum(_recycle_row_is_directory(row) for row in rows),
+        }
+        if not rows:
+            return {"status": "not_applicable", **scope}
+        try:
+            client = native_client(self.settings)
+            for row in rows:
+                client.remote_path(Path(row.source_path))
+            probe_native(client)
+        except ValueError:
+            return {"status": "unavailable", **scope, "reason": "计划中的路径无法映射到极空间"}
+        except RecycleUnavailable as exc:
+            return {"status": "unavailable", **scope, "reason": str(exc)}
+        return {"status": "available", **scope}
+
+    def plan_recycle_preflight(self, plan_id: int) -> dict:
+        """Resolve the offered destination across all executable recycle rows."""
+        with self.SessionLocal() as session:
+            plan = session.get(BatchPlan, plan_id)
+            if plan is None:
+                raise KeyError(plan_id)
+            if plan.status not in {"ready", "partial"} or _get_active_execution_job(session, plan_id):
+                raise StateConflictError("计划当前无法执行，请刷新状态后重试")
+            rows = list(session.scalars(select(BatchPlanItem).where(
+                BatchPlanItem.plan_id == plan_id,
+                BatchPlanItem.operation.in_(("quarantine", "rmdir_empty")),
+            )))
+            recycle_rows = _recycle_plan_rows(session, plan, rows, self.settings)
+        return self._recycle_preflight_for_rows(recycle_rows)
+
+    def _require_quarantine_fallback(self, rows: list[BatchPlanItem]) -> None:
+        preflight = self._recycle_preflight_for_rows(rows)
+        if preflight["status"] != "unavailable":
+            raise StateConflictError(
+                "极空间授权可用，请刷新执行确认并使用极空间回收站"
+                if preflight["status"] == "available" else "计划中没有需要选择回收去向的操作"
+            )
+
     def enqueue_plan_execution(
         self,
         plan_id: int,
         user_id: int | None = None,
         *,
+        recycle_destination: Literal["native", "quarantine"] | None = None,
         verify_writer: Callable[[Session, BatchPlan], None] | None = None,
         before_commit: Callable[[Session, BatchPlan, WorkJob], None] | None = None,
     ) -> dict:
+        if recycle_destination not in (None, "native", "quarantine"):
+            raise ValueError("无效的回收去向")
         with self.SessionLocal() as session:
             plan = session.get(BatchPlan, plan_id)
             if plan is None:
@@ -3131,7 +3234,10 @@ class FileCenterService:
                 raise StateConflictError(
                     f"Plan #{plan_id} already has an active execution task #{active_job.id} (status: {active_job.status})"
                 )
-            rows = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)))
+            rows = list(session.scalars(select(BatchPlanItem).where(
+                BatchPlanItem.plan_id == plan_id,
+            ).order_by(BatchPlanItem.sequence, BatchPlanItem.id)))
+            recycle_rows = _recycle_plan_rows(session, plan, rows, self.settings) if recycle_destination else []
 
         # Preflight freshness check outside write lock
         stale_items = []
@@ -3188,6 +3294,11 @@ class FileCenterService:
                 stale_items=stale_items,
             )
 
+        if recycle_destination == "quarantine":
+            self._require_quarantine_fallback(recycle_rows)
+        elif recycle_destination == "native":
+            _require_unprotected_recycle_rows(recycle_rows, self.settings)
+
         with self.SessionLocal() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             plan = session.get(BatchPlan, plan_id)
@@ -3204,15 +3315,37 @@ class FileCenterService:
                 raise StateConflictError(
                     f"Plan #{plan_id} already has an active execution task #{active_job.id} (status: {active_job.status})"
                 )
+            if recycle_destination:
+                _check_recycle_scope(session, plan, _recycle_scope(recycle_rows), self.settings)
 
             payload = {
                 "plan_id": plan_id,
                 "requested_by_user_id": user_id,
             }
+            checkpoint = {}
+            if recycle_destination is not None:
+                payload["recycle_destination"] = recycle_destination
+            if recycle_destination == "quarantine":
+                checkpoint = {
+                    "schema_version": 1,
+                    "plan_id": plan_id,
+                    "resume_mode": "reconcile_executing_items",
+                    "recycle": {
+                        "status": "quarantine",
+                        "recycled_count": 0,
+                        "quarantined_count": 0,
+                        "remaining_count": len(recycle_rows),
+                        "renamed_directory_count": 0,
+                        "staged_recycle_count": 0,
+                    },
+                }
             job = WorkJob(
                 kind="batch-plan-execute",
                 status="queued",
                 state_json=json.dumps(payload, ensure_ascii=False),
+                checkpoint_json=json.dumps(checkpoint, ensure_ascii=False),
+                progress_total=len(rows) if checkpoint else 0,
+                progress_message="已加入队列" if checkpoint else None,
                 created_at=utcnow(),
             )
             session.add(job)
@@ -3233,11 +3366,14 @@ class FileCenterService:
             session.commit()
             return {
                 "plan_id": plan_id,
-                "work_job_id": job.id,
+                "work_job_id": public_task_id(job),
                 "status": "queued",
             }
 
-    def execute_plan(self, plan_id: int) -> dict:
+    def execute_plan(self, plan_id: int, *, recycle_destination: Literal["quarantine"] | None = None) -> dict:
+        from app.execution.recycle_policy import is_frozen_wrapper_cleanup
+        from app.tasks.batch_recycle import pending_recycle_paths, plan_item_overlaps_recycle
+
         with self.SessionLocal() as session:
             plan = session.get(BatchPlan, plan_id)
             if plan is None:
@@ -3246,7 +3382,9 @@ class FileCenterService:
                 raise PlanStaleError(plan_id, "计划已过期，文件已被修改、删除或替换", [])
             if plan.status not in {"ready", "partial"}:
                 raise ValueError(f"Plan must be validated before execution (status must be 'ready' or 'partial'), current status={plan.status}")
-            rows = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)))
+            rows = list(session.scalars(select(BatchPlanItem).where(
+                BatchPlanItem.plan_id == plan_id,
+            ).order_by(BatchPlanItem.sequence, BatchPlanItem.id)))
 
             try:
                 direct_plan_meta = json.loads(plan.metadata_json or "{}")
@@ -3293,6 +3431,14 @@ class FileCenterService:
                     "Hardlink/Reflink optimization requires the Worker journaled transaction authority; "
                     "synchronous execute_plan is not an authorized mutation path"
                 )
+            recycle_rows = _recycle_plan_rows(session, plan, rows, self.settings)
+            recycle_ids = {row.id for row in recycle_rows}
+            has_structural_cleanup = any(
+                row.operation == "rmdir_empty"
+                and row.state not in {"completed", "skipped", "failed"}
+                and is_frozen_wrapper_cleanup(row, plan, session, require_completed=False)
+                for row in rows
+            )
 
         stale_items = []
         for row in rows:
@@ -3334,8 +3480,31 @@ class FileCenterService:
                 stale_items=stale_items,
             )
 
+        if has_structural_cleanup:
+            raise StateConflictError("结构清理需要由 Worker 核对前序移动后执行")
+        if recycle_rows:
+            if recycle_destination != "quarantine":
+                raise StateConflictError("此计划需要由 Worker 执行，或明确选择本次改用隔离区")
+            self._require_quarantine_fallback(recycle_rows)
+
         with self.SessionLocal() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
             plan = session.get(BatchPlan, plan_id)
+            if plan is None:
+                raise KeyError(plan_id)
+            if plan.status not in {"ready", "partial"} or _get_active_execution_job(session, plan_id):
+                raise StateConflictError("计划当前无法执行，请刷新状态后重试")
+            _check_recycle_scope(session, plan, _recycle_scope(recycle_rows), self.settings)
+            rows = list(session.scalars(select(BatchPlanItem).where(
+                BatchPlanItem.plan_id == plan_id,
+            ).order_by(BatchPlanItem.sequence)))
+            if self.settings.allow_mutation:
+                pending_paths = pending_recycle_paths(session)
+                if any(
+                    row.state != "completed" and plan_item_overlaps_recycle(row, pending_paths)
+                    for row in rows
+                ):
+                    raise StateConflictError("计划包含等待极空间回收核对的路径")
             plan.status = "executing"
             session.commit()
 
@@ -3343,9 +3512,14 @@ class FileCenterService:
             is_organizer = plan_meta.get("is_organizer", False)
             mtime_delay = float(plan_meta.get("mtime_delay_seconds", 0) or 0)
 
-            rows = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)))
             output = []
             for row in rows:
+                if row.operation in {"quarantine", "rmdir_empty"} and row.state in {"completed", "skipped", "failed"}:
+                    output.append({
+                        "id": row.id, "sequence": row.sequence, "operation": row.operation, "source": row.source_path,
+                        "state": row.state, "reason": row.reason, "result_path": None,
+                    })
+                    continue
                 metadata = json.loads(row.metadata_json or "{}")
                 if row.keep_path and not row.expected_hash:
                     row.state = "skipped"
@@ -3404,6 +3578,7 @@ class FileCenterService:
                     allow_delete=self.settings.allow_delete,
                     quarantine_root=self.settings.quarantine_root,
                     plan_id=str(plan_id),
+                    allow_app_quarantine=recycle_destination == "quarantine" and row.id in recycle_ids,
                 )
                 if is_organizer and row.operation == "touch" and result.state == "completed" and mtime_delay > 0:
                     time.sleep(mtime_delay)
@@ -3491,13 +3666,22 @@ class FileCenterService:
                 .offset(offset)
             ))
             active_job = _get_active_execution_job(session, plan_id)
+            undo_available = (
+                session.scalar(select(OperationJournal.id).where(
+                    OperationJournal.plan_id == plan_id, _native_recycle_journal(),
+                ).limit(1)) is None
+                or session.scalar(select(OperationJournal.id).where(
+                    OperationJournal.plan_id == plan_id, ~_native_recycle_journal(),
+                ).limit(1)) is not None
+            ) if plan.status in {"completed", "partial"} else True
             return {
                 "id": plan.id,
                 "name": plan.name,
                 "kind": plan.kind,
                 "status": plan.status,
-                "active_work_job_id": active_job.id if active_job else None,
+                "active_work_job_id": public_task_id(active_job) if active_job else None,
                 "active_work_job_status": active_job.status if active_job else None,
+                "undo_available": undo_available,
                 "active_work_job_recovered_after_restart": (
                     _is_restart_recovered_execution_job(session, int(active_job.id))
                     if active_job else False
@@ -3632,8 +3816,7 @@ class FileCenterService:
                 int(pid) for pid in session.scalars(
                     select(func.cast(func.json_extract(WorkJob.state_json, "$.plan_id"), Integer))
                     .where(
-                        WorkJob.kind == "batch-plan-execute",
-                        WorkJob.status.in_(ACTIVE_EXECUTION_JOB_STATUSES),
+                        _active_plan_execution_filter(),
                     )
                 ).all() if pid is not None
             }
@@ -3668,10 +3851,14 @@ class FileCenterService:
 
             entries = list(session.scalars(
                 select(OperationJournal)
-                .where(OperationJournal.plan_id == plan_id)
+                .where(OperationJournal.plan_id == plan_id, ~_native_recycle_journal())
                 .order_by(OperationJournal.sequence.desc(), OperationJournal.id.desc())
             ))
             if not entries:
+                if session.scalar(select(OperationJournal.id).where(
+                    OperationJournal.plan_id == plan_id, _native_recycle_journal(),
+                ).limit(1)) is not None:
+                    raise ValueError("文件已移入极空间回收站，需要在极空间恢复")
                 raise ValueError(f"Plan #{plan_id} has no completed operations to undo")
 
             undo_plan = BatchPlan(

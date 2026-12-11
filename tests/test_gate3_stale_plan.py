@@ -481,7 +481,7 @@ def test_worker_stops_remaining_items_when_later_item_becomes_stale(tmp_path: Pa
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    resp = client.post(f"/api/plans/{plan.id}/execute")
+    resp = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     assert resp.status_code == 200
     job_id = resp.json()["work_job_id"]
 
@@ -506,6 +506,9 @@ def test_worker_stops_remaining_items_when_later_item_becomes_stale(tmp_path: Pa
 
     with service.SessionLocal() as session:
         job = session.get(WorkJob, job_id)
+        job.status = "running"
+        job.started_at = utcnow()
+        session.commit()
 
     handler.run(job, ctx, settings)
 
@@ -807,7 +810,7 @@ def test_post_boundary_pre_mutation_quarantine_replacement_is_rejected(tmp_path:
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    resp = client.post(f"/api/plans/{plan.id}/execute")
+    resp = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     assert resp.status_code == 200
     job_id = resp.json()["work_job_id"]
 
@@ -840,6 +843,9 @@ def test_post_boundary_pre_mutation_quarantine_replacement_is_rejected(tmp_path:
 
     with service.SessionLocal() as session:
         job = session.get(WorkJob, job_id)
+        job.status = "running"
+        job.started_at = utcnow()
+        session.commit()
 
     handler.run(job, ctx, settings)
 
@@ -967,7 +973,7 @@ def test_mid_execution_stale_records_plan_stale_termination_reason(tmp_path: Pat
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    resp = client.post(f"/api/plans/{plan.id}/execute")
+    resp = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     assert resp.status_code == 200
     job_id = resp.json()["work_job_id"]
 
@@ -998,6 +1004,9 @@ def test_mid_execution_stale_records_plan_stale_termination_reason(tmp_path: Pat
 
     with service.SessionLocal() as session:
         job = session.get(WorkJob, job_id)
+        job.status = "running"
+        job.started_at = utcnow()
+        session.commit()
 
     handler.run(job, ctx, settings)
 

@@ -94,7 +94,7 @@ def test_real_worker_quarantine_carries_gate3_authority(tmp_path, monkeypatch):
         assert item.expected_hash == expected_hash
 
     # 4. Enqueue execution job
-    res = client.post(f"/api/plans/{plan.id}/execute")
+    res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     assert res.status_code == 200
     job_id = res.json()["work_job_id"]
 

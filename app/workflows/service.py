@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 import json
 from math import ceil
 from pathlib import Path
@@ -9,7 +10,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
-from app.models import AuditEvent, BatchPlan, BatchPlanItem, ScanJob, Workflow, WorkflowRevision, utcnow
+from app.models import AuditEvent, BatchPlan, BatchPlanItem, IndexRoot, ScanJob, Workflow, WorkflowRevision, utcnow
 from app.planning.dedupe_config import canonical_config_dict, validate_and_canonicalize_config
 from app.planning.dedupe_preview import (
     canonicalize_effective_safety_policy,
@@ -106,6 +107,8 @@ class WorkflowService:
         safety_snapshot: DedupeWorkflowSafetySnapshot | None = None,
         runtime_directory: str | None = None,
         utility_directory: str | None = None,
+        revision_created_at: datetime | None = None,
+        utility_index: tuple[str, IndexRoot] | None = None,
     ):
         if safety_snapshot is not None:
             allowed_roots = safety_snapshot.allowed_roots
@@ -128,15 +131,42 @@ class WorkflowService:
             definition,
             workflow_id=workflow_id,
             workflow_revision=workflow_revision,
+            revision_created_at=revision_created_at,
             definition_sha256=definition_sha256,
             override_root_ids=override_root_ids,
             scan_job_id=scan_job_id,
             selected_candidate_ids=selected_candidate_ids,
             runtime_directory=runtime_directory,
             utility_directory=utility_directory,
+            utility_index=utility_index,
             max_candidates=MAX_WORKFLOW_CANDIDATES,
             max_plan_items=MAX_WORKFLOW_PLAN_ITEMS,
         )
+
+    def _utility_index_binding(
+        self,
+        session: Session,
+        *,
+        definition: WorkflowDefinition,
+        revision: WorkflowRevision,
+        actor_id: int | None,
+        directory: str | None,
+        job_id: str | None,
+    ) -> tuple[str, IndexRoot] | None:
+        """Resolve the temporary index only for the authenticated, scoped utility request."""
+        if job_id is None:
+            return None
+        if definition.mode != "utility" or directory is None or actor_id is None:
+            raise WorkflowValidationError(
+                "索引确认仅适用于本次目录工具流预览", code="WORKFLOW_DIRECTORY_MODE_FORBIDDEN",
+            )
+        from app.workflows.utility_index_recovery import resolve_utility_index
+
+        root = resolve_utility_index(
+            session, self.settings, actor_id=actor_id, workflow_id=revision.workflow_id,
+            revision=revision, directory=directory, job_id=job_id,
+        )
+        return job_id, root
 
     def list_workflows(self, include_archived: bool = False) -> list[dict[str, Any]]:
         with self.SessionLocal() as session:
@@ -627,7 +657,9 @@ class WorkflowService:
                 "created_at": r.created_at.isoformat(),
             }
 
-    def preview_workflow(self, workflow_id: int, payload: WorkflowPreviewRequest) -> dict[str, Any]:
+    def preview_workflow(
+        self, workflow_id: int, payload: WorkflowPreviewRequest, *, actor_id: int | None = None,
+    ) -> dict[str, Any]:
         with self.SessionLocal() as session:
             wf = session.get(Workflow, workflow_id)
             if not wf:
@@ -665,6 +697,10 @@ class WorkflowService:
                     payload.runtime_inputs,
                 )
             safety_snapshot = self._capture_dedupe_safety_snapshot() if definition.mode == "dedupe" else None
+            utility_index = self._utility_index_binding(
+                session, definition=definition, revision=rev, actor_id=actor_id,
+                directory=payload.utility_directory, job_id=payload.utility_index_job_id,
+            )
 
             res = self.compile_workflow_definition(
                 session=session,
@@ -677,6 +713,8 @@ class WorkflowService:
                 safety_snapshot=safety_snapshot,
                 runtime_directory=payload.runtime_inputs.directory if payload.runtime_inputs else None,
                 utility_directory=payload.utility_directory,
+                revision_created_at=rev.created_at,
+                utility_index=utility_index,
             )
 
             if definition.mode == "dedupe":
@@ -840,6 +878,7 @@ class WorkflowService:
         *,
         before_commit: Callable[[Session, BatchPlan], None] | None = None,
         utility_directory: str | None = None,
+        utility_index_job_id: str | None = None,
     ) -> dict[str, Any]:
         with self.SessionLocal() as session:
             wf = session.get(Workflow, workflow_id)
@@ -862,7 +901,9 @@ class WorkflowService:
             mode = def_dict.get("mode")
             validate_raw_steps_types(def_dict.get("steps", []), mode=mode)
             definition = WorkflowDefinition.model_validate(def_dict)
-            if utility_directory is not None and (before_commit is None or definition.mode != "utility"):
+            if (utility_directory is not None or utility_index_job_id is not None) and (
+                before_commit is None or definition.mode != "utility"
+            ):
                 raise WorkflowValidationError(
                     "仅目录工具流的后台任务可提交本次目录", code="WORKFLOW_DIRECTORY_MODE_FORBIDDEN",
                 )
@@ -896,6 +937,10 @@ class WorkflowService:
                     payload.runtime_inputs,
                 )
             safety_snapshot = self._capture_dedupe_safety_snapshot() if definition.mode == "dedupe" else None
+            utility_index = self._utility_index_binding(
+                session, definition=definition, revision=rev, actor_id=user_id,
+                directory=utility_directory, job_id=utility_index_job_id,
+            )
 
             # Phase A: Read-only recompile
             res = self.compile_workflow_definition(
@@ -912,6 +957,8 @@ class WorkflowService:
                 safety_snapshot=safety_snapshot,
                 runtime_directory=payload.runtime_inputs.directory if payload.runtime_inputs else None,
                 utility_directory=utility_directory,
+                revision_created_at=rev.created_at,
+                utility_index=utility_index,
             )
 
             if not payload.expected_compile_digest or payload.expected_compile_digest != res.compile_digest:
@@ -1011,6 +1058,12 @@ class WorkflowService:
                 raise WorkflowDigestMismatchError(
                     "Workflow definition changed during transaction",
                     details={"expected": rev.definition_sha256, "actual": rev_b.definition_sha256},
+                )
+
+            if utility_index_job_id is not None:
+                self._utility_index_binding(
+                    write_session, definition=definition, revision=rev_b, actor_id=user_id,
+                    directory=utility_directory, job_id=utility_index_job_id,
                 )
 
             if definition.mode == "dedupe":

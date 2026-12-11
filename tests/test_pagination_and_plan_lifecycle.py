@@ -154,7 +154,7 @@ def test_plan_lifecycle_and_api_contract(tmp_path: Path):
     assert items_page["items"][0]["state"] == "validated"
 
     # 4. Execute Plan on 'ready' status
-    exec_resp = client.post(f"/api/plans/{plan_id}/execute", headers={"Origin": "http://testserver"})
+    exec_resp = client.post(f"/api/plans/{plan_id}/execute", json={"recycle_destination": "quarantine"}, headers={"Origin": "http://testserver"})
     assert exec_resp.status_code == 200
     exec_data = exec_resp.json()
     assert exec_data["status"] == "queued"

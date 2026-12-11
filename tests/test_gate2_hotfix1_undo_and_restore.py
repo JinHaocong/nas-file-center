@@ -122,7 +122,7 @@ def test_undo_quarantine_creates_restore_operation_and_updates_quarantine_entry(
     assert res.status_code == 200
     res = client.post(f"/api/plans/{plan_id}/validate")
     assert res.status_code == 200
-    res = client.post(f"/api/plans/{plan_id}/execute")
+    res = client.post(f"/api/plans/{plan_id}/execute", json={"recycle_destination": "quarantine"})
     assert res.status_code == 200
     task_id = res.json()["work_job_id"]
 
@@ -191,7 +191,7 @@ def test_direct_restore_journal_actor_and_no_fake_linkage(tmp_path: Path):
     plan_id = res.json()["id"]
     client.post(f"/api/plans/{plan_id}/freeze")
     client.post(f"/api/plans/{plan_id}/validate")
-    res = client.post(f"/api/plans/{plan_id}/execute")
+    res = client.post(f"/api/plans/{plan_id}/execute", json={"recycle_destination": "quarantine"})
     task_id = res.json()["work_job_id"]
     _run_job(service, task_id, settings)
 

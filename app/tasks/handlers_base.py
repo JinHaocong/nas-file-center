@@ -1931,6 +1931,7 @@ class BatchPlanExecuteHandler(TaskHandler):
         from app.execution.luolcy_assignment import (
             LUOLCY_ASSIGNMENT_KIND, execute_luolcy_assignment, has_replayable_luolcy_link,
         )
+        from app.tasks.batch_recycle import BatchRecycleRoute, was_prepared_for_native_recycle
         from app.tasks.recovery import assert_active_worker_lease, renew_and_assert_worker_lease
 
         state = json.loads(job.state_json or "{}")
@@ -1952,6 +1953,8 @@ class BatchPlanExecuteHandler(TaskHandler):
             "plan_id": plan_id,
             "resume_mode": "reconcile_executing_items",
         }
+        recycle = BatchRecycleRoute(job, context, settings, restart_checkpoint)
+        recycle.recover_intent()
         context.checkpoint(checkpoint_data=restart_checkpoint)
         # Re-probing zfuse/FUSE NOREPLACE support creates disposable files for
         # every item. A negative result is fail-closed and safe to reuse for the
@@ -1984,6 +1987,8 @@ class BatchPlanExecuteHandler(TaskHandler):
                 if recovery_plan and recovery_plan.kind == LUOLCY_ASSIGNMENT_KIND else None
             )
             for it in exec_items:
+                if was_prepared_for_native_recycle(it):
+                    continue
                 if luolcy_recovery_authority and has_replayable_luolcy_link(it, luolcy_recovery_authority, settings):
                     luolcy_link_replays.add(it.id)
                     continue
@@ -2181,6 +2186,11 @@ class BatchPlanExecuteHandler(TaskHandler):
                 .order_by(BatchPlanItem.sequence)
             ))
             for it in executing_items:
+                if was_prepared_for_native_recycle(it):
+                    # Native dispatch and private staging both have a separate durable intent.
+                    # With no outstanding intent, this row was interrupted before mutation.
+                    it.state = "validated"
+                    continue
                 if it.id in luolcy_link_replays:
                     continue
                 authority_loss = gate6a_authority_loss.get(int(it.id))
@@ -2313,6 +2323,7 @@ class BatchPlanExecuteHandler(TaskHandler):
             all_items = list(session.scalars(
                 select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)
             ))
+            recycle.start(session, session.get(BatchPlan, plan_id), all_items)
             total_count = len(all_items)
             completed_or_skipped = sum(1 for item in all_items if item.state in ("completed", "skipped"))
 
@@ -2584,16 +2595,18 @@ class BatchPlanExecuteHandler(TaskHandler):
                         )
 
                     if after_item_id not in verified_predecessors:
+                        predecessor_metadata = json.loads(predecessor.metadata_json or "{}")
                         qentry = session.scalar(
                             select(QuarantineEntry).where(
                                 QuarantineEntry.plan_item_id == after_item_id
                             )
                         )
                         verified_predecessors[after_item_id] = bool(
-                            qentry is not None
-                            and qentry.state == "active"
-                            and qentry.quarantine_path
-                            and os.path.lexists(qentry.quarantine_path)
+                            predecessor_metadata.get("recycle_destination") == "native"
+                            or (qentry is not None
+                                and qentry.state == "active"
+                                and qentry.quarantine_path
+                                and os.path.lexists(qentry.quarantine_path))
                         )
                     if not verified_predecessors[after_item_id]:
                         return {}, (
@@ -2753,6 +2766,9 @@ class BatchPlanExecuteHandler(TaskHandler):
             )
             return
 
+        recycle.preflight(all_items)
+        context.checkpoint(checkpoint_data=restart_checkpoint)
+
         # 3. Item-by-item 3-phase execution
         for item_meta in all_items:
             fail_closed_stop_after_item = False
@@ -2873,6 +2889,7 @@ class BatchPlanExecuteHandler(TaskHandler):
             is_tx_restore = False
             paired_cleanup_item_id: int | None = None
             utility_cleanup_result = None
+            native_recycle_item = recycle.client is not None and item_meta.id in recycle.item_ids
             directory_move_transaction_id: str | None = None
             try:
                 if src_p.exists():
@@ -3005,6 +3022,8 @@ class BatchPlanExecuteHandler(TaskHandler):
                     "metadata_before": src_stat_dict,
                     "target_mtime_ns": target_touch_mtime_ns,
                 }
+                if native_recycle_item:
+                    execution_intent["recycle_route"] = "native"
                 if directory_move_transaction_id is not None:
                     execution_intent["directory_move_transaction_id"] = (
                         directory_move_transaction_id
@@ -3012,7 +3031,7 @@ class BatchPlanExecuteHandler(TaskHandler):
                 item_metadata["execution"] = execution_intent
                 row.metadata_json = json.dumps(item_metadata, ensure_ascii=False)
 
-                if row.operation == "quarantine":
+                if row.operation == "quarantine" and not native_recycle_item and recycle.destination == "quarantine":
                     q_entry = QuarantineEntry(
                         plan_item_id=row.id,
                         task_id=job.id,
@@ -3560,7 +3579,9 @@ class BatchPlanExecuteHandler(TaskHandler):
                 else None
             )
             try:
-                if is_luolcy_assignment:
+                if recycle.overlaps_pending_recycle(item_meta):
+                    result = ItemResult("skipped", "该路径涉及另一项待核对的极空间回收请求，已保留")
+                elif is_luolcy_assignment:
                     result = execute_luolcy_assignment(
                         item_op, luolcy_authority, settings,
                         lease_fence=lambda: renew_and_assert_worker_lease(context.SessionLocal, context.worker_id),
@@ -3607,25 +3628,31 @@ class BatchPlanExecuteHandler(TaskHandler):
                         move_parent_cache=(
                             media_sort_move_parent_cache if is_media_sort_plan else None
                         ),
+                        native_recycle=(
+                            lambda _operation, source: recycle.execute(item_meta, src_stat_dict, source)
+                        ) if native_recycle_item else None,
+                        allow_app_quarantine=recycle.destination == "quarantine",
                     )
-            except JobLeaseLost:
+            except (JobLeaseLost, JobPauseRequested, JobCancelRequested):
                 raise
             except Exception as exc:
                 result = ItemResult(
                     "failed",
                     f"Filesystem operation failed: {exc}",
                 )
+            if native_recycle_item:
+                recycle.check_outcome(result)
 
             recursive_runtime_capture: dict[str, dict[str, int]] | None = None
             recursive_runtime_capture_error: str | None = None
 
             if result.state == "completed" and item_meta.operation == "quarantine":
                 source_still_exists = os.path.lexists(src_p)
-                quarantine_missing = (
+                quarantine_missing = not native_recycle_item and (
                     result.result_path is None
                     or not os.path.lexists(result.result_path)
                 )
-                if source_still_exists or quarantine_missing:
+                if not native_recycle_item and (source_still_exists or quarantine_missing):
                     details = []
                     if source_still_exists:
                         details.append("source pathname still exists")
@@ -3779,6 +3806,8 @@ class BatchPlanExecuteHandler(TaskHandler):
                     metadata["result_path"] = str(result.result_path)
                     row.metadata_json = json.dumps(metadata, ensure_ascii=False)
 
+                recycle.finish_item(session, row, result)
+
                 if q_entry_id is not None:
                     q_entry = session.get(QuarantineEntry, q_entry_id)
                     if q_entry:
@@ -3889,6 +3918,7 @@ class BatchPlanExecuteHandler(TaskHandler):
 
                 if (
                     result.state == "completed"
+                    and not native_recycle_item
                     and row.operation not in {
                         "media_corrupt_unlink_delete",
                         "hardlink_optimize",
@@ -4124,6 +4154,11 @@ class BatchPlanExecuteHandler(TaskHandler):
                             "reason": result.reason,
                             "target": row.target_path,
                             "result_path": str(result.result_path) if result.result_path else None,
+                            "recycle_destination": (
+                                "native" if native_recycle_item and result.state == "completed"
+                                else "quarantine" if row.id in recycle.item_ids and result.state == "completed"
+                                else None
+                            ),
                             "conflict_policy": (
                                 metadata.get("conflict_policy")
                                 if row.operation == "restore" and is_gate6a_bulk_restore else None
@@ -4173,6 +4208,7 @@ class BatchPlanExecuteHandler(TaskHandler):
 
             plan = session.get(BatchPlan, plan_id)
             items = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id)))
+            recycle.refresh_counts(session, items)
             states = {it.state for it in items}
             completed_count = sum(1 for it in items if it.state == "completed")
             plan_meta = json.loads(plan.metadata_json or "{}")

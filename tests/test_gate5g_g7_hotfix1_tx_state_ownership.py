@@ -70,7 +70,7 @@ def test_transaction_engine_conflict_not_overwritten_by_phase3(tmp_path, monkeyp
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    res = client.post(f"/api/plans/{plan.id}/execute")
+    res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     assert res.status_code == 200
     job_id = res.json()["work_job_id"]
 
@@ -134,7 +134,7 @@ def test_public_view_replacement_does_not_alter_db_authority(tmp_path, monkeypat
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    res = client.post(f"/api/plans/{plan.id}/execute")
+    res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     assert res.status_code == 200
     job_id = res.json()["work_job_id"]
 

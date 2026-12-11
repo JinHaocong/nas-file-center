@@ -251,7 +251,7 @@ def test_freeze_hash_propagates_to_quarantine_entry_content_hash(tmp_path, monke
 
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
-    res = service.enqueue_plan_execution(plan.id, user_id=1)
+    res = service.enqueue_plan_execution(plan.id, user_id=1, recycle_destination="quarantine")
     work_job_id = res["work_job_id"]
 
     from app.models import TaskLock, utcnow

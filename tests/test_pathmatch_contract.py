@@ -94,7 +94,7 @@ def test_pathmatch_api_contract_and_plan_generation(tmp_path: Path):
     assert val_resp.status_code == 200
     assert val_resp.json()["status"] == "ready"
 
-    exec_resp = client.post(f"/api/plans/{plan_id}/execute")
+    exec_resp = client.post(f"/api/plans/{plan_id}/execute", json={"recycle_destination": "quarantine"})
     assert exec_resp.status_code == 200
     assert exec_resp.json()["status"] == "queued"
     assert "work_job_id" in exec_resp.json()

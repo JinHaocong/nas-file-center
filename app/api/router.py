@@ -1087,6 +1087,11 @@ class ClearTaskHistoryRequest(BaseModel):
     statuses: list[str] | None = None
 
 
+class RecycleDecisionRequest(BaseModel):
+    decision: Literal["stop", "quarantine", "review_recycled", "recover_staging"]
+    review_token: str | None = Field(default=None, max_length=128)
+
+
 @router.get("/tasks")
 def list_tasks(
     request: Request,
@@ -1184,6 +1189,27 @@ def cancel_task(
         return request.app.state.service.cancel_task(task_id)
     except KeyError as exc:
         raise HTTPException(404, "Task not found") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/tasks/{task_id}/recycle-decision")
+def decide_recycle_destination(
+    request: Request,
+    task_id: int,
+    body: RecycleDecisionRequest,
+    current_user: User = Depends(get_current_user),
+):
+    _require_restricted_task_admin(request, task_id, current_user)
+    try:
+        return request.app.state.service.task_service.decide_recycle_destination(
+            task_id, body.decision, actor_id=current_user.id, is_admin=current_user.role == "admin",
+            review_token=body.review_token,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Task not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -1848,15 +1874,37 @@ def validate(
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/plans/{plan_id}/execute")
-def execute(
+class PlanExecuteRequest(BaseModel):
+    recycle_destination: Literal["native", "quarantine"] | None = None
+
+
+@router.get("/plans/{plan_id}/recycle-preflight")
+def plan_recycle_preflight(
     request: Request,
     plan_id: int,
     current_user: User = Depends(get_current_user),
 ):
     _require_restricted_plan_admin(request, plan_id, current_user)
     try:
-        return request.app.state.service.enqueue_plan_execution(plan_id, user_id=current_user.id)
+        return request.app.state.service.plan_recycle_preflight(plan_id)
+    except KeyError as exc:
+        raise HTTPException(404, "plan not found") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/plans/{plan_id}/execute")
+def execute(
+    request: Request,
+    plan_id: int,
+    body: PlanExecuteRequest | None = None,
+    current_user: User = Depends(get_current_user),
+):
+    _require_restricted_plan_admin(request, plan_id, current_user)
+    try:
+        return request.app.state.service.enqueue_plan_execution(
+            plan_id, user_id=current_user.id, recycle_destination=body.recycle_destination if body else None,
+        )
     except PlanStaleError as exc:
         return JSONResponse(
             status_code=409,
@@ -2441,7 +2489,9 @@ def preview_workflow(
     payload: WorkflowPreviewRequest = Body(default_factory=WorkflowPreviewRequest),
     current_user: User = Depends(get_current_user),
 ):
-    return request.app.state.service.workflow_service.preview_workflow(workflow_id, payload)
+    return request.app.state.service.workflow_service.preview_workflow(
+        workflow_id, payload, actor_id=current_user.id,
+    )
 
 
 @router.post("/workflows/{workflow_id}/generate-plan", response_model=WorkflowGeneratePlanResponse, status_code=201)

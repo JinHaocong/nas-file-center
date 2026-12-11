@@ -8,17 +8,38 @@ class UnsafePathError(ValueError):
     pass
 
 
+NATIVE_RECYCLE_STAGE_PREFIX = ".nfc-native-recycle-"
+
+
+def is_native_recycle_stage(path: Path | str) -> bool:
+    """Identify the private namespace owned by pending native recycle actions."""
+    return any(part.casefold().startswith(NATIVE_RECYCLE_STAGE_PREFIX) for part in Path(path).parts)
+
+
+def _resolve_non_staged_path(path: Path | str) -> Path:
+    raw = Path(path).expanduser()
+    if is_native_recycle_stage(raw):
+        raise UnsafePathError(f"暂存目录正在等待极空间回收核对: {path}")
+    resolved = raw.resolve(strict=False)
+    if is_native_recycle_stage(resolved):
+        raise UnsafePathError(f"暂存目录正在等待极空间回收核对: {path}")
+    return resolved
+
+
 def _resolved_roots(roots: Iterable[Path | str]) -> list[Path]:
     return [Path(root).expanduser().resolve(strict=False) for root in roots]
 
 
 def is_path_allowed(path: Path | str, roots: Iterable[Path | str]) -> bool:
-    resolved = Path(path).expanduser().resolve(strict=False)
-    return any(resolved == root or resolved.is_relative_to(root) for root in _resolved_roots(roots))
+    try:
+        require_allowed_path(path, roots)
+    except UnsafePathError:
+        return False
+    return True
 
 
 def require_allowed_path(path: Path | str, roots: Iterable[Path | str]) -> Path:
-    resolved = Path(path).expanduser().resolve(strict=False)
+    resolved = _resolve_non_staged_path(path)
     allowed = _resolved_roots(roots)
     if not any(resolved == root or resolved.is_relative_to(root) for root in allowed):
         raise UnsafePathError(f"Path is outside configured roots: {path}")
@@ -34,9 +55,10 @@ def is_reserved_quarantine_path(path: Path | str, quarantine_root: Path | str | 
 
 
 def require_unreserved_path(path: Path | str, quarantine_root: Path | str | None) -> Path:
-    if is_reserved_quarantine_path(path, quarantine_root):
+    resolved = _resolve_non_staged_path(path)
+    if is_reserved_quarantine_path(resolved, quarantine_root):
         raise UnsafePathError(f"Access to reserved quarantine storage is blocked: {path}")
-    return Path(path).expanduser().resolve(strict=False)
+    return resolved
 
 
 def _preserves_existing_media_basename(
@@ -119,8 +141,7 @@ def validate_mutation_destination(
 
 
     parent_resolved = require_allowed_path(p.parent, roots)
-    if quarantine_root:
-        require_unreserved_path(parent_resolved / p.name, quarantine_root)
+    require_unreserved_path(parent_resolved / p.name, quarantine_root)
     filename = p.name
     if not filename or any(c in filename for c in "/\0"):
         raise ValueError(f"非法目标文件名: {filename}")

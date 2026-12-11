@@ -38,6 +38,7 @@ import {
   StorageOptimizationCapabilitiesResponse,
   StorageOptimizationCapabilityRequest,
 } from '../types/dedupe';
+import type { RecycleDestination, RecyclePreflight } from '../types/recycle';
 export { quarantineApi } from './quarantine';
 
 export const dashboardApi = {
@@ -184,8 +185,12 @@ export const plansApi = {
   }) => api.post<{ id: number; status: string; expected_changes: number }>('/api/plans', payload),
   freezePlan: (id: PlanId) => api.post<{ id: number; status: string }>(`/api/plans/${id}/freeze`),
   validatePlan: (id: PlanId) => api.post<Plan>(`/api/plans/${id}/validate`),
-  executePlan: (id: PlanId) =>
-    api.post<{ plan_id: number; work_job_id: number; status: string }>(`/api/plans/${id}/execute`),
+  /** Check the complete plan's recycle scope and current authorization. */
+  getRecyclePreflight: (id: PlanId) =>
+    api.get<RecyclePreflight>(`/api/plans/${id}/recycle-preflight`),
+  executePlan: (id: PlanId, destination?: RecycleDestination) =>
+    api.post<{ plan_id: PlanId; work_job_id: string | number; status: string }>(
+      `/api/plans/${id}/execute`, destination ? { recycle_destination: destination } : undefined),
   deletePlan: (id: PlanId) => api.delete<DeletePlanResponse>(`/api/plans/${id}`),
   clearHistory: (statuses: PlanHistoryStatus[]) =>
     api.post<ClearPlanHistoryResponse>('/api/plans/clear-history', { statuses }),

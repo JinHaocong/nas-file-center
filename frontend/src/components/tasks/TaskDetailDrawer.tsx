@@ -9,6 +9,7 @@ import { TaskActionBar } from './TaskActionBar';
 import { TaskDeleteButton } from './TaskDeleteButton';
 import { canKeepTaskSnapshot, TaskConnectionNotice, useTaskConnection } from './TaskConnectionNotice';
 import { MediaPackageRecoveryPanel } from './MediaPackageRecoveryPanel';
+import { TaskRecyclePanel } from '../recycle/TaskRecyclePanel';
 import { ConsoleButton } from '../ui/ConsoleButton';
 import { ConsoleIcon } from '../ui/ConsoleIcon';
 import { ConsoleOverflowActions } from '../ui/ConsoleOverflowActions';
@@ -19,6 +20,7 @@ import { StatusBadge } from '../ui/StatusBadge';
 import { tasksApi } from '../../api/tasks';
 import { useResponsive } from '../../hooks/useResponsive';
 import { formatDateTime, formatElapsed } from '../../utils/format';
+import { readTaskRecycle, taskRecycleBlocked, taskRecycleReview } from '../../utils/recycleState';
 import { sanitizeContext } from '../../utils/sanitize';
 import { sqliteIdText } from '../../utils/sqliteId';
 import { taskTypeLabel } from '../../utils/taskTypeLabel';
@@ -131,6 +133,7 @@ function MobileOrganizerReceipt({ task, directory, snapshotInterrupted, onDelete
 export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPending, onClose, onViewTask, returnFocusFallback, returnToFiles }) => {
   const { isMobile } = useResponsive();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [openedRecycleReview, setOpenedRecycleReview] = useState<string | null>(null);
   const logs = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const lastTaskId = useRef<TaskId | null>(null);
@@ -145,7 +148,8 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
     enabled: Boolean(taskId && open),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      const isActive = status === 'queued' || status === 'running' || status === 'cancel_requested';
+      const isActive = status === 'queued' || status === 'running' || status === 'cancel_requested' ||
+        (status === 'paused' && taskRecycleBlocked(readTaskRecycle(query.state.data?.checkpoint)));
       return isActive ? 3000 : false;
     },
   });
@@ -156,10 +160,20 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
   // The route carries the exact ID even when an older response represents it as a JSON number.
   const snapshot = failed ? undefined : data;
   const task = snapshot && visibleTaskId !== null ? { ...snapshot, id: visibleTaskId } : snapshot;
+  const recycle = readTaskRecycle(task?.checkpoint);
+  const recycleBlocked = taskRecycleBlocked(recycle);
+  const recycleReview = task?.status === 'paused' ? taskRecycleReview(recycle) : null;
+  const recycleReviewToken = recycleReview?.token;
+  const reviewingRecycle = Boolean(open && recycleReviewToken && recycleReviewToken === openedRecycleReview);
+  const stagedRecycles = recycle?.staged_recycle_count ?? recycle?.renamed_directory_count ?? 0;
+  const checkpoint = Object.fromEntries(Object.entries(task?.checkpoint ?? {}).filter(([key]) => key !== 'recycle'));
   useLayoutEffect(() => {
     if (!open) return;
     content.current?.closest<HTMLElement>('.nfc-v2-sheet-body')?.scrollTo({ top: 0, behavior: 'instant' });
   }, [open, task?.id]);
+  useLayoutEffect(() => {
+    setOpenedRecycleReview(null);
+  }, [open, task?.id, recycleReviewToken, recycleReview?.action, recycleReview?.path]);
 
   const sourceLink = task && taskSourceLink(task);
   const originalTaskId = sqliteIdText(task?.retry_of);
@@ -178,8 +192,11 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
     if (!open || !mobileReceipt) setConfirmOpen(false);
   }, [open, mobileReceipt, task?.id]);
   const relatedSourceLink = organizerResult ? null : sourceLink;
-  const hasRelatedActions = relatedSourceLink || (mobileReceipt && returnToFiles) || canOrganizeCopy || (originalTaskId && onViewTask);
+  const hasRelatedActions = relatedSourceLink || (mobileReceipt && returnToFiles) || canOrganizeCopy ||
+    recycleReviewToken || (originalTaskId && onViewTask);
   const DetailSections = mobileReceipt ? 'details' : 'div';
+  const overview = task && <TaskRunOverview key={task.id} task={task}
+    open={open} snapshotAt={snapshotInterrupted ? dataUpdatedAt : undefined} />;
 
   return (
     <ConsoleSheet open={open} onClose={onClose}
@@ -189,7 +206,7 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
       className={'nfc-task-detail-drawer nfc-reading-sheet' + (returnToFiles ? ' nfc-task-workspace-return' : '') +
         (mobileReceipt ? ' nfc-task-mobile-receipt-sheet' : '')}
       mobileDetents={mobileReceipt}
-      covered={mobileReceipt && confirmOpen}
+      covered={mobileReceipt && confirmOpen || reviewingRecycle}
       focusSheetOnOpen={isMobile}
       footer={<>
         {returnToFiles && !mobileReceipt ? <Link className="nfc-console-button nfc-console-button-secondary"
@@ -204,6 +221,10 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
           <ConsoleIcon name="arrow-right" size={16} />查看整理结果
         </Link>}
         {hasRelatedActions && <ConsoleOverflowActions key={task?.id}>{close => <>
+          {recycleReviewToken && <ConsoleButton variant="ghost" disabled={snapshotInterrupted} onClick={() => {
+            close(true);
+            setOpenedRecycleReview(recycleReviewToken);
+          }}>{recycleReview?.action === 'recover_staging' ? '核对暂存位置' : '核对回收结果'}</ConsoleButton>}
           {relatedSourceLink && <Link className="nfc-console-button nfc-console-button-ghost" to={relatedSourceLink.href}
             state={returnToFiles ? { fileWorkspaceReturn: returnToFiles } : undefined}
             onClick={() => close()}>{relatedSourceLink.label}</Link>}
@@ -263,14 +284,19 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
             </div>
           )}
 
-          <TaskRunOverview key={task.id} task={task} open={open} snapshotAt={snapshotInterrupted ? dataUpdatedAt : undefined} />
+          {recycle ? <div className="nfc-recycle-run">
+            <TaskRecyclePanel key={task.id} taskId={task.id} taskStatus={task.status}
+              state={recycle} disabled={snapshotInterrupted || Boolean(listActionPending)}
+              reviewOpen={reviewingRecycle} onReviewOpenChange={next => { if (!next) setOpenedRecycleReview(null); }} />
+            {overview}
+          </div> : overview}
 
           <section className="nfc-overlay-section nfc-v2-task-commands">
             <header className="nfc-overlay-section-header">
               <div><h3>任务操作</h3></div>
             </header>
-            <TaskActionBar key={task.id} task={task} onViewTask={onViewTask}
-              listActionPending={listActionPending || snapshotInterrupted} />
+            {!recycleBlocked && <TaskActionBar key={task.id} task={task} onViewTask={onViewTask}
+              listActionPending={listActionPending || snapshotInterrupted} />}
             <div className="nfc-task-evidence-links">
               {originalTaskId && !onViewTask && <span>原任务 #{originalTaskId}</span>}
               {!mobileReceipt && getTaskDeleteAvailability(task).enabled &&
@@ -325,8 +351,12 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
               <div><h3>执行上下文</h3></div>
             </header>
             <div className="nfc-v2-task-context-stack">
-              <ContextDetails title="断点恢复快照" data={task.checkpoint} emptyLabel="无断点数据" />
+              <ContextDetails title="断点恢复快照" data={checkpoint} emptyLabel="无断点数据" />
               <ContextDetails title="任务参数状态" data={task.payload} emptyLabel="无参数状态数据" />
+              {stagedRecycles > 0 && <details className="nfc-v2-task-context">
+                <summary>极空间回收站恢复说明</summary>
+                <p>回收站中可能显示临时名称。恢复后，可按来源计划操作日志中的执行前路径改回原名。</p>
+              </details>}
             </div>
           </section>
 

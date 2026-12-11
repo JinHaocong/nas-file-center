@@ -1109,6 +1109,7 @@ test('a large assignment plan ID stays exact through detail, freeze, validate an
     }
     reads.push(url);
     if (url === '/api/settings') return Response.json({ allow_mutation: true });
+    if (url === `${endpoint}/recycle-preflight`) return Response.json({ status: 'not_applicable', count: 0 });
     if (url.startsWith(`${endpoint}/operation-journal?`)) {
       return Response.json({ items: [], total: 0, page: 1, page_size: 1 });
     }
@@ -1134,8 +1135,13 @@ test('a large assignment plan ID stays exact through detail, freeze, validate an
     assert.ok(action && !action.props.disabled, label);
     await act(async () => { action.props.onClick(); await settle(); });
   }
-  const confirmation = view.root.findAllByType(ConsoleConfirmDialog).find(dialog => dialog.props.open);
+  let confirmation = view.root.findAllByType(ConsoleConfirmDialog).find(dialog => dialog.props.open);
+  for (let attempt = 0; attempt < 30 && confirmation?.props.disabled; attempt++) {
+    await act(settle);
+    confirmation = view.root.findAllByType(ConsoleConfirmDialog).find(dialog => dialog.props.open);
+  }
   assert.ok(confirmation && !confirmation.props.disabled);
+  assert.ok(reads.includes(`${endpoint}/recycle-preflight`));
   const identityLine = confirmation.props.description.props.children[0];
   assert.match(React.Children.toArray(identityLine.props.children).join(''), /9007199254740993/);
   await act(async () => { confirmation.props.onConfirm(); await settle(); });

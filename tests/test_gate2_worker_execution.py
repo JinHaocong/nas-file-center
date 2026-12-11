@@ -91,7 +91,7 @@ def test_worker_executes_batch_plan_and_writes_journal(tmp_path: Path):
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    enqueue_res = client.post(f"/api/plans/{plan.id}/execute")
+    enqueue_res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"})
     assert enqueue_res.status_code == 200
     job_id = enqueue_res.json()["work_job_id"]
 
@@ -138,14 +138,14 @@ def test_worker_executes_batch_plan_and_writes_journal(tmp_path: Path):
         # Rename journal
         assert journals[0].operation == "rename"
         assert journals[0].sequence == 1
-        assert journals[0].task_id == job_id
+        assert str(journals[0].task_id) == job_id
         after0 = json.loads(journals[0].after_json)
         assert after0["path"] == str(target1)
 
         # Quarantine journal
         assert journals[1].operation == "quarantine"
         assert journals[1].sequence == 2
-        assert journals[1].task_id == job_id
+        assert str(journals[1].task_id) == job_id
         after1 = json.loads(journals[1].after_json)
         assert after1["quarantine_path"] == q_entry.quarantine_path
 

@@ -163,7 +163,7 @@ def test_quarantine_hash_runs_without_sqlite_write_transaction(tmp_path: Path, m
     service.freeze_plan(plan.id)
     service.validate_plan(plan.id)
 
-    enqueue_res = client.post(f"/api/plans/{plan.id}/execute", headers={"Origin": "http://testserver"})
+    enqueue_res = client.post(f"/api/plans/{plan.id}/execute", json={"recycle_destination": "quarantine"}, headers={"Origin": "http://testserver"})
     assert enqueue_res.status_code == 200
     job_id = enqueue_res.json()["work_job_id"]
 
@@ -187,6 +187,9 @@ def test_quarantine_hash_runs_without_sqlite_write_transaction(tmp_path: Path, m
 
     with service.SessionLocal() as session:
         job = session.get(WorkJob, job_id)
+        job.status = "running"
+        job.started_at = utcnow()
+        session.commit()
 
     context = JobContext(engine=service.engine, session_factory=service.SessionLocal, job_id=job_id, worker_id=worker_id)
     handler = get_handler(job.kind)

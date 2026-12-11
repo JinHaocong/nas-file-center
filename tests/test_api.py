@@ -149,7 +149,7 @@ def test_quarantine_plan_executes_when_mutation_enabled(tmp_path):
     plan_id = created.json()["id"]
     client.post(f"/api/plans/{plan_id}/freeze")
     client.post(f"/api/plans/{plan_id}/validate")
-    executed = client.post(f"/api/plans/{plan_id}/execute")
+    executed = client.post(f"/api/plans/{plan_id}/execute", json={"recycle_destination": "quarantine"})
     assert executed.status_code == 200
     assert executed.json()["status"] == "queued"
     from app.worker import process_work_job

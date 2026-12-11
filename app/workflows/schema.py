@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from typing import Annotated, Any, Literal, Union
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from app.filters.schema import FilterNode
 from app.organizers.advanced_rules import OrganizerAdvancedRules, normalize_advanced_rules
@@ -419,12 +419,25 @@ class WorkflowRevisionCleanupResult(BaseModel):
     deleted_revisions: list[int]
 
 
+def _validate_workflow_index_job_id(value: str) -> str:
+    """Keep the exact SQLite task identifier across the HTTP boundary."""
+    if len(value) == 19 and value > "9223372036854775807":
+        raise ValueError("无效的索引任务编号")
+    return value
+
+
+ExactWorkflowIndexJobId = Annotated[
+    str, Field(strict=True, pattern=r"^[1-9][0-9]{0,18}$"), AfterValidator(_validate_workflow_index_job_id),
+]
+
+
 class WorkflowPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int | None = Field(default=None, ge=1)
     runtime_inputs: WorkflowRunInputs | None = None
     root_ids: list[int] | None = None
     utility_directory: str | None = Field(default=None, min_length=1, max_length=4096, strict=True)
+    utility_index_job_id: ExactWorkflowIndexJobId | None = None
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=500)
     only_changed: bool = False

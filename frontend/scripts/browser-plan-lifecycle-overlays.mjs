@@ -95,6 +95,7 @@ function getFixture(url) {
     const id = Number(url.searchParams.get('visual_plan_id') || '103');
     return { allow_mutation: id !== 105, allow_delete: false, safe_mode: id === 105 };
   }
+  if (/^\/api\/plans\/\d+\/recycle-preflight$/.test(path)) return { status: 'available', count: 1 };
   const match = /^\/api\/plans\/(\d+)(?:\/(operation-journal))?$/.exec(path);
   if (match) {
     const id = Number(match[1]);
@@ -241,9 +242,10 @@ try {
         await goto(103);
         await page.getByRole('button', { name: '执行计划 (Execute)' }).click();
         await confirm.waitFor({ state: 'visible' });
+        await confirm.getByRole('heading', { name: '确认移入极空间回收站？' }).waitFor();
         await assertPortal(page, theme.effective, width, 'confirm',
           '.nfc-v2-confirm-dialog', 'Execute confirmation ' + label);
-        assert.ok((await confirm.innerText()).includes('Worker'));
+        assert.ok((await confirm.innerText()).includes('授权可用。处理后可在极空间回收站恢复。'));
         assert.equal(await confirm.getByRole('button', { name: '确认执行' }).isEnabled(), true,
           'Confirm UI enabled but NEVER clicked');
         await page.screenshot({ path: resolve(OUT, 'ready-execute-' + label + '.png') });
