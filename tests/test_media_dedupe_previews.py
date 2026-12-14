@@ -193,3 +193,45 @@ def test_bad_ranges_and_replaced_video(movie):
     new.write_bytes(path.read_bytes())
     os.replace(new, path)
     assert client.get("/review", headers={"Range": "bytes=0-1"}).status_code == 409
+
+
+def test_metadata_changes_require_a_new_digest_but_not_a_new_scan(movie, review, monkeypatch):
+    path, client = movie
+    _, file, _ = review
+    raw = path.read_bytes()
+    original = path.stat()
+    # Simulate an earlier snapshot even if the filesystem timestamps are coarse.
+    file["ctime_ns"] -= 1
+    reads = []
+    pread = os.pread
+
+    def count(fd, size, offset):
+        reads.append(size)
+        return pread(fd, size, offset)
+
+    monkeypatch.setattr(os, "pread", count)
+    response = client.get("/review", headers={"Range": "bytes=0-1"})
+    assert response.status_code == 206 and response.content == raw[:2]
+    assert sum(reads) == len(raw) + 2
+    reads.clear()
+    assert client.get("/review", headers={"Range": "bytes=7-17"}).content == raw[7:18]
+    assert reads == [11]
+    # An in-place edit can preserve the inode, size and mtime. Do not reuse
+    # the earlier validation for a different ctime.
+    path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert client.get("/review", headers={"Range": "bytes=0-1"}).status_code == 409
+    assert client.get("/review?thumbnail=true").status_code == 409
+
+
+def test_video_poster_reuses_decode_while_checking_snapshot_on_every_request(movie, monkeypatch):
+    from app.media_dedupe import fingerprints
+
+    path, client = movie
+    url = "/review?thumbnail=true"
+    first = client.get(url)
+    assert first.status_code == 200
+    monkeypatch.setattr(fingerprints, "_run", lambda *a, **k: pytest.fail("decoded the same poster twice"))
+    assert client.get(url).content == first.content
+    path.unlink()
+    assert client.get(url).status_code == 409

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Check, Pause, Play } from 'lucide-react';
 
 import type { Entry, Group } from '../../api/mediaDedupe';
 import { letter } from './reviewModel';
+import { onPreviewVisibility, useVideoSource } from './videoSource';
 
 export function stamp(seconds: number) {
   const ticks = Math.max(0, Math.round(seconds * 100));
@@ -19,126 +20,240 @@ export function timeline(left: number, right: number, offset: number) {
   return { start, end, clamp: (time: number) => Math.max(start, Math.min(end, time)) };
 }
 
+/** The details dialog is opened explicitly. Leave loading to the native play control. */
+export function SingleVideo({ url, entry }: { url: string; entry: Entry }) {
+  const [error, setError] = useState('');
+  const track = useVideoSource(url, fail);
+  function fail(message: string) {
+    track.release();
+    setError(message);
+  }
+  function enable() {
+    const video = track.ref.current;
+    if (video && !video.hasAttribute('src')) video.src = url;
+    setError('');
+  }
+  useLayoutEffect(() => {
+    enable();
+    return onPreviewVisibility(() => track.release(), enable);
+  }, [url]);
+  return <>
+    <video ref={track.ref} controls playsInline preload="none" poster={entry.thumbnail_url}
+      aria-label={entry.motion_name || entry.name}
+      onPlay={track.watch} onPlaying={track.progress} onWaiting={track.watch}
+      onSeeking={track.watch} onSeeked={track.progress} onPause={track.clear}
+      onError={({ currentTarget }) => {
+        if (track.current(currentTarget)) fail('无法读取视频，请检查文件或浏览器的格式支持。');
+      }} />
+    {error && <p role="alert" className="md-note is-warn">
+      {error}<button onClick={enable}>重新加载</button>
+    </p>}
+  </>;
+}
+
 interface VideoProps {
   group: Group;
   focus: number;
   setFocus: (index: number) => void;
 }
 
-export function VideoPreview({ group, focus, setFocus }: VideoProps) {
+export function VideoPreview(props: VideoProps) {
+  const { group, focus } = props;
   const [align, setAlign] = useState(true);
-  const [playing, setPlaying] = useState(false);
-  const [error, setError] = useState('');
-  const [position, setPosition] = useState(1.6);
-  const [durations, setDurations] = useState<Record<string, number>>({});
-  const tracks = useRef<Array<HTMLVideoElement | null>>([]);
-  const generation = useRef(0);
+  // Both tracks are replaced together, including when focus changes from the versions table.
+  const key = JSON.stringify([group.id, group.versions[0].id, group.versions[focus].id]);
+  return <VideoPair key={key} {...props} align={align} setAlign={setAlign} />;
+}
+
+function VideoPair({ group, focus, setFocus, align, setAlign }: VideoProps & {
+  align: boolean; setAlign: (next: boolean) => void;
+}) {
   const first = group.versions[0];
   const second = group.versions[focus];
-  const offset = align ? second.offset : 0;
-  const duration = (entry: Entry) => durations[entry.id] ?? entry.duration ?? 0;
   const src = (entry: Entry) => group.kind === 'live' ? entry.motion_url : entry.preview_url;
-  const { start, end, clamp } = timeline(duration(first), duration(second), offset);
-  const ready = durations[first.id] > 0 && durations[second.id] > 0;
-  const playable = ready && end > start;
+  const offset = align ? second.offset : 0;
   const unavailable = !src(first) || !src(second);
+  const [durations, setDurations] = useState([first.duration ?? 0, second.duration ?? 0]);
+  const { start, end, clamp } = timeline(durations[0], durations[1], offset);
+  const ready = durations.every(duration => duration > 0);
+  const playable = ready && end > start;
+  const [position, setPosition] = useState(() => playable && end < 1.6 ? (start + end) / 2 : Math.max(start, 1.6));
+  const cursor = useRef(position);
+  const [playing, setPlaying] = useState(false);
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  const seekTimer = useRef<ReturnType<typeof setTimeout>>();
+  const lastCorrection = useRef(0);
+  const left = useVideoSource(src(first), stop);
+  const right = useVideoSource(src(second), stop);
+  const tracks = [left, right];
 
-  function seek(time: number) {
-    const next = clamp(time);
-    setPosition(next);
-    tracks.current.forEach((track, i) => {
-      if (track && track.readyState >= 1) track.currentTime = next - (i ? offset : 0);
-    });
+  function move(time: number) {
+    cursor.current = time;
+    setPosition(time);
+  }
+
+  function cancelSeek() {
+    clearTimeout(seekTimer.current);
+    seekTimer.current = undefined;
+  }
+
+  function stop(message = '') {
+    generation.current++;
+    cancelSeek();
+    tracks.forEach(track => track.release());
+    setPlaying(false);
+    setError(message);
   }
 
   function pause() {
+    cancelSeek();
     generation.current++;
-    tracks.current.forEach(track => track?.pause());
+    tracks.forEach(track => {
+      track.clear();
+      track.ref.current?.pause();
+    });
     setPlaying(false);
+  }
+
+  useLayoutEffect(() => {
+    const detach = onPreviewVisibility(() => stop());
+    return () => {
+      generation.current++;
+      cancelSeek();
+      detach();
+    };
+  }, []);
+
+  /** Seek only after metadata arrives. Reassigning an unchanged time can start another Range. */
+  function positionTrack(video: HTMLVideoElement, index: number, delta = offset) {
+    if (video.readyState < 1) return;
+    const target = Math.max(0, Math.min(video.duration, cursor.current - (index ? delta : 0)));
+    if (Math.abs(video.currentTime - target) < .02) return;
+    video.currentTime = target;
+    tracks[index].watch();
+  }
+
+  function open(index: number) {
+    const video = tracks[index].attach();
+    if (!video) throw new Error('预览不可用');
+    if (video.readyState < 1) tracks[index].watch();
+    else positionTrack(video, index);
+    return video;
+  }
+
+  function commitSeek() {
+    if (seekTimer.current === undefined) return;
+    cancelSeek();
+    setError('');
+    try {
+      tracks.forEach((_, i) => open(i));
+    } catch {
+      stop('无法定位视频，请重新播放。');
+    }
+  }
+
+  function drag(time: number) {
+    move(clamp(time));
+    cancelSeek();
+    seekTimer.current = setTimeout(commitSeek, 180);
   }
 
   async function toggle() {
     if (playing) return pause();
-    if (!playable) return;
+    if (unavailable || (ready && !playable)) return;
+    cancelSeek();
+    if (playable && cursor.current >= end - .03) move(start);
     const token = ++generation.current;
-    if (position >= end - 0.03) seek(start);
-    setPlaying(true);
     setError('');
+    setPlaying(true);
     try {
-      await Promise.all(tracks.current.map(track => track?.play()));
+      // iOS needs both play() calls in the gesture itself, before any await or effect.
+      const players = [open(0), open(1)];
+      tracks.forEach(track => track.watch());
+      await Promise.all(players.map(video => video.play()));
     } catch {
-      if (token === generation.current) {
-        pause();
-        setError('无法同步播放，请检查文件或浏览器的格式支持。');
-      }
+      if (token === generation.current) stop('无法同步播放，请检查文件或浏览器的格式支持。');
     }
   }
 
-  useEffect(() => {
+  function toggleAlign() {
+    cancelSeek();
     pause();
-    if (playable) seek(position > end && position === 1.6 ? (start + end) / 2 : position);
-    return () => { generation.current++; };
-  }, [focus, align, playable, start, end]);
+    const delta = align ? 0 : second.offset;
+    const next = timeline(durations[0], durations[1], delta);
+    setAlign(!align);
+    if (!ready || next.start >= next.end) return;
+    move(next.clamp(cursor.current));
+    tracks.forEach((track, i) => {
+      const video = track.ref.current;
+      if (video && track.current(video)) positionTrack(video, i, delta);
+    });
+  }
 
-  useEffect(() => { setError(''); }, [focus]);
-
-  useEffect(() => {
-    if (!playing) return;
-    let frame: number;
-    function sync() {
-      const [master, other] = tracks.current;
-      if (!master || !other) return;
-      if (master.currentTime >= end || master.ended || other.ended) {
-        pause();
-        seek(end);
-        return;
-      }
-      if (!master.seeking && !other.seeking && !master.paused && !other.paused) {
-        const expected = Math.max(0, master.currentTime - offset);
-        if (Math.abs(other.currentTime - expected) > .065) other.currentTime = expected;
-        setPosition(master.currentTime);
-      }
-      frame = requestAnimationFrame(sync);
+  /** Use native progress events, avoiding a new correction on every animation frame. */
+  function sync() {
+    const master = left.ref.current;
+    const other = right.ref.current;
+    if (!playing || !master || !other || master.paused || master.seeking || seekTimer.current !== undefined) return;
+    if (master.currentTime >= end && playable) {
+      pause();
+      move(end);
+      return;
     }
-    frame = requestAnimationFrame(sync);
-    return () => cancelAnimationFrame(frame);
-  }, [playing, end, offset]);
+    move(master.currentTime);
+    if (other.paused || other.seeking || master.readyState < 3 || other.readyState < 3) return;
+    const now = performance.now();
+    if (now - lastCorrection.current >= 600 && Math.abs(other.currentTime + offset - master.currentTime) > .08) {
+      lastCorrection.current = now;
+      positionTrack(other, 1);
+    }
+  }
 
   return <div className="md-preview md-video">
     <div className="md-photo-bar">
       <div className="md-options" role="group" aria-label="视频对比版本">
         {group.versions.slice(1).map((entry, i) => <button key={entry.id} aria-pressed={focus === i + 1}
-          onClick={() => { pause(); setError(''); setFocus(i + 1); }}>A 对比 {letter(i + 1)}</button>)}
+          onClick={() => setFocus(i + 1)}>A 对比 {letter(i + 1)}</button>)}
       </div>
-      <button className="md-align" aria-pressed={align} onClick={() => setAlign(!align)}>
+      <button className="md-align" aria-pressed={align} onClick={toggleAlign}>
         <span className="md-tick">{align && <Check size={12} />}</span>
         {offset ? '已对齐 ' + Math.abs(offset).toFixed(2) + ' 秒' : '自动对齐'}
       </button>
     </div>
     <div className="md-video-row">
       {[first, second].map((entry, i) => <div className="md-frame" key={entry.id}>
-        <video ref={track => { tracks.current[i] = track; }} src={src(entry) || undefined}
-          aria-label={entry.motion_name || entry.name} playsInline muted preload="auto" poster={entry.thumbnail_url}
-          onLoadedMetadata={event => {
-            const length = event.currentTarget.duration;
-            if (Number.isFinite(length) && length > 0) {
-              // Switching back to a cached duration still creates a fresh video element.
-              event.currentTarget.currentTime = Math.min(length, Math.max(0, position - (i ? offset : 0)));
-              setDurations(previous => ({ ...previous, [entry.id]: length }));
-            } else setError('无法读取视频时长。');
+        <video ref={tracks[i].ref} aria-label={entry.motion_name || entry.name}
+          playsInline muted preload="none" poster={entry.thumbnail_url}
+          onLoadedMetadata={({ currentTarget: video }) => {
+            if (!tracks[i].current(video)) return;
+            const length = video.duration;
+            if (!Number.isFinite(length) || length <= 0) return stop('无法读取视频时长。');
+            setDurations(previous => previous.map((old, j) => i === j ? length : old));
+            if (seekTimer.current === undefined) positionTrack(video, i);
           }}
-          onEnded={() => { pause(); setPosition(end); }}
-          onError={() => { pause(); setError('无法读取 ' + entry.name + '，文件可能已变化或浏览器不支持此格式。'); }} />
+          onWaiting={tracks[i].watch}
+          onPlaying={tracks[i].progress}
+          onSeeked={tracks[i].progress}
+          onLoadedData={tracks[i].progress}
+          onTimeUpdate={i === 0 ? sync : undefined}
+          onEnded={({ currentTarget }) => {
+            if (tracks[i].current(currentTarget)) { pause(); move(end); }
+          }}
+          onError={({ currentTarget }) => {
+            if (tracks[i].current(currentTarget)) stop('无法读取 ' + entry.name + '，文件可能已变化或浏览器不支持此格式。');
+          }} />
         <span className="md-frame-tag">{letter(i ? focus : 0)}</span>
       </div>)}
     </div>
     <div className="md-playbar">
-      <button aria-label={playing ? '暂停播放' : '同步播放'} onClick={toggle} disabled={!playable || unavailable}>
-        {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
+      <button aria-label={playing ? '暂停播放' : '同步播放'} onClick={toggle} disabled={(ready && !playable) || unavailable}>
+        {playing ? <Pause size={16} /> : <Play size={16} />}
       </button>
       <time>{stamp(clamp(position))}</time>
       <input aria-label="同步播放进度" type="range" min={start} max={Math.max(start, end)} step=".01"
-        disabled={!playable || unavailable} value={clamp(position)} onChange={event => seek(event.target.valueAsNumber)} />
+        disabled={!playable || unavailable} value={clamp(position)} onPointerUp={commitSeek}
+        onKeyUp={commitSeek} onBlur={commitSeek} onChange={event => drag(event.target.valueAsNumber)} />
       <time>{stamp(end)}</time>
     </div>
     {(error || unavailable || (ready && !playable)) && <p role="alert" className="md-note is-warn">

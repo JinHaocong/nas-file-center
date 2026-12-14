@@ -45,11 +45,9 @@ function ThumbnailIcon({ kind }: { kind: ThumbnailKind }) {
   return <ConsoleIcon name={kind === 'directory' ? 'folder' : 'file-text'} size={19} />;
 }
 
-/** Load only a visible entry and release both queued work and object URLs on navigation. */
-function VisibleThumbnail({ url, kind, size, inspectorCover }: {
-  url: string; kind: ThumbnailKind; size: ThumbnailSize; inspectorCover: boolean;
-}) {
-  const ref = useRef<HTMLSpanElement>(null);
+/** File browsing and dedupe review share a two-request budget for visible covers. */
+function useVisibleThumbnail<T extends HTMLElement>(url: string, inspectorCover = false) {
+  const ref = useRef<T>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const [visible, setVisible] = useState(false);
   const [image, setImage] = useState('');
@@ -75,6 +73,11 @@ function VisibleThumbnail({ url, kind, size, inspectorCover }: {
     let objectUrl = '';
     /** Publish the blob only when the inspector can paint the decoded image. */
     async function load() {
+      const deadline = setTimeout(() => {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        setFailed(true);
+      }, 15_000);
       try {
         const response = await requestResponse(url, { credentials: 'same-origin', signal: controller.signal });
         if (!response.ok || !response.headers.get('content-type')?.startsWith('image/jpeg')) {
@@ -94,6 +97,8 @@ function VisibleThumbnail({ url, kind, size, inspectorCover }: {
         setImage(objectUrl);
       } catch {
         if (!controller.signal.aborted) setFailed(true);
+      } finally {
+        clearTimeout(deadline);
       }
     }
     /** Share the same request limit as list and grid thumbnails. */
@@ -112,10 +117,31 @@ function VisibleThumbnail({ url, kind, size, inspectorCover }: {
     };
   }, [url, visible, failed, inspectorCover]);
 
+  return { ref, image, failed, onError: () => setFailed(true) };
+}
+
+/** Render a protected scan thumbnail without preloading an entire results page on iOS. */
+function VisibleReviewThumbnail({ url }: { url: string }) {
+  const { ref, image, onError } = useVisibleThumbnail<HTMLImageElement>(url);
+  return <img ref={ref} src={image || undefined} alt="" decoding="async" onError={onError} />;
+}
+
+export function ReviewThumbnail({ url }: { url: string }) {
+  // Offline examples and static demo assets do not go through the NAS transport.
+  if (!url.startsWith('/api/media-dedupe/') || typeof IntersectionObserver === 'undefined') {
+    return <img src={url} alt="" loading="lazy" />;
+  }
+  return <VisibleReviewThumbnail key={url} url={url} />;
+}
+
+function VisibleThumbnail({ url, kind, size, inspectorCover }: {
+  url: string; kind: ThumbnailKind; size: ThumbnailSize; inspectorCover: boolean;
+}) {
+  const { ref, image, failed, onError } = useVisibleThumbnail<HTMLSpanElement>(url, inspectorCover);
   return (
     <span ref={ref} className={`nfc-media-thumbnail is-${size}${failed ? ' is-unavailable' : ''}`}
       data-inspector-cover={inspectorCover || undefined} aria-hidden="true">
-      {image ? <img src={image} alt="" decoding="async" draggable={false} onError={() => setFailed(true)} />
+      {image ? <img src={image} alt="" decoding="async" draggable={false} onError={onError} />
         : inspectorCover ? <>
           <ConsoleIcon name={failed ? 'image-off' : 'image'} size={27} />
           <span className="nfc-file-workspace-cover-status">

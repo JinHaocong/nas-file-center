@@ -12,10 +12,49 @@ import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
 import { DirectoryShelf } from '../src/pages/Dashboard/DirectoryShelf';
 import type { RecentPath } from '../src/types';
 
-import { MediaThumbnail, ThumbnailSwitch } from '../src/components/ui/MediaThumbnail';
+import { MediaThumbnail, ReviewThumbnail, ThumbnailSwitch } from '../src/components/ui/MediaThumbnail';
 import { DisplayPreferencesProvider } from '../src/contexts/DisplayPreferencesContext';
 
 const storageKey = 'nfc_show_media_thumbnails';
+
+test('a long media review fetches only the visible covers and cancels them when switching views', async t => {
+  const observers = new Set<(visible: boolean) => void>();
+  class Visibility {
+    readonly notify: (visible: boolean) => void;
+    constructor(callback: (items: Array<{ isIntersecting: boolean }>) => void) {
+      this.notify = visible => callback([{ isIntersecting: visible }]);
+    }
+    observe() { observers.add(this.notify); }
+    disconnect() { observers.delete(this.notify); }
+  }
+  Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: Visibility });
+  const requests: AbortSignal[] = [];
+  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
+    assert.match(url, /^\/api\/media-dedupe\/.+\/thumbnail$/);
+    const signal = options.signal!;
+    requests.push(signal);
+    return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled'))));
+  });
+  let view!: ReactTestRenderer;
+  t.after(() => { Reflect.deleteProperty(globalThis, 'IntersectionObserver'); });
+  act(() => {
+    view = TestRenderer.create(<>{Array.from({ length: 50 }, (_, i) =>
+      <ReviewThumbnail key={i} url={'/api/media-dedupe/scans/496/' + i + '/thumbnail'} />)}</>,
+    { createNodeMock: () => ({}) });
+  });
+  assert.equal(requests.length, 0);
+  assert.equal(observers.size, 50);
+  const visible = [...observers].slice(0, 7);
+  act(() => visible.forEach(show => show(true)));
+  assert.equal(requests.length, 2);
+  await act(async () => { visible[0](false); });
+  assert.equal(requests.length, 3);
+  assert.ok(requests[0].aborted);
+  await act(async () => { view.unmount(); });
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every(signal => signal.aborted));
+  assert.equal(observers.size, 0);
+});
 
 /** Exercise the provider and thumbnail consumers using a controllable visible viewport. */
 test('one preference governs every view, cancels in-flight work, persists and follows other tabs', async t => {

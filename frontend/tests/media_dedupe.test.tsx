@@ -14,7 +14,7 @@ import { Compare } from '../src/pages/MediaDedupe/Compare';
 import { ResultsWorkspace } from '../src/pages/MediaDedupe/ResultsWorkspace';
 import { difference, projection } from '../src/pages/MediaDedupe/difference';
 import { chooseKeeper, initialChoice, planSummary, validChoice } from '../src/pages/MediaDedupe/reviewModel';
-import { VideoPreview, stamp, timeline } from '../src/pages/MediaDedupe/VideoPreview';
+import { SingleVideo, VideoPreview, stamp, timeline } from '../src/pages/MediaDedupe/VideoPreview';
 
 const scanId = '9223372036854775806';
 const base = '/api/media-dedupe/scans/' + scanId;
@@ -121,33 +121,184 @@ test('switching videos shows evidence for the visible pair without mixing in a w
   assert.equal(view.root.findByProps({ 'data-action': 'add' }).props.disabled, true);
 });
 
-test('dragging and toggling alignment seeks both actual video elements', t => {
+class MockVideo {
+  src = '';
+  preloads = 0;
+  plays = 0;
+  paused = true;
+  readyState = 0;
+  duration = 0;
+  time = 0;
+  seeks: number[] = [];
+  get currentTime() { return this.time; }
+  set currentTime(time: number) { this.time = time; this.seeks.push(time); }
+  hasAttribute(key: string) { return key === 'src' && Boolean(this.src); }
+  removeAttribute(key: string) { if (key === 'src') this.src = ''; }
+  load() { this.preloads++; this.readyState = 0; }
+  play() { this.plays++; this.paused = false; return Promise.resolve(); }
+  pause() { this.paused = true; }
+}
+
+function videoPair(t: test.TestContext) {
   const g = group();
   g.kind = 'video';
+  g.versions[0].duration = 5;
+  g.versions[1].duration = 4;
   g.versions.push({ ...file('C'), offset: .4, duration: 3 });
-  const players = new Map<string, { currentTime: number; readyState: number; pause: () => void }>();
+  const players: MockVideo[] = [];
   let view!: ReactTestRenderer;
-  act(() => {
-    view = TestRenderer.create(<VideoPreview group={g} focus={2} setFocus={() => {}} />, {
-      createNodeMock(node) {
-        if (node.type !== 'video') return null;
-        const key = node.props.src;
-        if (!players.has(key)) players.set(key, { currentTime: 0, readyState: 1, pause() {} });
-        return players.get(key);
-      },
+  function render(focus: number) {
+    const content = <VideoPreview group={g} focus={focus} setFocus={() => {}} />;
+    act(() => {
+      if (view) return view.update(content);
+      view = TestRenderer.create(content, {
+        createNodeMock(node) {
+          if (node.type !== 'video') return null;
+          const player = new MockVideo();
+          player.src = node.props.src ?? '';
+          players.push(player);
+          return player;
+        },
+      });
+    });
+  }
+  render(2);
+  t.after(() => act(() => view.unmount()));
+  const play = () => act(() => { view.root.findByProps({ 'aria-label': '同步播放' }).props.onClick(); });
+  const metadata = () => act(() => {
+    view.root.findAllByType('video').forEach((video, i) => {
+      const player = players.slice(-2)[i];
+      player.duration = i === 0 ? 5 : 3;
+      player.readyState = 3;
+      video.props.onLoadedMetadata({ currentTarget: player });
     });
   });
-  t.after(() => act(() => view.unmount()));
-  act(() => {
-    view.root.findAllByType('video').forEach((video, index) =>
-      video.props.onLoadedMetadata({ currentTarget: { duration: index === 0 ? 5 : 3 } }));
-  });
+  return { g, players, view, render, play, metadata };
+}
+
+test('mounting and rapidly changing groups and versions only renders posters until the first gesture', t => {
+  const { g, players, view, render, play, metadata } = videoPair(t);
+  for (const i of [1, 2, 1, 2]) render(i);
+  assert.ok(players.every(p => !p.src && !p.preloads && p.plays === 0 && !p.seeks.length));
+  assert.ok(view.root.findAllByType('video').every(node => node.props.preload === 'none' && node.props.poster));
+  assert.equal(view.root.findByProps({ 'aria-label': '同步播放' }).props.disabled, false);
+  play();
+  const pair = players.slice(-2);
+  assert.deepEqual(pair.map(p => p.plays), [1, 1]);
+  assert.deepEqual(pair.map(p => p.src), [g.versions[0].preview_url, g.versions[2].preview_url]);
+  metadata();
+  assert.deepEqual(pair.map(p => +p.time.toFixed(2)), [1.6, 1.2]);
+  render(1);
+  assert.ok(pair.every(p => !p.src && p.paused && p.preloads > 0));
+  assert.ok(players.slice(-2).every(p => !p.src));
+});
+
+test('slider changes coalesce and alignment moves only the affected track', t => {
+  const { players, view, metadata } = videoPair(t);
   const range = view.root.findByType('input');
   assert.equal(range.props.max, 3.4);
-  act(() => range.props.onChange({ target: { valueAsNumber: 2.4 } }));
-  assert.deepEqual([...players.values()].map(track => track.currentTime), [2.4, 2]);
+  act(() => {
+    for (const valueAsNumber of [1.1, 1.8, 2.2, 2.4])
+      range.props.onChange({ target: { valueAsNumber } });
+  });
+  assert.ok(players.every(p => !p.src));
+  act(() => range.props.onPointerUp());
+  metadata();
+  assert.deepEqual(players.map(p => p.seeks), [[2.4], [2]]);
   act(() => view.root.findByProps({ className: 'md-align' }).props.onClick());
-  assert.deepEqual([...players.values()].map(track => track.currentTime), [2.4, 2.4]);
+  assert.deepEqual(players.map(p => p.seeks), [[2.4], [2, 2.4]]);
+  const [first, second] = players;
+  act(() => view.unmount());
+  assert.ok(!first.src && !second.src);
+});
+
+test('backgrounding an active Live Photo cancels both requests, with no autoplay on return', t => {
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  const { g, players, render, play } = videoPair(t);
+  g.kind = 'live';
+  g.versions.forEach(v => { v.motion_url = '/motion/' + v.id; });
+  render(1);
+  play();
+  const pair = players.slice(-2);
+  assert.deepEqual(pair.map(p => p.src), g.versions.slice(0, 2).map(v => v.motion_url));
+  act(() => { doc.hidden = true; doc.dispatchEvent(new Event('visibilitychange')); });
+  assert.ok(pair.every(p => p.paused && !p.src));
+  act(() => { doc.hidden = false; doc.dispatchEvent(new Event('visibilitychange')); });
+  assert.ok(players.every(p => !p.src));
+  play();
+  assert.ok(players.slice(-2).every(p => p.plays > 0));
+});
+
+test('stalled or failed previews release both sources and remain retryable', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { players, view, play } = videoPair(t);
+  play();
+  act(() => t.mock.timers.tick(30_000));
+  assert.ok(players.every(p => p.paused && !p.src));
+  assert.ok(view.root.findByProps({ role: 'alert' }));
+  play();
+  act(() => view.root.findAllByType('video')[0].props.onError({ currentTarget: players.at(-2) }));
+  assert.ok(players.every(p => p.paused && !p.src));
+  assert.ok(view.root.findByProps({ role: 'alert' }));
+  play();
+  assert.ok(players.slice(-2).every(p => p.src && !p.paused));
+});
+
+test('a progressing video cannot keep a frozen partner alive after both started playing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { players, view, play, metadata } = videoPair(t);
+  play();
+  metadata();
+  act(() => {
+    view.root.findAllByType('video').forEach(video => video.props.onPlaying());
+    players[0].time += 1;
+    t.mock.timers.tick(15_000);
+  });
+  assert.ok(players.every(p => p.paused && !p.src));
+  assert.ok(view.root.findByProps({ role: 'alert' }));
+});
+
+test('a late play rejection and a queued seek cannot affect a replacement pair', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { players, view, render, play } = videoPair(t);
+  let reject!: () => void;
+  players[0].play = () => new Promise<void>((_, fail) => { reject = () => fail(new Error('replaced')); });
+  play();
+  const stale = view.root.findAllByType('video')[0].props;
+  act(() => view.root.findByType('input').props.onChange({ target: { valueAsNumber: 2 } }));
+  render(1);
+  play();
+  await act(async () => {
+    reject();
+    stale.onError({ currentTarget: players[0] });
+    t.mock.timers.tick(500);
+  });
+  assert.ok(players.slice(0, 2).every(p => !p.src));
+  assert.ok(players.slice(-2).every(p => p.src && !p.paused && p.seeks.length === 0));
+  assert.equal(view.root.findAllByProps({ role: 'alert' }).length, 0);
+});
+
+test('new file details use native controls without preloading and release on close or timeout', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const player = new MockVideo();
+  let view!: ReactTestRenderer;
+  act(() => {
+    view = TestRenderer.create(<SingleVideo url="/preview/video" entry={file('video')} />, {
+      createNodeMock: node => node.type === 'video' ? player : null,
+    });
+  });
+  const video = view.root.findByType('video');
+  assert.equal(video.props.preload, 'none');
+  assert.equal(video.props.controls, true);
+  assert.equal(player.plays, 0);
+  act(() => { video.props.onPlay(); t.mock.timers.tick(30_000); });
+  assert.equal(player.src, '');
+  act(() => view.root.findByType('button').props.onClick());
+  assert.equal(player.src, '/preview/video');
+  act(() => view.unmount());
+  assert.equal(player.src, '');
 });
 
 test('review, freeze and confirm preserve exact IDs, invalidate consent on destination changes and suppress double submit', async t => {

@@ -6,6 +6,7 @@ import {
 
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { useConsoleToast } from '../../components/ui/ConsoleToast';
+import { ReviewThumbnail } from '../../components/ui/MediaThumbnail';
 import {
   mediaDedupeApi, type Entry, type Group, type Results, type ResultsQuery, type Review,
   type ScanJob, type Tab,
@@ -15,6 +16,7 @@ import { useResponsive } from '../../hooks/useResponsive';
 import { Compare } from './Compare';
 import { LoadError, MediaDialog } from './MediaDialog';
 import { PlanDialog, useCurrentPlan } from './PlanDialog';
+import { SingleVideo } from './VideoPreview';
 import {
   decisions, destinations, entryLabel, initialChoice, levels, mediaBytes, validChoice, type Choice,
 } from './reviewModel';
@@ -60,7 +62,7 @@ function FreshFiles({ items }: { items: Group[] }) {
       {items.map(group => {
         const file = group.versions[0];
         return file && <button key={file.id} onClick={() => setPreview(file)}>
-          <img src={file.thumbnail_url} alt="" loading="lazy" />
+          <ReviewThumbnail url={file.thumbnail_url} />
           <strong>{entryLabel(file)}</strong><small>{file.detail} · {mediaBytes(file.size)}</small>
           <span>{file.folder}</span>
         </button>;
@@ -70,9 +72,9 @@ function FreshFiles({ items }: { items: Group[] }) {
     <MediaDialog open={Boolean(preview)} title="新资源详情" onClose={() => setPreview(undefined)}>
       {preview && <div className="md-modal-body md-new-preview">
         {items.some(group => group.kind === 'video' && group.versions[0]?.id === preview.id)
-          ? <video controls playsInline src={preview.preview_url} />
+          ? <SingleVideo url={preview.preview_url} entry={preview} />
           : <img alt={preview.name} src={preview.preview_url} />}
-        {preview.motion_url && <video controls playsInline src={preview.motion_url} />}
+        {preview.motion_url && <SingleVideo url={preview.motion_url} entry={preview} />}
         <strong>{entryLabel(preview)}</strong>
         <small>{preview.folder} · {preview.detail} · {mediaBytes(preview.size)}</small>
       </div>}
@@ -261,7 +263,7 @@ export function ResultsWorkspace({ scan }: { scan: ScanJob }) {
         ref={item === group ? activeRow : null} aria-current={item === group ? 'true' : undefined}
         onClick={() => openAt((query.page - 1) * query.page_size + i)}>
         <span className="md-thumb">
-          {item.versions[0]?.thumbnail_url && <img alt="" src={item.versions[0].thumbnail_url} loading="lazy" />}
+          {item.versions[0]?.thumbnail_url && <ReviewThumbnail url={item.versions[0].thumbnail_url} />}
           {item.kind === 'video' && <Play size={14} fill="currentColor" />}
         </span>
         <span className="md-item-title"><strong title={item.label}>{item.label}</strong>

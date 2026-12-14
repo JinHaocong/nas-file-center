@@ -4,7 +4,7 @@
 
 <a href="https://jinhaocong.github.io/nas-file-center/"><img src="README.assets/demo-button.svg" alt="在线体验" width="104" height="37" align="absmiddle"></a>&nbsp;&nbsp; 免登录 · 可点击操作 · 使用示例文件
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.28`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.29`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -102,6 +102,8 @@
 
 只有完整 SHA-256 一致才标记为「完全重复」。图片可识别缩放、轻微裁切、旋转和镜像等变体。长视频最多抽取 120 帧，结合有效音频估计约 ±2 秒以内的时间偏移，播放取决于浏览器对源编码的支持。实况照片按同一目录中的配对标识绑定，标识缺失且疑似成对、配对不明确或无法解码的文件会跳过。
 
+视频对比先显示封面，点击播放或拖动进度条才请求视频。切换分组、切换版本或退到后台时会停止两路加载。预览停滞时会释放连接，可以直接点播放重试。若 NAS 仅变更了文件状态时间，首次预览会重新校验文件内容，校验一致即可继续使用已有的扫描和复核记录。
+
 逐组核对后加入计划，生成草稿并冻结校验，最后确认回收去向。每组至少保留一个版本。极空间授权不可用时可手动选择文件隔离区。执行需要开启 `ALLOW_MUTATION`，不会永久删除文件。源码运行需安装项目 Python 依赖和 FFmpeg（含 ffprobe），建议同时安装 ExifTool。Dockerfile 已包含这些工具。
 
 ### 媒体整理的默认布局
@@ -163,10 +165,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.28
+    image: kerwinjhc/nas-file-center:2.0.29
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.28
+    image: kerwinjhc/nas-file-center:2.0.29
     platform: linux/amd64
 ```
 

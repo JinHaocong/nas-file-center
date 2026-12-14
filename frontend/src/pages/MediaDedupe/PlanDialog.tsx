@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Clock3, FileCheck2, ListChecks, ShieldCheck, Trash2 } from 'lucide-react';
 
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
+import { ReviewThumbnail } from '../../components/ui/MediaThumbnail';
 import { mediaDedupeApi as api, type Destination, type Group, type Plan, type ScanJob } from '../../api/mediaDedupe';
 import { isDemo } from '../../api/request';
 import { useAuth } from '../../contexts/AuthContext';
@@ -134,7 +135,7 @@ export function PlanDialog({ state, open, scan, reopen, onClose, resetting, rese
             </div>
             {summary.rows.map(({ group, entry, keep }) =>
               <div className="md-confirm-row" key={group.id + ':' + entry.id}>
-                <span className="md-thumb"><img alt="" src={entry.thumbnail_url} loading="lazy" /></span>
+                <span className="md-thumb"><ReviewThumbnail url={entry.thumbnail_url} /></span>
                 <div>
                   <strong title={entry.motion_name ?? entry.name}>{entryLabel(entry)}</strong>
                   <small>{entry.folder}</small>
