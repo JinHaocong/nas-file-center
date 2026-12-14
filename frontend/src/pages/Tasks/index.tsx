@@ -56,6 +56,8 @@ const JOB_TYPE_OPTIONS = [
   { label: taskTypeLabel('media-organizer-batch'), value: 'media-organizer-batch' },
   { label: taskTypeLabel('album-organizer-batch'), value: 'album-organizer-batch' },
   { label: taskTypeLabel('fclones-scan'), value: 'fclones-scan' },
+  { label: taskTypeLabel('media-dedupe-scan'), value: 'media-dedupe-scan' },
+  { label: taskTypeLabel('media-dedupe-execute'), value: 'media-dedupe-execute' },
   { label: taskTypeLabel('index-root'), value: 'index-root' },
   { label: taskTypeLabel('workflow-scheduled'), value: 'workflow-scheduled' },
   { label: taskTypeLabel('workflow-quick-run'), value: 'workflow-quick-run' },
@@ -75,6 +77,7 @@ const EXTRA_STATUS_OPTIONS = STATUS_OPTIONS.filter(option => !QUICK_STATUS_OPTIO
   status.value === option.value && status.value !== 'all'));
 
 const TASK_ICONS: Record<string, ConsoleIconName> = {
+  'media-dedupe-scan': 'image', 'media-dedupe-execute': 'list-checks',
   'media-analysis': 'file-search', 'media-integrity-verify': 'file-check', 'media-organizer-batch': 'layers',
   'media-organizer-preview': 'folder-open', 'fclones-scan': 'search', 'index-root': 'database',
   'album-organizer-preview': 'folder-open', 'album-organizer-batch': 'layers',

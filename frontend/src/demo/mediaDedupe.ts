@@ -1,0 +1,335 @@
+import type { Decision, Entry, Group, Plan, Scan, ScanJob, Tab } from '../api/mediaDedupe';
+import { progress, task, timestamp, type DemoTask } from './fixtures';
+import coast from './images/coast.jpg';
+import woods from './images/woods.jpg';
+import city from './images/city.jpg';
+import cityA from './images/city-a.mp4';
+import cityB from './images/city-b.mp4';
+import alpine from './images/alpine.jpg';
+import valley from './images/valley.jpg';
+import deer from './images/deer.jpg';
+import flower from './images/flower.mp4';
+import flowerStill from './images/flower.jpg';
+import small from './images/garden-b.mp4';
+import cropped from './images/garden-c.mp4';
+import lake from './images/lake.jpg';
+
+const defaultScan: Scan = {
+  mode: 'compare', kind: 'all', incoming: '/data/Download', library: '/data/Else', name: '下载目录与已有图库',
+};
+const videos = [flower, small, cropped];
+const motions = [cityA, cityB];
+type Sample = Pick<Group, 'id' | 'kind' | 'label' | 'level' | 'evidence' | 'recommendation'> & {
+  asset: string;
+  versions: (Pick<Entry, 'name' | 'folder' | 'size' | 'dimensions' | 'detail' | 'note'> & { offset?: number })[];
+};
+
+const examples: Sample[] = [
+  {
+    id: 'sunset', label: '海岸日落', kind: 'image', level: 'high', asset: coast,
+    evidence: '画面相似度 98.6%。下载版经过缩放，右下角多了水印。',
+    recommendation: '已有库中的原图分辨率更高，保留了拍摄信息。',
+    versions: [
+      { name: 'DSC_0172.jpg', folder: '摄影素材/海岸线', size: 8.64, dimensions: '6000 × 3888', detail: 'JPEG', note: '含拍摄信息' },
+      { name: '海岸日落_分享版.webp', folder: '旅行选片', size: 1.26, dimensions: '1920 × 1244', detail: 'WebP', note: '含水印' },
+    ],
+  },
+  {
+    id: 'flower', label: '花园随拍', kind: 'video', level: 'high', asset: flowerStill,
+    evidence: '样片为静音，音轨不参与判断。',
+    recommendation: '已有库的版本完整，码率更高。',
+    versions: [
+      { name: 'IMG_2048.mp4', folder: '摄影素材/花园', size: 1.13, dimensions: '960 × 540', detail: 'H.264 · 1.54 Mbps', note: '5.06 秒', offset: 0 },
+      { name: '花园随拍.mp4', folder: '手机导出', size: 0.42, dimensions: '960 × 540', detail: 'H.264 · 403 kbps', note: '5.06 秒', offset: 0 },
+      { name: '花园随拍_分享.mp4', folder: '群分享', size: 0.11, dimensions: '640 × 360', detail: 'H.264 · 161 kbps', note: '4.87 秒', offset: 0.1 },
+    ],
+  },
+  {
+    id: 'snow', label: '雪山星夜', kind: 'image', level: 'exact', asset: alpine,
+    evidence: '两份文件的完整 SHA-256 一致，文件名和位置不同。',
+    recommendation: '已有库中有完整副本，可以保留现有归档路径。',
+    versions: [
+      { name: 'DSC_2051.jpg', folder: '旅行/雪山', size: 6.82, dimensions: '4896 × 3264', detail: 'JPEG', note: '含拍摄信息' },
+      { name: '雪山星夜.jpg', folder: '精选照片', size: 6.82, dimensions: '4896 × 3264', detail: 'JPEG', note: '含拍摄信息' },
+    ],
+  },
+  {
+    id: 'live', label: '京都街角', kind: 'live', level: 'possible', asset: city,
+    evidence: '两张静态照片相似，配对视频时长相差 0.8 秒。照片与视频按一对处理。',
+    recommendation: '两段实况可能保留了不同瞬间，建议先保留两对。',
+    versions: [
+      { name: 'IMG_8204.HEIC', folder: '手机备份/2026-11', size: 7.44, dimensions: '4032 × 3024', detail: 'HEIC + MOV', note: '动态 2.83 秒' },
+      { name: '京都街角.HEIC', folder: '手机导出', size: 5.93, dimensions: '4032 × 3024', detail: 'HEIC + MOV', note: '动态 2.03 秒' },
+    ],
+  },
+  {
+    id: 'deer', label: '山林连拍', kind: 'image', level: 'similar', asset: deer,
+    evidence: '拍摄时间接近，取景范围有差异。已按连拍候选标记。',
+    recommendation: '连拍可能记录不同瞬间，建议全部保留。',
+    versions: [
+      { name: 'DSC_4608.jpg', folder: '摄影素材/山林', size: 7.56, dimensions: '3648 × 5472', detail: 'JPEG', note: '连拍第 1 张' },
+      { name: 'DSC_4609.jpg', folder: '山林选片', size: 7.42, dimensions: '3648 × 5472', detail: 'JPEG', note: '连拍第 2 张' },
+    ],
+  },
+  {
+    id: 'road', label: '公路尽头', kind: 'image', level: 'upgrade', asset: woods,
+    evidence: '下载目录中的照片分辨率更高，画面覆盖更完整。',
+    recommendation: '已有库受保护，建议同时保留，稍后再替换图库中的版本。',
+    versions: [
+      { name: '山谷公路.jpg', folder: '旅行/公路', size: 1.57, dimensions: '1280 × 1920', detail: 'JPEG', note: '缩小版' },
+      { name: 'DSC_1008.jpg', folder: '原图导出', size: 10.84, dimensions: '4000 × 6000', detail: 'JPEG', note: '含拍摄信息' },
+    ],
+  },
+  {
+    id: 'valley', label: '山谷晨雾', kind: 'image', level: 'new', asset: valley, evidence: '', recommendation: '',
+    versions: [{ name: '山谷晨雾.jpg', folder: '摄影素材', size: 4.13, dimensions: '', detail: 'JPEG', note: '' }],
+  },
+  {
+    id: 'lake', label: '湖畔小舟', kind: 'image', level: 'new', asset: lake, evidence: '', recommendation: '',
+    versions: [{ name: '湖畔小舟.jpg', folder: '原片包', size: 8.26, dimensions: '', detail: 'JPEG', note: '' }],
+  },
+];
+
+/** Make genuinely different local media for the regular pixel comparison tool. */
+async function variant(url: string, scale: number, effect: 'watermark' | 'crop' | 'small') {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  const width = canvas.width = image.naturalWidth;
+  const height = canvas.height = image.naturalHeight;
+  const ctx = canvas.getContext('2d')!;
+  if (effect === 'watermark') ctx.filter = 'saturate(1.06) contrast(1.04) brightness(.966)';
+  if (effect === 'small') ctx.filter = 'blur(1.5px)';
+  ctx.drawImage(image, (1 - scale) * width / 2, (1 - scale) * height / 2, width * scale, height * scale);
+  if (effect === 'watermark') {
+    ctx.filter = 'none';
+    ctx.font = '600 19px sans-serif';
+    ctx.letterSpacing = '3px';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,.92)';
+    ctx.shadowColor = '#2d3834';
+    ctx.shadowBlur = 5;
+    ctx.fillText('COAST / 26', width * .95, height * .745);
+  }
+  return new Promise<string>(resolve => canvas.toBlob(blob => resolve(blob ? URL.createObjectURL(blob) : url)));
+}
+
+let assets: Promise<Record<string, string>> | undefined;
+async function sampleAssets() {
+  assets ??= Promise.all([variant(coast, 1, 'watermark'), variant(deer, 1.18, 'crop'),
+    variant(city, 1.05, 'crop'), variant(woods, 1, 'small')]).then(([sunset, deer, live, road]) =>
+    ({ sunset, deer, live, road }));
+  return assets;
+}
+
+interface RecordState {
+  scan: ScanJob;
+  started: number;
+  elapsed: number;
+  execution: number;
+  plan: Plan;
+  decisions: Map<string, Decision>;
+}
+
+const noPlan: Plan = {
+  id: '', status: 'none', count: 0, bytes: 0, destination: null, job_id: null, zspace_available: true, error: null,
+};
+const records: RecordState[] = [];
+let serial = 428n;
+function nextId() { return String(serial++); }
+
+function createRecord(config: Scan, ready = false) {
+  const scan: ScanJob = {
+    ...config, status: ready ? 'completed' : 'running', id: nextId(), created_at: ready ? timestamp : new Date().toISOString(),
+    progress: { current: ready ? 1850 : 74, total: 1850, phase: ready ? 'complete' : 'read',
+      cached: ready ? 1270 : 51, message: ready ? '扫描完成' : '读取媒体信息' },
+    skipped: 0, error: null, execution_enabled: true,
+  };
+  const decisions = new Map<string, Decision>();
+  const previous = records.find(row => row.scan.incoming === config.incoming && row.scan.library === config.library);
+  previous?.decisions.forEach((decision, id) => { if (decision.type === 'ignore') decisions.set(id, decision); });
+  records.unshift({ scan, started: Date.now(), elapsed: 0, execution: 0, plan: noPlan, decisions });
+  return scan;
+}
+
+export function resetMediaDedupe() {
+  records.length = 0;
+  serial = 428n;
+  createRecord(defaultScan, true);
+}
+resetMediaDedupe();
+
+/** Time advances only while the simulated worker is running. No polling timers survive a reset. */
+function refresh(record: RecordState) {
+  const { scan, plan } = record;
+  if (scan.status === 'running') {
+    const elapsed = Date.now() - record.started + record.elapsed;
+    const percent = Math.min(100, 4 + Math.floor(elapsed / 300) * 4);
+    const message = percent < 26 ? '读取媒体信息' : percent < 79 ? '比对媒体指纹' :
+      percent < 100 ? '核对时间轴和画面' : '扫描完成';
+    scan.progress = { current: Math.round(percent * 18.5), total: 1850, cached: Math.round(percent * 12.7),
+      phase: percent === 100 ? 'complete' : 'scan', message };
+    if (percent === 100) scan.status = 'completed';
+  }
+  if (plan.status === 'queued' || plan.status === 'running') {
+    if (Date.now() - record.execution < 900) plan.status = 'running';
+    else {
+      plan.status = 'completed';
+      record.decisions.forEach((decision, id) => {
+        if (decision.type === 'plan') record.decisions.set(id, { ...decision, type: 'done', destination: plan.destination! });
+      });
+    }
+  }
+  return scan;
+}
+
+export function mediaTasks() {
+  const items: DemoTask[] = [];
+  for (const record of records) {
+    const scan = refresh(record);
+    const { plan } = record;
+    if (plan.job_id && (plan.status === 'completed' || plan.status === 'running' || plan.status === 'queued')) {
+      const complete = plan.status === 'completed';
+      items.push(task(plan.job_id, 'media-dedupe-execute', plan.status,
+        progress(complete ? plan.count : 0, plan.count, complete ? '模拟回收完成' : '正在核验媒体'),
+        { scan_id: scan.id, destination: plan.destination }, new Date(record.execution).toISOString()));
+    }
+    const stats = scan.progress;
+    items.push(task(scan.id, 'media-dedupe-scan', scan.status, progress(stats.current, stats.total, stats.message),
+      { name: scan.name, incoming: scan.incoming, library: scan.library }, scan.created_at));
+  }
+  return items;
+}
+
+function groups(record: RecordState, variants: Record<string, string>): Group[] {
+  const { scan } = record;
+  const compare = scan.mode === 'compare';
+  return examples.filter(sample =>
+    (compare || sample.level !== 'new') && (scan.kind === 'all' || (scan.kind === 'video') === (sample.kind === 'video'))
+  ).map(sample => {
+    const { asset, versions, ...data } = sample;
+    const video = data.kind === 'video';
+    const live = data.kind === 'live';
+    const candidates = versions.map((version, index): Entry => {
+      const protectedFile = index === 0 && compare && data.level !== 'new';
+      const folder = (protectedFile ? scan.library : scan.incoming) + '/' + version.folder;
+      const edited = (data.id === 'road' ? index === 0 : index === 1) && variants[data.id];
+      return { ...version, folder, id: data.id + '-' + index, path: folder + '/' + version.name, protected: protectedFile,
+        size: Math.round(version.size * 1024 * 1024), visual: video ? [1, .9999, .9998][index] : null, audio: null,
+        preview_url: video ? videos[index] : edited || asset, thumbnail_url: asset, offset: version.offset ?? 0,
+        duration: video ? [5.06, 5.06, 4.87][index] : live ? [2.83, 2.03][index] : null,
+        motion_name: live ? version.name.replace(/\.HEIC$/, '.MOV') : null,
+        motion_url: live ? motions[index] : null };
+    });
+    if (!compare) {
+      data.recommendation = data.recommendation.replace('已有库的版本', '版本 A').replace('已有库中的原图', '版本 A')
+        .replace('已有库中有完整副本，可以保留现有归档路径。', '两份内容相同，建议保留较早的归档。');
+      if (data.id === 'road') {
+        data.evidence = '版本 B 的分辨率更高，画面覆盖更完整。';
+        data.recommendation = '建议保留版本 B。';
+      }
+    }
+    return { ...data, versions: candidates, recommended_id: candidates[data.id === 'road' ? 1 : 0].id,
+      decision: record.decisions.get(data.id) ?? null };
+  });
+}
+
+function selection(groups: Group[]) {
+  const items = groups.filter(group => group.decision?.type === 'plan');
+  let count = 0, bytes = 0;
+  items.forEach(group => group.versions.forEach(version => {
+    if (!group.decision?.selected_ids.includes(version.id)) return;
+    count += group.kind === 'live' ? 2 : 1;
+    bytes += version.size;
+  }));
+  return { items, count, bytes };
+}
+
+function results(groups: Group[], query: URLSearchParams) {
+  const lists: Record<Tab, Group[]> = { check: [], new: [], record: [], later: [] };
+  for (const group of groups) {
+    const tab = group.level === 'new' ? 'new' : !group.decision ? 'check' :
+      group.decision.type === 'ignore' ? 'later' : 'record';
+    lists[tab].push(group);
+  }
+  const kind = query.get('kind'), level = query.get('level');
+  const search = (query.get('search') ?? '').toLowerCase();
+  const rows = (lists[query.get('tab') as Tab] ?? []).filter(group =>
+    (kind === 'all' || group.kind === kind) && (level === 'all' || group.level === level) &&
+    [group.label, ...group.versions.map(entry => entry.path)].some(text => text.toLowerCase().includes(search)));
+  const page = Math.max(1, parseInt(query.get('page') || '1', 10));
+  const page_size = Math.min(100, Math.max(1, parseInt(query.get('page_size') || '50', 10)));
+  const { count, bytes } = selection(groups);
+  return { items: rows.slice((page - 1) * page_size, page * page_size), total: rows.length, page, page_size,
+    counts: { check: lists.check.length, new: lists.new.length, record: lists.record.length, later: lists.later.length },
+    plan_count: count, plan_bytes: bytes };
+}
+
+const invalid = () => Response.json({ detail: '演示记录已变化，请重新核对。' }, { status: 409 });
+
+function review(record: RecordState, group: Group | undefined, body: Record<string, unknown>) {
+  const { type, keep_id, selected_ids } = body;
+  if (!group || group.level === 'new' || group.decision?.type === 'done' ||
+    !Array.isArray(selected_ids) || typeof keep_id !== 'string' || !group.versions.some(v => v.id === keep_id)) return invalid();
+  if (type === 'reset') record.decisions.delete(group.id);
+  else if (type === 'plan' || type === 'keep' || type === 'ignore') {
+    if (type === 'plan' && (!selected_ids.length || selected_ids.includes(keep_id) ||
+      selected_ids.some(id => !group.versions.some(v => v.id === id && !v.protected)))) return invalid();
+    record.decisions.set(group.id, { type, keep_id, selected_ids });
+  } else return invalid();
+  record.plan = noPlan;
+  return Response.json({ ok: true });
+}
+
+/** Handle the real UI's media endpoints strictly inside the public demo transport. */
+export async function mediaDedupeRequest(url: URL, init: RequestInit) {
+  const [, , , , id, action, param, suffix] = url.pathname.split('/');
+  const method = init.method || 'GET';
+  const body: Record<string, unknown> = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+  if (!id && method === 'GET') return Response.json({ items: records.map(refresh) });
+  if (!id && method === 'POST') {
+    const { name, mode, kind, incoming, library } = body;
+    if (typeof name !== 'string' || typeof incoming !== 'string' || typeof library !== 'string' ||
+      (mode !== 'compare' && mode !== 'within') || (kind !== 'image' && kind !== 'video' && kind !== 'all')) return invalid();
+    return Response.json(createRecord({ name, mode, kind, incoming, library }));
+  }
+  const record = records.find(row => row.scan.id === id);
+  if (!record) return Response.json({ detail: '找不到演示扫描，请从扫描记录重新选择。' }, { status: 404 });
+  const scan = refresh(record);
+  if (!action && method === 'GET') return Response.json(scan);
+  if (method === 'POST' && ['pause', 'resume', 'cancel'].includes(action)) {
+    if (action === 'pause' && scan.status === 'running') {
+      record.elapsed += Date.now() - record.started;
+      scan.status = 'paused';
+    } else if (action === 'resume' && scan.status === 'paused') {
+      record.started = Date.now();
+      scan.status = 'running';
+    } else if (action === 'cancel' && ['running', 'paused'].includes(scan.status)) scan.status = 'cancelled';
+    else return invalid();
+    return Response.json(scan);
+  }
+  const plan = record.plan;
+  if (action === 'plan' && method === 'GET') return Response.json(plan);
+  if (scan.status !== 'completed') return invalid();
+  const current = groups(record, await sampleAssets());
+  if (action === 'results' && method === 'GET') return Response.json(results(current, url.searchParams));
+  if (action === 'selection' && method === 'GET') return Response.json(selection(current));
+  if (plan.status === 'queued' || plan.status === 'running') return invalid();
+  if (action === 'groups' && suffix === 'decision' && method === 'PUT') {
+    return review(record, current.find(group => group.id === param), body);
+  }
+  if (action !== 'plan' || method !== 'POST') return invalid();
+  if (!param) {
+    const { count, bytes } = selection(current);
+    if (!count) return invalid();
+    record.plan = { ...noPlan, id: nextId(), status: 'draft', count, bytes };
+  } else if (body.plan_id === plan.id && param === 'freeze' && plan.status === 'draft') {
+    plan.status = 'frozen';
+  } else if (body.plan_id === plan.id && param === 'execute' && plan.status === 'frozen' &&
+    body.confirm === true && (body.destination === 'zspace' || body.destination === 'quarantine')) {
+    record.execution = Date.now();
+    record.plan = { ...plan, destination: body.destination, job_id: nextId(), status: 'queued' };
+  } else return invalid();
+  return Response.json(record.plan);
+}

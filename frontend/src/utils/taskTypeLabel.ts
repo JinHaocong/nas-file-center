@@ -1,5 +1,7 @@
 const jobTypes: Record<string, string> = {
   'fclones-scan': '去重扫描',
+  'media-dedupe-scan': '智能媒体去重扫描',
+  'media-dedupe-execute': '执行智能媒体去重',
   'index-root': '更新文件索引',
   'media-organizer-preview': '生成整理预览',
   'media-organizer-batch': '整理媒体',

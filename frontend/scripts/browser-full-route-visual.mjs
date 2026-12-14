@@ -1,6 +1,6 @@
 /**
  * Final acceptance: actual React app on EVERY declared route, not a component mock.
- * 8 CI jobs × 4 effective theme modes × 26 routes = 832 real Chromium visits.
+ * 8 CI jobs × 4 effective theme modes × 27 routes = 864 real Chromium visits.
  * GET APIs are 100% synthetic; any outbound or mutating request fails closed.
  * Captures screenshot, route, page heading, render/runtime errors and viewport overflow.
  * Screenshot collection is evidence to REVIEW; it does not automatically approve UI.
@@ -25,6 +25,7 @@ const routes = Object.freeze([
   { path: '/indexes', id: 'indexes' },
   { path: '/media', id: 'media' },
   { path: '/archive-recovery', id: 'archive-recovery' },
+  { path: '/media-dedupe', id: 'media-dedupe' },
   { path: '/scans', id: 'scans' },
   { path: '/scans/1', id: 'scan-detail', template: 'scans/:id' },
   { path: '/scans/1/dedupe', id: 'scan-dedupe', template: 'scans/:id/dedupe' },
@@ -55,7 +56,7 @@ const tested = routes.map(r => r.template || r.path.slice(1));
 assert.equal(new Set(tested).size, tested.length, 'Duplicate visual route case');
 assert.deepEqual([...tested].sort(), [...declared].sort(),
   'Visual matrix must include every router path, including dynamic details');
-assert.equal(routes.length, 26);
+assert.equal(routes.length, 27);
 
 const width = Number(process.env.NFC_VISUAL_WIDTH);
 assert.ok(visualViewports.includes(width), 'Set NFC_VISUAL_WIDTH to one of the eight required widths');
@@ -77,6 +78,12 @@ async function ready() {
   throw Error('Vite preview failed to start');
 }
 const TS = '2026-10-16T08:00:00Z';
+const mediaScan = {
+  id: '1', name: '新旧照片核对', mode: 'compare', kind: 'all', incoming: '/mock/new', library: '/mock/library',
+  status: 'completed', created_at: TS, error: null, skipped: 0, execution_enabled: false,
+  progress: { current: 2, total: 2, phase: 'complete', message: '扫描完成', cached: 0 },
+};
+const mediaPhoto = 'data:image/jpeg;base64,' + readFileSync('src/demo/images/coast.jpg').toString('base64');
 const fixtureScan = {
   id: 1, name: 'Mock 完整扫描 / 图片视频资料归档', status: 'completed',
   created_at: TS, started_at: TS, finished_at: TS, root_paths: ['/mock/library'],
@@ -106,6 +113,23 @@ const downloadRun = {
 const page = items => ({ items, total: items.length, page: 1, page_size: 50 });
 function fixture(path) {
   if (path === '/api/auth/me') return visualAdminFixture('full-site-visual-mock');
+  if (path === '/api/media-dedupe/scans') return { items: [mediaScan] };
+  if (path === '/api/media-dedupe/scans/1') return mediaScan;
+  if (path === '/api/media-dedupe/scans/1/plan') return {
+    id: '', status: 'none', count: 0, bytes: 0, job_id: null, destination: null, zspace_available: false, error: null,
+  };
+  if (path === '/api/media-dedupe/scans/1/results') return {
+    ...page([{
+      id: 'group1', label: '海岸日落', level: 'exact', kind: 'image', evidence: '两份文件的完整 SHA-256 一致。',
+      recommendation: '建议保留已有库版本。', recommended_id: '1', decision: null,
+      versions: ['/mock/library', '/mock/new'].map((folder, i) => ({
+        id: String(i + 1), name: '海岸日落.jpg', folder, path: folder + '/海岸日落.jpg', size: 86972,
+        dimensions: '900 × 583', detail: 'JPEG', note: '', offset: 0, duration: null, visual: 1, audio: null,
+        protected: !i, preview_url: mediaPhoto, thumbnail_url: mediaPhoto, motion_url: null, motion_name: null,
+      })),
+    }]),
+    counts: { check: 1, new: 0, later: 0, record: 0 }, plan_count: 0, plan_bytes: 0,
+  };
   if (path === '/api/cloud-files/configuration') return {
     enabled: true, writable: false, local_root: '/mock/library',
     openlist: { enabled: true, name: 'OpenList', web_url: null },

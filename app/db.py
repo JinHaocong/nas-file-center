@@ -14,6 +14,7 @@ from app.auth.password import hash_password
 from app.maintenance.database import WAL_RETAINED_LIMIT_BYTES
 from app.models import Base, FilterPolicy, IndexRoot, IndexedPath, MediaAsset, OrganizerProfile, User, Workflow, WorkflowRevision, WorkJob
 from app.download_verification.models import DownloadVerificationRun, DownloadVerificationItem, DownloadVerificationSource  # Register additive tables before create_all
+from app.media_dedupe import models as media_dedupe_models  # Register the media review tables.
 
 
 @contextmanager
@@ -220,6 +221,10 @@ def init_db(
             "download_verification_sources",
             "download_verification_runs",
             "download_verification_items",
+            "media_dedupe_scans",
+            "media_dedupe_groups",
+            "media_dedupe_fingerprints",
+            "media_dedupe_ignored",
         }
 
         # Check existing columns in work_jobs

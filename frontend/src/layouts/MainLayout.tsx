@@ -115,7 +115,7 @@ export const MainLayout: React.FC = () => {
       <a className="nfc-v2-skip-link" href="#main-content">跳转到主要内容</a>
       <div className="nfc-app-main nfc-v2-main">
         <Header isMobile={isMobile} navigationOpen={navigationOpen} onOpenNavigation={openNavigation} />
-        {demo && <DemoBar />}
+        {demo && pathname !== '/media-dedupe' && <DemoBar />}
         <div className="nfc-workspace-frame">
           {isDesktop && <WorkspaceNavigation compact={compactNavigation} onToggleCompact={toggleNavigationCompact} />}
           <main ref={main} className="nfc-page-content nfc-v2-page-content" id="main-content" tabIndex={-1}>

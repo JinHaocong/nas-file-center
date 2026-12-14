@@ -83,6 +83,8 @@ import './styles/console-v2-workflow-activity.css';
 import './styles/console-v2-workspace-layout.css';
 import './styles/console-v2-worker-queue.css';
 
+import './pages/MediaDedupe/review.css';
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <App demo={isDemo()} />

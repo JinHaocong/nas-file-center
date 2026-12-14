@@ -5,9 +5,13 @@ import {
   batchResults, conflictFolder, entries, ids, library, mediaFolder, photoConflict, photoLibrary,
   previewMoves, previewUnits, progress, task, timestamp, workflow, workflowFiles, workflowFolder,
 } from './fixtures';
-import { saveDemo, session } from './session';
+import { mediaDedupeRequest, mediaTasks, resetMediaDedupe } from './mediaDedupe';
+import { resetDemo as resetSession, saveDemo, session } from './session';
 
-export { resetDemo } from './session';
+export function resetDemo() {
+  resetSession();
+  resetMediaDedupe();
+}
 
 const organizer = '/api/media-organizer';
 const previewPath = `${organizer}/previews/${ids.preview}`;
@@ -38,6 +42,7 @@ function taskRows() {
   const complete = organized();
   const doneIndex = indexed();
   const rows = [
+    ...mediaTasks(),
     task('410', 'index-root', 'completed', progress(236, 236, '文件索引已更新'), { root: '/data/项目资料' }),
     task('409', 'fclones-scan', 'completed', progress(162, 162, '扫描完成'), { root: '/data/相册备份' }),
   ];
@@ -159,7 +164,13 @@ function read(url: URL, signal?: AbortSignal | null): Response | Promise<Respons
     if (!inScope(selected, library)) return notFound();
     const search = url.searchParams.get('search')?.toLowerCase() ?? '';
     const onlyDirs = url.searchParams.get('directories_only') === 'true';
-    const rows = entries(selected, organized(), session.workflowStart).filter(item =>
+    const files = entries(selected, organized(), session.workflowStart);
+    if (onlyDirs && selected === library) {
+      for (const name of ['Download', 'Else']) {
+        files.push({ name, path: library + '/' + name, type: 'directory', mtime_ns: Date.parse(timestamp) * 1e6 });
+      }
+    }
+    const rows = files.filter(item =>
       (!onlyDirs || item.type === 'directory') && item.name.toLowerCase().includes(search));
     return reply({ ...paginate(url, rows), path: selected, parent: selected === library ? null : selected.slice(0, selected.lastIndexOf('/')),
       allowed_roots: [library] });
@@ -240,5 +251,6 @@ export async function demoRequest(input: string, init: RequestInit = {}) {
   if (!input.startsWith('/api/')) return unavailable();
   const url = new URL(input, 'https://demo.invalid');
   if (url.origin !== 'https://demo.invalid' || !url.pathname.startsWith('/api/')) return unavailable();
+  if (/^\/api\/media-dedupe\/scans(?:\/|$)/.test(url.pathname)) return mediaDedupeRequest(url, init);
   return !init.method || init.method === 'GET' ? read(url, init.signal) : write(url, init);
 }

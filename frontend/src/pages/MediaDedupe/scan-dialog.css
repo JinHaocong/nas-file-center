@@ -1,0 +1,239 @@
+.mds-overlay.nfc-v2-dialog-overlay { z-index: 1190; }
+
+.mds-dialog.nfc-overlay-modal {
+  position: fixed;
+  z-index: 1191;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(584px, calc(100vw - 24px));
+  border: 1px solid var(--studio-line);
+  color: var(--studio-ink);
+  font: 13px/1.5 var(--studio-font);
+  box-shadow: var(--nfc-shadow-overlay);
+}
+
+[data-theme='dark'] .mds-dialog { color-scheme: dark; }
+
+.mds-dialog [data-form-dialog-header] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.mds-dialog .mds-mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  color: var(--nfc-tint);
+  background: var(--nfc-tint-soft);
+  border-radius: 12px;
+}
+
+.mds-dialog h2 { margin: 0; font-size: 18px; font-weight: 740; outline: none; }
+.mds-dialog header p { margin: 4px 0 0; color: var(--studio-muted); font-size: 12px; }
+.mds-dialog header button { border: 0; background: transparent; cursor: pointer; }
+
+.mds-dialog .mds-modes,
+.mds-dialog .mds-kinds {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.mds-dialog .mds-modes label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 9px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid var(--studio-line);
+  border-radius: 11px;
+  cursor: pointer;
+}
+
+.mds-dialog .mds-modes input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--nfc-tint);
+  cursor: pointer;
+}
+
+.mds-dialog .mds-modes strong { font-size: 14px; font-weight: 680; }
+.mds-dialog .mds-modes small { grid-column: 2; font-size: 12px; color: var(--studio-muted); }
+.mds-dialog .mds-modes label:hover { border-color: var(--nfc-tint-line); }
+.mds-dialog .mds-modes label:has(:checked) {
+  border-color: var(--nfc-tint);
+  color: var(--nfc-tint);
+  background: var(--nfc-tint-soft);
+}
+
+.mds-dialog .mds-field { display: grid; gap: 6px; min-inline-size: 0; }
+.mds-dialog .mds-label { display: flex; align-items: center; gap: 8px; font-weight: 660; }
+.mds-dialog .mds-protected {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--nfc-tint);
+  background: var(--nfc-tint-soft);
+}
+
+.mds-dialog .mds-input {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 42px;
+  min-inline-size: 0;
+  padding-inline-start: 12px;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--nfc-radius-control);
+  color: var(--studio-muted);
+}
+
+.mds-dialog .mds-input input {
+  flex: 1;
+  min-inline-size: 0;
+  height: 100%;
+  background: transparent;
+  color: var(--studio-ink);
+  border: 0;
+  padding: 0 10px 0 0;
+  outline: none;
+}
+
+.mds-dialog .mds-input > svg { flex: none; }
+.mds-dialog .mds-input > svg + input {
+  font: 13px/1.4 var(--nfc-font-mono, ui-monospace, monospace);
+  padding-inline-end: 0;
+}
+
+.mds-dialog .mds-picker { position: relative; display: flex; align-items: center; height: 100%; }
+.mds-dialog .mds-picker::before {
+  content: '';
+  height: 55%;
+  border-left: 1px solid var(--studio-line);
+}
+
+.mds-dialog .mds-picker button {
+  appearance: none;
+  width: 96px;
+  height: 100%;
+  padding: 0 28px 0 12px;
+  border: 0;
+  border-radius: 0 var(--nfc-radius-control) var(--nfc-radius-control) 0;
+  color: var(--nfc-tint);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  outline: none;
+}
+
+.mds-dialog .mds-picker button:hover { background: var(--nfc-tint-soft); }
+.mds-dialog .mds-picker svg { position: absolute; right: 11px; pointer-events: none; color: var(--nfc-tint); }
+.mds-dialog .mds-input:focus-within {
+  border-color: var(--nfc-tint);
+  box-shadow: 0 0 0 3px var(--nfc-tint-soft);
+}
+.mds-dialog .mds-input[data-invalid='true'] { border-color: var(--studio-danger-ink); }
+.mds-dialog .mds-error { font-size: 12px; color: var(--studio-danger-ink); }
+
+.mds-dialog .mds-kinds {
+  gap: 3px;
+  padding: 4px;
+  background: var(--studio-soft);
+  border-radius: 10px;
+}
+
+.mds-dialog .mds-kinds label {
+  position: relative;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  border-radius: 7px;
+  color: var(--studio-muted);
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.mds-dialog .mds-kinds input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.mds-dialog .mds-kinds label:hover { color: var(--nfc-tint); }
+.mds-dialog .mds-kinds label:has(:checked) {
+  background: var(--studio-paper);
+  color: var(--nfc-tint);
+  box-shadow: 0 1px 3px rgb(36 48 32 / .12);
+}
+
+.mds-dialog .mds-kinds label:has(:focus-visible),
+.mds-dialog .mds-modes input:focus-visible,
+.mds-dialog .mds-picker button:focus-visible { outline: 2px solid var(--nfc-tint); outline-offset: 1px; }
+
+.mds-dialog .mds-notes {
+  display: grid;
+  gap: 6px;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--studio-ground);
+  color: var(--studio-muted);
+  font-size: 12px;
+}
+
+.mds-dialog .mds-notes p { display: flex; align-items: baseline; gap: 8px; margin: 0; }
+.mds-dialog .mds-notes svg { flex: none; align-self: flex-start; margin-top: 1px; color: var(--nfc-tint); }
+
+.mds-dialog .nfc-console-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: var(--nfc-radius-control);
+  padding-inline: 17px;
+  border: 1px solid var(--studio-line);
+  background: var(--studio-paper);
+  color: var(--studio-ink);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.mds-dialog .nfc-console-button-secondary:hover { background: var(--studio-soft); }
+.mds-dialog .nfc-console-button-primary {
+  background: var(--nfc-tint-fill);
+  border-color: var(--nfc-tint-fill);
+  color: var(--nfc-tint-on-fill);
+}
+.mds-dialog .nfc-console-button-primary:hover {
+  background: var(--nfc-tint-hover);
+  border-color: var(--nfc-tint-hover);
+}
+
+@media (max-width: 540px) {
+  .mds-dialog [data-form-dialog-header] { gap: 8px; }
+  .mds-dialog .mds-mark { width: 36px; height: 36px; }
+  .mds-dialog header p { font-size: 11.5px; }
+  .mds-dialog .mds-modes { gap: 8px; }
+  .mds-dialog .mds-modes label { gap: 3px 6px; padding: 10px; }
+  .mds-dialog .mds-modes strong { font-size: 13px; }
+  .mds-dialog .mds-modes small { font-size: 11.5px; }
+  .mds-dialog .mds-input { height: 46px; }
+  .mds-dialog .mds-input > input[type='text'] { font-size: 16px; }
+  .mds-dialog .mds-kinds label { min-height: 44px; }
+}
+
+@media (max-width: 364px) {
+  .mds-dialog .mds-modes small { grid-column: 1 / -1; }
+  .mds-dialog .mds-mark { display: none; }
+  .mds-dialog [data-form-dialog-header] { grid-template-columns: minmax(0, 1fr) auto; }
+}
+
+.mds-dialog fieldset { border: 0; margin: 0; }
+.mds-dialog .mds-error { overflow-wrap: anywhere; }
+.mds-dialog button:disabled { opacity: .65; cursor: default; }

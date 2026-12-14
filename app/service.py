@@ -37,6 +37,7 @@ from app.indexing.indexer import IndexedEntry, iter_root
 from app.indexing.matcher import match_entries
 from app.job_queue import enqueue_index_work, enqueue_scan_work
 from app.maintenance.task_journal_cleanup import JOURNAL_WATERMARK, purge_released_task_journals
+from app.media_dedupe import MEDIA_TASKS
 from app.models import (
     AuditEvent,
     BatchPlan,
@@ -718,7 +719,9 @@ class FileCenterService:
         with self.SessionLocal() as session:
             # Match Task Center visibility: failed MediaPackage execution
             # records remain in SQLite for recovery after being dismissed.
-            visible = func.coalesce(func.json_extract(WorkJob.checkpoint_json, "$._task_queue_dismissed"), 0) != 1
+            # The legacy interface returns raw state and cannot redact media confirmations.
+            visible = and_(WorkJob.kind.not_in(MEDIA_TASKS),
+                           func.coalesce(func.json_extract(WorkJob.checkpoint_json, "$._task_queue_dismissed"), 0) != 1)
             total = session.scalar(select(func.count(WorkJob.id)).where(visible)) or 0
             rows = list(session.scalars(
                 select(WorkJob).where(visible).order_by(WorkJob.id.desc()).limit(page_size).offset(offset)
@@ -1535,7 +1538,7 @@ class FileCenterService:
     def work_job_detail(self, work_job_id: int) -> dict:
         with self.SessionLocal() as session:
             work = session.get(WorkJob, work_job_id)
-            if work is None:
+            if work is None or work.kind in MEDIA_TASKS:
                 raise KeyError(work_job_id)
             return {
                 "id": work.id,

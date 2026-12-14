@@ -23,3 +23,5 @@ All bundled assets retain their respective licenses and are built into the final
 ## GitHub Pages demo
 
 The sample photographs in the public demo are distributed under the [Unsplash License](https://unsplash.com/license). The originals are [coast](https://images.unsplash.com/photo-1473116763249-2faaef81ccda) and [landscape](https://images.unsplash.com/photo-1500530855697-b586d89ba3ee).
+
+The media comparison demo also includes [mountains](https://images.unsplash.com/photo-1519681393784-d120267933ba), [Kyoto](https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e), [mist](https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05), [deer](https://images.unsplash.com/photo-1472396961693-142e6e269027), and [lake](https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1) under the same license. Two short companion clips made from the Kyoto photograph illustrate how a Live Photo pair is reviewed. The [MDN flower clip](https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4), its poster frame, and its re-encoded and trimmed demonstration versions use [CC0](https://creativecommons.org/publicdomain/zero/1.0/).

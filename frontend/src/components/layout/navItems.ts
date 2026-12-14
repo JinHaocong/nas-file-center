@@ -22,6 +22,7 @@ export const consoleNavGroups: ConsoleNavGroup[] = [
   ] },
   { label: '查找与核对', items: [
     { path: '/scans', label: '精确去重', icon: 'layers' },
+    { path: '/media-dedupe', label: '智能媒体去重', icon: 'image' },
     { path: '/path-match', label: '路径匹配', icon: 'folder-open' },
     { path: '/directory-diff', label: '双目录差异', icon: 'git-compare' },
     { path: '/filename-audit', label: '文件名巡检', icon: 'file-search' },

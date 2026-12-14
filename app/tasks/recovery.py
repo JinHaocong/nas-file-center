@@ -40,6 +40,7 @@ def _is_sqlite_writer_contention(error: Exception) -> bool:
         for token in ("database is locked", "database table is locked", "database is busy")
     )
 RESOURCE_CONTROLLED_JOB_KINDS: tuple[str, ...] = (
+    "media-dedupe-scan",
     "index-root",
     "fclones-scan",
     "workflow-scheduled",

@@ -7,6 +7,7 @@ import { CloudFilesPage } from '../pages/CloudFiles';
 import { IndexesPage } from '../pages/Indexes';
 import { MediaPage } from '../pages/Media';
 import { ArchiveRecoveryPage } from '../pages/ArchiveRecovery';
+import { MediaDedupePage } from '../pages/MediaDedupe';
 import { ScansPage } from '../pages/Scans';
 import { ScanDetailPage } from '../pages/Scans/ScanDetail';
 import { AdvancedDedupePage } from '../pages/Scans/AdvancedDedupePage';
@@ -38,6 +39,7 @@ export const AppRouter: React.FC = () => {
         <Route path="indexes" element={<IndexesPage />} />
         <Route path="media" element={<MediaPage />} />
         <Route path="archive-recovery" element={<ArchiveRecoveryPage />} />
+        <Route path="media-dedupe" element={<MediaDedupePage />} />
         <Route path="scans" element={<ScansPage />} />
         <Route path="scans/:id" element={<ScanDetailPage />} />
         <Route path="scans/:id/dedupe" element={<AdvancedDedupePage />} />

@@ -22,6 +22,10 @@ export function taskSourceLink(task: Pick<TaskDetail, 'id' | 'job_type' | 'paylo
     const id = sqliteIdText(payload.scan_job_id);
     return id ? { href: '/scans/' + id, label: '查看来源扫描 #' + id } : null;
   }
+  if (task.job_type === 'media-dedupe-scan' || task.job_type === 'media-dedupe-execute') {
+    const scan = sqliteIdText(task.job_type === 'media-dedupe-scan' ? task.id : payload.scan_id);
+    return scan ? { href: '/media-dedupe?scan=' + scan, label: '查看智能媒体去重' } : null;
+  }
   const id = sqliteIdText(task.id);
   if (id && task.job_type === 'media-organizer-preview') {
     return { href: '/batch?operation=media-organize&preview=' + id, label: '查看整理预览' };

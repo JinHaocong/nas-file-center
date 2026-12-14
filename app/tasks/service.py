@@ -13,6 +13,7 @@ from app.batch.organizer_report_cleanup import (
 from app.config import Settings
 from app.exceptions import StateConflictError
 from app.maintenance.task_journal_cleanup import purge_released_task_journals, remember_task_journals
+from app.media_dedupe import EXECUTE_KIND as MEDIA_EXECUTE, MEDIA_TASKS
 from app.models import BatchPlan, BatchPlanItem, ScanJob, TaskEvent, WorkJob, WorkerState, utcnow
 from app.tasks.handlers import get_job_capabilities
 from app.tasks.history import history_description, history_match, history_scopes
@@ -68,7 +69,7 @@ def _task_json(raw: str | None) -> dict:
 
 def public_task_id(job: WorkJob) -> int | str:
     """Keep exact IDs for workflows, organizers, and recycle routing."""
-    if job.kind in (*_NEW_ORGANIZER_TASKS, QUICK_RUN_KIND):
+    if job.kind in (*_NEW_ORGANIZER_TASKS, QUICK_RUN_KIND, *MEDIA_TASKS):
         return str(job.id)
     if job.kind == "batch-plan-execute":
         state = _task_json(job.state_json)
@@ -108,6 +109,8 @@ def _require_generic_task_control(job: WorkJob) -> None:
 def _public_checkpoint(job: WorkJob) -> dict:
     """Expose recycle status without leaking the internal dispatch witness."""
     checkpoint = _organizer_context(job, _task_json(job.checkpoint_json))
+    if job.kind == MEDIA_EXECUTE:
+        checkpoint.pop("intent", None)
     recycle = checkpoint.get("recycle")
     if job.kind == "batch-plan-execute" and isinstance(recycle, dict):
         public_recycle = {key: value for key, value in recycle.items() if key not in {"intent", "binding"}}
@@ -126,6 +129,8 @@ def _public_checkpoint(job: WorkJob) -> dict:
 
 def _organizer_context(job: WorkJob, data: dict) -> dict:
     """Keep confirmations private and preserve exact IDs for current organizer jobs."""
+    if job.kind == MEDIA_EXECUTE:
+        return {key: value for key, value in data.items() if key not in {"digest", "media_plan_id", "requested_by_user_id"}}
     if job.kind not in _ORGANIZER_TASKS:
         return data
     return {
@@ -176,6 +181,7 @@ def _preserved_organizer_history():
         func.json_extract(batch.state_json, "$.preview_job_id") == cast(WorkJob.id, String),
     ).exists()
     return or_(
+        WorkJob.kind.in_(MEDIA_TASKS),
         WorkJob.kind.in_((*_LEGACY_ORGANIZER_HISTORY, _ORGANIZER_BATCH, ALBUM_BATCH_KIND)),
         (WorkJob.kind == _ORGANIZER_PREVIEW) & referenced_preview,
         (WorkJob.kind == ALBUM_PREVIEW_KIND) & album_preview,
@@ -315,6 +321,8 @@ class TaskService:
             # A dismissed failed media-package execution remains durable for recovery,
             # but is no longer part of the user-facing task queue.
             filters = [_visible_queue_task()]
+            if not include_organizer_results:
+                filters.append(WorkJob.kind.not_in(MEDIA_TASKS))
             if status:
                 filters.append(WorkJob.status == status)
             if job_type:
@@ -359,6 +367,8 @@ class TaskService:
         from app.batch.media_organizer_jobs import PREVIEW_PHASE_LABELS, PREVIEW_PROGRESS_KEY
 
         filters = (WorkJob.status.in_(("queued", "running", "cancel_requested")), _visible_queue_task())
+        if not include_scopes:
+            filters += (WorkJob.kind.not_in(MEDIA_TASKS),)
         stmt = select(WorkJob).where(*filters).order_by(WorkJob.status == "queued", WorkJob.id).limit(20)
         if include_scopes and self.report_settings:
             stmt = stmt.add_columns(history_scopes(self.report_settings).limit(1).scalar_subquery())
@@ -729,7 +739,7 @@ class TaskService:
                     name: int(name == disposition) for name in ("queued_count", "retained_count")
                 }}
             if ((job.kind == "media_package-package-execute" and job.status == "failed")
-                    or (job.kind in _ORGANIZER_TASKS and session.scalar(select(WorkJob.id).where(
+                    or (job.kind in (*_ORGANIZER_TASKS, *MEDIA_TASKS) and session.scalar(select(WorkJob.id).where(
                         WorkJob.id == task_id, _preserved_organizer_history(),
                     )) is not None)):
                 _dismiss_task(job)
@@ -773,6 +783,8 @@ class TaskService:
                         report_counts[disposition] += 1
                     _dismiss_task(job)
             retain_stmt = select(WorkJob).where(WorkJob.status.in_(target_statuses), _preserved_organizer_history())
+            if not reclaim_reports:
+                retain_stmt = retain_stmt.where(WorkJob.kind.not_in(MEDIA_TASKS))
             if self.report_settings is not None:
                 retain_stmt = retain_stmt.where(~report_task_filter())
             retained = session.scalars(retain_stmt)

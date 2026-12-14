@@ -203,4 +203,4 @@ def compose_fclones_thread_cap(
     return min(candidates)
 
 def is_resource_controlled_job(kind: str) -> bool:
-    return kind in ("index-root", "fclones-scan")
+    return kind in ("index-root", "fclones-scan", "media-dedupe-scan")

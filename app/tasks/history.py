@@ -2,10 +2,13 @@ from sqlalchemy import String, case, cast, func, literal, or_, select
 
 from app.batch.album_organizer_scope import ALBUM_BATCH_KIND, ALBUM_PREVIEW_KIND
 from app.config import Settings
+from app.media_dedupe import EXECUTE_KIND as MEDIA_EXECUTE, SCAN_KIND as MEDIA_SCAN
 from app.models import ScanJob, WorkJob
 
 # Keep these public names aligned with frontend/src/utils/taskTypeLabel.ts.
 _TASK_LABELS = {
+    MEDIA_SCAN: "智能媒体去重扫描",
+    MEDIA_EXECUTE: "执行媒体去重",
     "fclones-scan": "去重扫描",
     "index-root": "更新文件索引",
     "media-organizer-preview": "生成整理预览",
@@ -21,6 +24,7 @@ _TASK_LABELS = {
     "plan-execute": "执行计划",
 }
 _SCOPE_FIELDS = {
+    MEDIA_SCAN: ("$.roots", "array"),
     "fclones-scan": ("$.roots", "array"),
     "index-root": ("$.root", "text"),
     "media-organizer-preview": ("$.selection", "text"),

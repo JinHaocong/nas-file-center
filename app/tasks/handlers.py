@@ -163,3 +163,5 @@ from app.batch.album_organizer_jobs import (
     AlbumOrganizerBatchHandler as AlbumOrganizerBatchHandler,
     AlbumOrganizerPreviewHandler as AlbumOrganizerPreviewHandler,
 )
+from app.media_dedupe.scanner import MediaDedupeScanHandler as MediaDedupeScanHandler
+from app.media_dedupe.plans import MediaDedupeExecuteHandler as MediaDedupeExecuteHandler

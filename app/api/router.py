@@ -40,6 +40,7 @@ from app.media.catalog import (
 )
 from app.media.thumbnails import ThumbnailBusy, ThumbnailUnavailable, load_thumbnail
 from app.media.corrupt_delete import build_corrupt_delete_preview, create_corrupt_delete_plan
+from app.media_dedupe import MEDIA_TASKS
 from app.path_safety import UnsafePathError
 from app.scanners.diagnostics import diagnose_duplicate_pair
 from app.storage_optimization.capability import (
@@ -129,11 +130,15 @@ def _require_restricted_plan_admin(request: Request, plan_id: int, user: User) -
             raise HTTPException(403, "Only administrator can manage this plan")
 
 
-def _require_restricted_task_admin(request: Request, task_id: int, user: User) -> None:
-    """Fence management of restricted BatchPlan execution tasks."""
+def _require_restricted_task_admin(request: Request, task_id: int, user: User, *, read_only=False) -> None:
+    """Protect media paths and restrict management of privileged execution tasks."""
+    if user.role == "admin":
+        return
     with request.app.state.service.SessionLocal() as session:
         task = session.get(WorkJob, task_id)
-        if task is None or task.kind != "batch-plan-execute":
+        if task and task.kind in MEDIA_TASKS:
+            raise HTTPException(403, "只有管理员可以管理媒体去重任务")
+        if read_only or task is None or task.kind != "batch-plan-execute":
             return
         try:
             payload = json.loads(task.state_json or "{}")
@@ -1141,7 +1146,8 @@ def clear_task_history(request: Request, body: ClearTaskHistoryRequest | None = 
 
 
 @router.get("/tasks/{task_id}")
-def get_task_detail(request: Request, task_id: int):
+def get_task_detail(request: Request, task_id: int, current_user: User = Depends(get_current_user)):
+    _require_restricted_task_admin(request, task_id, current_user, read_only=True)
     try:
         return request.app.state.service.get_task_detail(task_id)
     except KeyError as exc:
@@ -1251,7 +1257,9 @@ def get_task_logs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=500),
     level: str | None = None,
+    current_user: User = Depends(get_current_user),
 ):
+    _require_restricted_task_admin(request, task_id, current_user, read_only=True)
     try:
         return request.app.state.service.get_task_logs(
             task_id, page=page, page_size=page_size, level=level
