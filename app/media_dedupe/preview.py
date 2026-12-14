@@ -23,6 +23,7 @@ from app.media import thumbnails
 from app.path_safety import UnsafePathError
 
 from . import fingerprints
+from .posters import decode_poster
 from .video_response import VideoResponse
 
 _MIME = {
@@ -72,17 +73,18 @@ def _bound(path: Path, identity: _Identity) -> Iterator[int]:
 
 
 @lru_cache(maxsize=256)
-def _verify_source(path: Path, identity: _Identity, expected_digest: str | None) -> None:
+def _verify_source(path: Path, identity: _Identity, expected_digest: str | None) -> float:
     """Bind an unchanged payload to its current ctime. Do not change the saved scan."""
     if not _VERIFY_SLOTS.acquire(timeout=1):
         raise thumbnails.ThumbnailBusy
     try:
-        _check_payload(path, identity, expected_digest)
+        return _check_payload(path, identity, expected_digest)
     finally:
         _VERIFY_SLOTS.release()
 
 
-def _check_payload(path: Path, identity: _Identity, expected_digest: str | None) -> None:
+def _check_payload(path: Path, identity: _Identity, expected_digest: str | None) -> float:
+    duration = 0.0
     with _bound(path, identity) as fd:
         if expected_digest is not None:
             digest = sha256()
@@ -98,15 +100,17 @@ def _check_payload(path: Path, identity: _Identity, expected_digest: str | None)
         # A suffix alone cannot authorize streaming arbitrary files as video.
         suffix = path.suffix.lower()
         if suffix in _MIME:
-            video, _, _ = fingerprints._probe(fd, fingerprints._input(fd, suffix), lambda: None)
+            video, _, container = fingerprints._probe(fd, fingerprints._input(fd, suffix), lambda: None)
+            duration = fingerprints._number(video.get("duration")) or fingerprints._number(container.get("duration"))
             if (not video.get("codec_name") or video.get("codec_name") in {"none", "unknown"}
                     or not video.get("width") or not video.get("height")):
                 raise HTTPException(415, "没有可播放的视频流")
         if thumbnails._identity(os.fstat(fd)) != identity:
             raise HTTPException(409, _STALE)
+    return duration
 
 
-def _snapshot(path: Path, settings: Settings, file: dict) -> _Identity:
+def _snapshot(path: Path, settings: Settings, file: dict) -> tuple[_Identity, float]:
     thumbnails._guard(path, settings)
     if any(part.casefold() in {"#recycle", "@recycle", ".applelivephotovideo"} for part in path.parts):
         raise UnsafePathError("Reserved path")
@@ -122,8 +126,8 @@ def _snapshot(path: Path, settings: Settings, file: dict) -> _Identity:
     # blindly: require the original SHA-256 before allowing the new revision.
     digest = None if file.get("ctime_ns") == identity[4] else file["sha256"]
     with _single_source(path):
-        _verify_source(path, identity, digest)
-    return identity
+        duration = _verify_source(path, identity, digest)
+    return identity, duration
 
 
 def _range(value: str, size: int) -> tuple[int, int] | None:
@@ -172,26 +176,15 @@ def _stream(request: Request, path: Path, identity: _Identity, digest: str) -> R
 
 
 @lru_cache(maxsize=64)
-def _video_poster(path: Path, identity: _Identity) -> bytes:
+def _video_poster(path: Path, identity: _Identity, duration: float, hint: float | None) -> bytes:
     """Cache only generated JPEGs after snapshot validation, never source video bytes."""
     if not thumbnails._DECODE_SLOTS.acquire(timeout=1):
         raise thumbnails.ThumbnailBusy
     try:
-        return _decode_poster(path, identity)
+        with _bound(path, identity) as fd:
+            return decode_poster(fd, path.suffix.lower(), duration, hint)
     finally:
         thumbnails._DECODE_SLOTS.release()
-
-
-def _decode_poster(path: Path, identity: _Identity) -> bytes:
-    edge = thumbnails.MAX_EDGE
-    with _bound(path, identity) as fd:
-        # A seekable descriptor also works for large MP4s with a trailing moov atom.
-        return fingerprints._run([
-            "ffmpeg", "-nostdin", *fingerprints._input(fd, path.suffix.lower()),
-            "-map", "0:V:0", "-an", "-sn", "-dn", "-frames:v", "1", "-filter_threads", "1",
-            "-vf", f"scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease",
-            "-threads", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1",
-        ], fd, lambda: None, limit=2 * 1024**2, timeout=8)
 
 
 def _animation(image: Image.Image) -> tuple[bytes, str]:
@@ -251,11 +244,12 @@ def _extra_image(path: Path, identity: _Identity, thumbnail: bool) -> tuple[byte
             return output.getvalue(), "image/jpeg"
 
 
-def _render(path: Path, identity: _Identity, settings: Settings, thumbnail: bool) -> tuple[bytes, str]:
+def _render(path: Path, identity: _Identity, settings: Settings, thumbnail: bool,
+            duration: float, hint: float | None) -> tuple[bytes, str]:
     suffix = path.suffix.lower()
     if suffix in _MIME:
         with _single_source(path):
-            return _video_poster(path, identity), "image/jpeg"
+            return _video_poster(path, identity, duration, hint), "image/jpeg"
     if (suffix in thumbnails._IMAGE_SUFFIXES and identity[2] <= thumbnails.MAX_IMAGE_BYTES
             and (thumbnail or suffix not in {".gif", ".webp"})):
         try:
@@ -277,10 +271,10 @@ def media_response(request: Request, settings: Settings, file: dict, *, thumbnai
     """Serve an internal file snapshot after the route authorizes its scan and group."""
     try:
         path = Path(file["path"])
-        identity = _snapshot(path, settings, file)
+        identity, duration = _snapshot(path, settings, file)
         if not thumbnail and path.suffix.lower() in _MIME:
             return _stream(request, path, identity, file["sha256"])
-        body, mime = _render(path, identity, settings, thumbnail)
+        body, mime = _render(path, identity, settings, thumbnail, duration, file.get("_poster_at"))
         thumbnails._guard(path, settings)
         if thumbnails._source_identity(path) != identity:
             raise HTTPException(409, _STALE)

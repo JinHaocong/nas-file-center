@@ -99,12 +99,14 @@ export function PlanDialog({ state, open, scan, reopen, onClose, resetting, rese
   const canExecute = !blocked && frozen && Boolean(plan.id) && consent === plan.id && scan.execution_enabled;
   const close = () => { command.reset(); setConsent(''); setDestination('zspace'); onClose(Boolean(completed)); };
 
-  function submit() {
-    if (busy || pending || report || invalid || !count || !plan || (frozen && !canExecute)) return;
+  function submit(recheck = false) {
+    if (busy || pending || report || invalid || !count || !plan) return;
+    if (recheck ? !frozen : frozen && !canExecute) return;
     setConsent('');
     command.run(async () => {
       try {
-        const result = frozen ? await api.execute(scan.id, plan.id, destination)
+        const result = recheck ? await api.recheck(scan.id, plan.id)
+          : frozen ? await api.execute(scan.id, plan.id, destination)
           : draft ? await api.freeze(scan.id, plan.id) : await api.draft(scan.id);
         await state.update(result);
       } catch (error) {
@@ -153,7 +155,12 @@ export function PlanDialog({ state, open, scan, reopen, onClose, resetting, rese
             </div>}
             {frozen && !invalid && <>
               <div className={'md-note' + (!plan.zspace_available ? ' is-warn' : '')}>
-                <ShieldCheck size={17} />{!plan.zspace_available ? '极空间授权不可用，文件仍在原处。' :
+                <ShieldCheck size={17} />{!plan.zspace_available ? <>
+                  <span>极空间回收站暂不可用。请检查网络和授权后重新校验。</span>
+                  <ConsoleButton size="sm" disabled={busy || pending} onClick={() => submit(true)}>
+                    重新校验
+                  </ConsoleButton>
+                </> :
                   '校验通过，保留版本和待回收文件均与复核时一致。'}
               </div>
               <div className="md-route">
@@ -181,7 +188,7 @@ export function PlanDialog({ state, open, scan, reopen, onClose, resetting, rese
       </ConsoleButton>
       {count > 0 && !report && <ConsoleButton variant={frozen ? 'danger' : 'primary'}
         leadingIcon={frozen ? <Trash2 size={16} /> : undefined} loading={command.busy}
-        disabled={busy || pending || invalid || (frozen && !canExecute)} onClick={submit}>
+        disabled={busy || pending || invalid || (frozen && !canExecute)} onClick={() => submit()}>
         {draft ? '冻结并校验' : frozen ? '确认执行' : '生成计划草稿'}
       </ConsoleButton>}
     </footer>

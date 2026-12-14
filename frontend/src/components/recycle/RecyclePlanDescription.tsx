@@ -17,7 +17,8 @@ export function RecyclePlanDescription({ name, preflight }: { name: string; pref
       : <RecycleNotice title="请选择本次处理方式" warning>
           极空间当前无法验证授权，文件还未移动。你可以终止，或仅将本次计划移入 NAS File Center 隔离区。
         </RecycleNotice>}
-    <p className="nfc-recycle-detail">{files > 0 && '执行前仍会重新校验文件和保留副本。'}
+    <p className="nfc-recycle-detail">{preflight.status === 'available' && '按原路径向极空间提交回收请求。'}
+      {files > 0 && '执行前仍会重新校验文件和保留副本。'}
       {directories > 0 && '移入前会重新检查目录。发现新文件时保留目录。'}</p>
   </div>;
 }

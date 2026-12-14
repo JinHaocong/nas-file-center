@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
 import time
-
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 
 _CLI_TIMEOUT = 12
 _CONFIRM_TIMEOUT = 5.0
@@ -110,7 +109,7 @@ class ZSpaceRecycleClient:
         try:
             result = subprocess.run(
                 self.cli_arguments(*args), env=self.cli_environment(), stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=_CLI_TIMEOUT + 3,
+                capture_output=True, check=False, timeout=_CLI_TIMEOUT + 3,
             )
         except subprocess.TimeoutExpired:
             raise ZSpaceConnectionError("unreachable", "极空间命令超时，回收结果待核对") from None
@@ -196,53 +195,95 @@ class ZSpaceRecycleClient:
         directory: bool = False,
         require_empty: bool = False,
     ) -> None:
-        """Recycle the bound path once, recording request intent when a callback is provided."""
+        """Send the verified original path once, after persisting any required intent."""
+        self._recycle_paths(
+            (source,), (tuple(identity),), fence=fence, directory=directory, require_empty=require_empty,
+            before_dispatch=(lambda: before_dispatch(source)) if before_dispatch is not None else None,
+        )
+
+    def recycle_files(
+        self,
+        sources: Sequence[Path],
+        *,
+        identities: Sequence[Sequence[int]],
+        fence: Callable[[], None],
+        before_dispatch: Callable[[], None],
+    ) -> None:
+        """Submit both components of a Live Photo together. Partial success requires review."""
+        paths = tuple(sources)
+        frozen = tuple(map(tuple, identities))
+        if (len(paths) != 2 or len(frozen) != 2 or paths[0].parent != paths[1].parent
+                or paths[0] == paths[1] or frozen[0][:2] == frozen[1][:2]):
+            raise RecycleSourceChanged("实况照片配对信息无效")
+        self._recycle_paths(paths, frozen, fence=fence, directory=False, require_empty=False,
+                            before_dispatch=before_dispatch)
+
+    def _recycle_paths(
+        self,
+        sources: tuple[Path, ...],
+        identities: tuple[tuple[int, ...], ...],
+        *,
+        fence: Callable[[], None],
+        directory: bool,
+        require_empty: bool,
+        before_dispatch: Callable[[], None] | None,
+    ) -> None:
         try:
-            path = self.remote_path(source)
+            remote = [self.remote_path(source) for source in sources]
         except ValueError as exc:
             raise RecycleUnavailable(str(exc)) from exc
-        expected = tuple(identity)
-        include_ctime = len(expected) == 5
+        if any(len(row) not in (4, 5) or any(type(value) is not int for value in row) for row in identities):
+            raise RecycleSourceChanged("回收文件身份不完整")
+
+        def observe():
+            return tuple(self._local_identity(
+                source, directory=directory, include_ctime=len(expected) == 5, require_empty=require_empty,
+            ) for source, expected in zip(sources, identities, strict=True))
 
         def verify_before_dispatch() -> None:
             try:
-                current = self._local_identity(
-                    source, directory=directory, include_ctime=include_ctime, require_empty=require_empty,
-                )
+                current = observe()
             except ZSpaceRecycleError as exc:
                 raise RecycleSourceChanged(str(exc)) from exc
-            if current != expected:
+            if current != identities:
                 raise RecycleSourceChanged("回收文件已变化，需重新预览")
 
         fence()
         verify_before_dispatch()
         if before_dispatch is not None:
-            before_dispatch(source)
+            before_dispatch()
             fence()
             verify_before_dispatch()
 
         try:
-            self._run("delete", {"paths": [path]}, confirm=True)
-        except RecycleUnavailable:
-            raise
-        except ZSpaceConnectionError as exc:
-            if exc.status == "authorization_failed":
-                raise RecycleUnavailable(str(exc)) from exc
-            raise RecycleUncertain(source, str(exc)) from exc
+            self._run("delete", {"paths": remote}, confirm=True)
         except ZSpaceRecycleError as exc:
-            raise RecycleUncertain(source, str(exc)) from exc
+            denied = isinstance(exc, RecycleUnavailable) or (
+                isinstance(exc, ZSpaceConnectionError) and exc.status == "authorization_failed"
+            )
+            if denied:
+                # Never offer a second destination if a remote batch may
+                # already have removed one of the reviewed originals.
+                try:
+                    unchanged = observe() == identities
+                except ZSpaceRecycleError:
+                    unchanged = False
+                if unchanged:
+                    raise RecycleUnavailable(str(exc)) from exc
+            raise RecycleUncertain(sources[0], str(exc)) from exc
 
         deadline = time.monotonic() + _CONFIRM_TIMEOUT
         while True:
             try:
-                current = self._local_identity(source, directory=directory, include_ctime=include_ctime)
+                current = observe()
             except ZSpaceRecycleError as exc:
-                raise RecycleUncertain(source, str(exc)) from exc
-            if current is None:
+                raise RecycleUncertain(sources[0], str(exc)) from exc
+            if all(info is None for info in current):
                 fence()
                 return
-            if current != expected:
-                raise RecycleUncertain(source, "回收期间原路径已被替换，结果待核对")
+            for source, info, expected in zip(sources, current, identities, strict=True):
+                if info is not None and info != expected:
+                    raise RecycleUncertain(source, "回收期间原路径已被替换，结果待核对")
             if time.monotonic() >= deadline:
-                raise RecycleUncertain(source, "极空间已接收请求，原文件仍在，回收结果待核对")
+                raise RecycleUncertain(sources[0], "极空间已接收请求，原文件仍在，回收结果待核对")
             time.sleep(0.1)

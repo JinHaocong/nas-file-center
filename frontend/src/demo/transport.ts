@@ -5,7 +5,7 @@ import {
   batchResults, conflictFolder, entries, ids, library, mediaFolder, photoConflict, photoLibrary,
   previewMoves, previewUnits, progress, task, timestamp, workflow, workflowFiles, workflowFolder,
 } from './fixtures';
-import { mediaDedupeRequest, mediaTasks, resetMediaDedupe } from './mediaDedupe';
+import { cleanupMediaTasks, mediaDedupeRequest, mediaTasks, resetMediaDedupe } from './mediaDedupe';
 import { resetDemo as resetSession, saveDemo, session } from './session';
 
 export function resetDemo() {
@@ -222,8 +222,18 @@ function read(url: URL, signal?: AbortSignal | null): Response | Promise<Respons
 /** Keep mutations local and explicitly allow only demonstrable operations. */
 function write(url: URL, init: RequestInit) {
   const path = url.pathname;
+  const taskId = /^\/api\/tasks\/(\d+)$/.exec(path)?.[1];
+  if (init.method === 'DELETE' && taskId) return cleanupMediaTasks(taskId) ?? unavailable();
   if (init.method !== 'POST') return unavailable();
   const body: Record<string, unknown> = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+  if (path === '/api/tasks/clear-history') {
+    const { statuses } = body;
+    if (!Array.isArray(statuses) || !statuses.length || !statuses.every(value =>
+      ['completed', 'failed', 'cancelled'].includes(value))) {
+      return Response.json({ detail: '请先选择要清理的任务状态。' }, { status: 400 });
+    }
+    return cleanupMediaTasks(statuses) ?? unavailable();
+  }
   if (path === '/api/filesystem/recent') return read(url);
   if (path.startsWith(`${workflowPath}/`)) return workflowWrite(path, body);
   if (path === `${organizer}/previews` && typeof body.selection === 'string' && inScope(body.selection, library)) {

@@ -6,9 +6,23 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
 import * as toasts from '../src/components/ui/ConsoleToast';
+import { RecyclePlanDescription } from '../src/components/recycle/RecyclePlanDescription';
 import { TaskRecyclePanel } from '../src/components/recycle/TaskRecyclePanel';
 import { PlanDetailPage } from '../src/pages/Plans/PlanDetail';
 import type { TaskRecycleState } from '../src/types/recycle';
+
+test('only the authorized native route promises dispatch by original path', t => {
+  const panel = (status: 'available' | 'unavailable') => <RecyclePlanDescription name="清理" preflight={{
+    status, count: 2, directory_count: 1,
+  }} />;
+  let view!: ReactTestRenderer;
+  act(() => { view = TestRenderer.create(panel('available')); });
+  t.after(() => { act(() => view.unmount()); });
+  assert.match(JSON.stringify(view.toJSON()), /按原路径向极空间提交回收请求/);
+  act(() => view.update(panel('unavailable')));
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /按原路径向极空间提交回收请求/);
+  assert.match(JSON.stringify(view.toJSON()), /请选择本次处理方式/);
+});
 
 test('a failed authorization check requires an explicit quarantine choice before enqueue', async t => {
   const planId = '9007199254740993';
@@ -125,6 +139,8 @@ test('manual recycle review sends the opaque token for the displayed remote item
     </QueryClientProvider>);
   });
   assert.equal(view.root.findByType('code').children.join(''), remotePath);
+  assert.match(JSON.stringify(view.toJSON()), /请先在极空间回收站核对这次请求的结果/);
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /暂存位置/);
   const button = view.root.findByType('button');
   await act(async () => { button.props.onClick(); });
   assert.deepEqual(requests, [{

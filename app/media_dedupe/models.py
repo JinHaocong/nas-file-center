@@ -45,6 +45,16 @@ class MediaDedupeFingerprint(Base):
     body_json: Mapped[str] = mapped_column(Text)
 
 
+class MediaDedupeFingerprintUse(Base):
+    """Include unmatched media and cache hits, which never appear in duplicate groups."""
+    __tablename__ = "media_dedupe_fingerprint_uses"
+
+    scan_id: Mapped[int] = mapped_column(ForeignKey("media_dedupe_scans.job_id", ondelete="CASCADE"), primary_key=True)
+    path_key: Mapped[str] = mapped_column(
+        ForeignKey("media_dedupe_fingerprints.path_key", ondelete="CASCADE"), primary_key=True, index=True,
+    )
+
+
 class MediaDedupeIgnore(Base):
     __tablename__ = "media_dedupe_ignored"
 

@@ -108,8 +108,10 @@ def preview(request: Request, scan_id: ScanId, group_id: Key, version_id: Key,
             resource: Literal["thumbnail", "preview", "motion"]):
     service = request.app.state.service
     with _errors():
-        file = review.preview_file(service, scan_id, group_id, version_id, motion=resource == "motion")
-        return media_response(request, service.settings, file, thumbnail=resource == "thumbnail")
+        thumbnail = resource == "thumbnail"
+        file = review.preview_file(service, scan_id, group_id, version_id,
+                                   motion=resource == "motion", thumbnail=thumbnail)
+        return media_response(request, service.settings, file, thumbnail=thumbnail)
 
 
 @router.put("/{scan_id}/groups/{group_id}/decision")
@@ -143,6 +145,13 @@ def freeze_draft(request: Request, scan_id: ScanId, payload: FrozenPlan):
     service = request.app.state.service
     with _errors():
         return plans.freeze_plan(service.SessionLocal, service.settings, scan_id, payload.plan_id)
+
+
+@router.post("/{scan_id}/plan/recheck")
+def recheck_frozen(request: Request, scan_id: ScanId, payload: FrozenPlan):
+    service = request.app.state.service
+    with _errors():
+        return plans.freeze_plan(service.SessionLocal, service.settings, scan_id, payload.plan_id, recheck=True)
 
 
 @router.post("/{scan_id}/plan/execute")

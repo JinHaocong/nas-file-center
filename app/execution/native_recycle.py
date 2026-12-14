@@ -1,14 +1,13 @@
 """Route explicitly authorized removals through the configured ZSpace client."""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from contextlib import contextmanager
 import errno
 import os
-from pathlib import Path
 import re
 import stat
-from uuid import uuid4
+from collections.abc import Callable, Sequence
+from contextlib import contextmanager
+from pathlib import Path
 
 from app.batch.media_organizer_recycle import zspace_client
 from app.batch.zspace_recycle import (
@@ -25,7 +24,6 @@ from app.fs_ops import (
     rename_noreplace_at,
 )
 from app.path_safety import NATIVE_RECYCLE_STAGE_PREFIX, is_native_recycle_stage
-
 
 _STAGE_NAME = re.compile(rf"{re.escape(NATIVE_RECYCLE_STAGE_PREFIX)}[0-9a-f]{{32}}(?:-.{{1,32}})?\Z")
 
@@ -62,12 +60,11 @@ def recycle_file(
     identity: Sequence[int],
     fence: Callable[[], None],
     before_dispatch: Callable[[Path], None],
-    before_stage: Callable[[Path], None],
 ) -> None:
     """Recycle one already-validated regular file."""
-    _recycle_staged(
+    _recycle_original(
         client, source, identity=identity, directory=False, require_empty=False,
-        fence=fence, before_stage=before_stage, before_dispatch=before_dispatch,
+        fence=fence, before_dispatch=before_dispatch,
     )
 
 
@@ -78,12 +75,11 @@ def recycle_directory(
     identity: Sequence[int],
     fence: Callable[[], None],
     before_dispatch: Callable[[Path], None],
-    before_stage: Callable[[Path], None],
 ) -> None:
     """Recycle a whole directory when the frozen plan explicitly names it."""
-    _recycle_staged(
+    _recycle_original(
         client, source, identity=identity, directory=True, require_empty=False,
-        fence=fence, before_stage=before_stage, before_dispatch=before_dispatch,
+        fence=fence, before_dispatch=before_dispatch,
     )
 
 
@@ -112,6 +108,7 @@ def _bound_parent(source: Path, parent_fd: int) -> bool:
 
 
 def _rename_sibling(parent_fd: int, source: str, target: str, *, directory: bool) -> None:
+    """Only for restoring a private name created by an older release."""
     try:
         rename_noreplace_at(parent_fd, source, parent_fd, target)
     except OSError as exc:
@@ -123,19 +120,6 @@ def _rename_sibling(parent_fd: int, source: str, target: str, *, directory: bool
         # Keep the no-clobber guarantee when a FUSE mount only supports its
         # vendor rename. The positive probe uses the same parent and object kind.
         os.rename(source, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-
-
-def _stage_path(source: Path, parent_fd: int) -> Path:
-    prefix = f"{NATIVE_RECYCLE_STAGE_PREFIX}{uuid4().hex}"
-    try:
-        limit = os.fpathconf(parent_fd, "PC_NAME_MAX")
-    except (OSError, ValueError):
-        limit = 255
-    # Retain a recognizable part of the original name without splitting a UTF-8 character.
-    suffix = source.name[:32]
-    while suffix and len(os.fsencode(f"{prefix}-{suffix}")) > limit:
-        suffix = suffix[:-1]
-    return source.with_name(f"{prefix}-{suffix}" if suffix else prefix)
 
 
 @contextmanager
@@ -225,16 +209,15 @@ def recycle_empty_directory(
     expected_inode: int | None,
     fence: Callable[[], None],
     before_dispatch: Callable[[Path], None],
-    before_stage: Callable[[Path], None],
 ) -> None:
     """Recycle an empty folder only while its identity and emptiness remain valid."""
-    _recycle_staged(
+    _recycle_original(
         client, source, identity=(expected_device, expected_inode), directory=True, require_empty=True,
-        fence=fence, before_stage=before_stage, before_dispatch=before_dispatch,
+        fence=fence, before_dispatch=before_dispatch,
     )
 
 
-def _capture(
+def _recycle_original(
     client: ZSpaceRecycleClient,
     source: Path,
     *,
@@ -242,84 +225,36 @@ def _capture(
     directory: bool,
     require_empty: bool,
     fence: Callable[[], None],
-    before_stage: Callable[[Path], None],
-) -> tuple[Path, tuple[int, ...]]:
-    """Move the frozen inode to a private same-parent name before using a path-only API."""
-    staged = None
-    moved = False
-    try:
-        with safe_open_parent_fd(source, [client.local_root]) as (parent_fd, leaf):
-            fence()
-            with _open_object(parent_fd, leaf, directory=directory, require_empty=require_empty) as descriptor:
-                frozen = _bound_snapshot(parent_fd, leaf, descriptor, identity, directory=directory, require_empty=require_empty)
-                staged = _stage_path(source, parent_fd)
-                before_stage(staged)
-                fence()
-                if not _bound_parent(source, parent_fd):
-                    raise RecycleSourceChanged("回收路径的父目录已变化")
-                _bound_snapshot(parent_fd, leaf, descriptor, frozen, directory=directory, require_empty=require_empty)
-                try:
-                    _rename_sibling(parent_fd, leaf, staged.name, directory=directory)
-                except (OSError, NotImplementedError) as exc:
-                    # A failing FUSE call can have changed the namespace. Check
-                    # both names before allowing a different destination.
-                    try:
-                        prior = _stat_at(parent_fd, leaf)
-                        staged_missing = _stat_at(parent_fd, staged.name) is None
-                    except OSError as check_error:
-                        raise RecycleUncertain(staged, "无法核对暂存结果") from check_error
-                    if _identity_matches(prior, *frozen[:2], directory=directory) and staged_missing:
-                        raise RecycleUnavailable("当前存储无法安全暂存项目") from exc
-                    raise RecycleUncertain(staged, "暂存结果待核对") from exc
-
-                moved = True
-                # Rename can advance ctime. The other frozen fields and the open
-                # descriptor must still bind the newly named entry.
-                captured = _bound_snapshot(
-                    parent_fd, staged.name, descriptor, frozen[:4], directory=directory, require_empty=require_empty,
-                )
-                return staged, captured
-    except (RecycleUnavailable, RecycleUncertain):
-        raise
-    except (RecycleSourceChanged, FileNotFoundError, FileExistsError, NotADirectoryError, ValueError) as exc:
-        if moved:
-            recover_staged_recycle(
-                client, source, staged, expected_device=identity[0], expected_inode=identity[1],
-                fence=fence, directory=directory,
-            )
-        if isinstance(exc, RecycleSourceChanged):
-            raise
-        raise RecycleSourceChanged("待回收路径或其父目录已变化") from exc
-    except (OSError, NotImplementedError) as exc:
-        if moved:
-            raise RecycleUncertain(staged, "暂存结果待核对") from exc
-        raise RecycleUnavailable("当前存储无法安全暂存项目") from exc
-
-
-def _recycle_staged(
-    client: ZSpaceRecycleClient,
-    source: Path,
-    *,
-    identity: Sequence[int | None],
-    directory: bool,
-    require_empty: bool,
-    fence: Callable[[], None],
-    before_stage: Callable[[Path], None],
     before_dispatch: Callable[[Path], None],
 ) -> None:
+    """Submit the reviewed path without renaming it or creating a replacement link."""
     _check_mapping(client, source)
-    staged, captured = _capture(
-        client, source, identity=identity, directory=directory, require_empty=require_empty,
-        fence=fence, before_stage=before_stage,
+    if len(identity) not in ((2, 4, 5) if directory else (4, 5)) or None in identity:
+        raise RecycleSourceChanged("回收项目的文件身份不完整")
+
+    def bound_identity(expected):
+        try:
+            with safe_open_parent_fd(source, [client.local_root]) as (parent_fd, leaf):
+                if not _bound_parent(source, parent_fd):
+                    raise RecycleSourceChanged("回收路径的父目录已变化")
+                with _open_object(parent_fd, leaf, directory=directory, require_empty=require_empty) as fd:
+                    return _bound_snapshot(parent_fd, leaf, fd, expected, directory=directory,
+                                           require_empty=require_empty)
+        except RecycleSourceChanged:
+            raise
+        except (OSError, ValueError, NotImplementedError) as exc:
+            raise RecycleSourceChanged("无法安全核对原路径，请重新预览") from exc
+
+    fence()
+    captured = bound_identity(identity)
+
+    def remember(path: Path) -> None:
+        # Re-open after persisting the intent. The external API is path-only,
+        # so the final local identity check cannot lock the name on the NAS.
+        before_dispatch(path)
+        bound_identity(captured)
+
+    client.recycle(
+        source, identity=captured, fence=fence, before_dispatch=remember,
+        directory=directory, require_empty=require_empty,
     )
-    try:
-        client.recycle(
-            staged, identity=captured, fence=fence, before_dispatch=before_dispatch,
-            directory=directory, require_empty=require_empty,
-        )
-    except (RecycleUnavailable, RecycleSourceChanged):
-        recover_staged_recycle(
-            client, source, staged, expected_device=captured[0], expected_inode=captured[1],
-            fence=fence, directory=directory,
-        )
-        raise

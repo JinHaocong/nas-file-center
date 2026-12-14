@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Check, Pause, Play } from 'lucide-react';
 
+import { useReviewCover } from '../../components/ui/MediaThumbnail';
 import type { Entry, Group } from '../../api/mediaDedupe';
 import { letter } from './reviewModel';
 import { onPreviewVisibility, useVideoSource } from './videoSource';
@@ -20,33 +21,63 @@ export function timeline(left: number, right: number, offset: number) {
   return { start, end, clamp: (time: number) => Math.max(start, Math.min(end, time)) };
 }
 
-/** The details dialog is opened explicitly. Leave loading to the native play control. */
+/** An independent layer stays visible while WebKit replaces its own poster with the video surface. */
+function VideoCover({ cover }: { cover: ReturnType<typeof useReviewCover> }) {
+  return <div className="md-video-cover">
+    {cover.image ? <img src={cover.image} alt="" draggable={false} onError={cover.onError} />
+      : cover.failed ? <button type="button" onClick={cover.retry}>重新加载封面</button>
+      : <span role="status">封面加载中</span>}
+  </div>;
+}
+
+/** Keep native controls once the first frame is visible. Start the source in the user gesture. */
 export function SingleVideo({ url, entry }: { url: string; entry: Entry }) {
   const [error, setError] = useState('');
+  const [opening, setOpening] = useState(false);
+  const generation = useRef(0);
+  const cover = useReviewCover(entry.thumbnail_url);
   const track = useVideoSource(url, fail);
-  function fail(message: string) {
+  function fail(message = '') {
+    generation.current++;
     track.release();
+    setOpening(false);
     setError(message);
   }
-  function enable() {
-    const video = track.ref.current;
-    if (video && !video.hasAttribute('src')) video.src = url;
+  async function play() {
+    const video = track.attach();
+    if (!video) return;
+    const token = ++generation.current;
     setError('');
+    setOpening(true);
+    track.watch();
+    try {
+      await video.play();
+    } catch {
+      if (token === generation.current) fail('无法播放，请检查文件或浏览器的格式支持。');
+    }
   }
   useLayoutEffect(() => {
-    enable();
-    return onPreviewVisibility(() => track.release(), enable);
+    const detach = onPreviewVisibility(() => fail());
+    return () => { generation.current++; detach(); };
   }, [url]);
   return <>
-    <video ref={track.ref} controls playsInline preload="none" poster={entry.thumbnail_url}
-      aria-label={entry.motion_name || entry.name}
-      onPlay={track.watch} onPlaying={track.progress} onWaiting={track.watch}
-      onSeeking={track.watch} onSeeked={track.progress} onPause={track.clear}
-      onError={({ currentTarget }) => {
-        if (track.current(currentTarget)) fail('无法读取视频，请检查文件或浏览器的格式支持。');
-      }} />
+    <div className="md-new-video" style={{ aspectRatio: entry.dimensions.replace('×', '/') }}>
+      <video ref={track.ref} controls playsInline preload="none" poster={cover.image || undefined}
+        aria-label={entry.motion_name || entry.name} tabIndex={track.hasFrame ? 0 : -1}
+        onPlay={track.watch} onPlaying={track.progress} onWaiting={track.watch}
+        onSeeking={track.watch} onSeeked={track.progress} onPause={() => { track.clear(); track.reveal(); }}
+        onLoadedData={track.progress} onCanPlay={track.reveal} onTimeUpdate={track.checkFrames}
+        onError={({ currentTarget }) => {
+          if (track.current(currentTarget)) fail('无法读取视频，请检查文件或浏览器的格式支持。');
+        }} />
+      {!track.hasFrame && <VideoCover cover={cover} />}
+      {!track.hasFrame && !error && <button className="md-start-video" aria-label={opening ? '取消加载' : '播放视频'}
+        type="button" onClick={() => opening ? fail() : play()}>
+        {opening ? <Pause size={19} /> : <Play size={19} />}
+      </button>}
+    </div>
     {error && <p role="alert" className="md-note is-warn">
-      {error}<button onClick={enable}>重新加载</button>
+      {error}<button onClick={play}>重新加载</button>
     </p>}
   </>;
 }
@@ -87,6 +118,7 @@ function VideoPair({ group, focus, setFocus, align, setAlign }: VideoProps & {
   const left = useVideoSource(src(first), stop);
   const right = useVideoSource(src(second), stop);
   const tracks = [left, right];
+  const covers = [useReviewCover(first.thumbnail_url), useReviewCover(second.thumbnail_url)];
 
   function move(time: number) {
     cursor.current = time;
@@ -112,6 +144,7 @@ function VideoPair({ group, focus, setFocus, align, setAlign }: VideoProps & {
     tracks.forEach(track => {
       track.clear();
       track.ref.current?.pause();
+      track.reveal();
     });
     setPlaying(false);
   }
@@ -224,7 +257,7 @@ function VideoPair({ group, focus, setFocus, align, setAlign }: VideoProps & {
     <div className="md-video-row">
       {[first, second].map((entry, i) => <div className="md-frame" key={entry.id}>
         <video ref={tracks[i].ref} aria-label={entry.motion_name || entry.name}
-          playsInline muted preload="none" poster={entry.thumbnail_url}
+          playsInline muted preload="none" poster={covers[i].image || undefined}
           onLoadedMetadata={({ currentTarget: video }) => {
             if (!tracks[i].current(video)) return;
             const length = video.duration;
@@ -236,13 +269,15 @@ function VideoPair({ group, focus, setFocus, align, setAlign }: VideoProps & {
           onPlaying={tracks[i].progress}
           onSeeked={tracks[i].progress}
           onLoadedData={tracks[i].progress}
-          onTimeUpdate={i === 0 ? sync : undefined}
+          onCanPlay={tracks[i].reveal}
+          onTimeUpdate={() => { tracks[i].checkFrames(); if (i === 0) sync(); }}
           onEnded={({ currentTarget }) => {
             if (tracks[i].current(currentTarget)) { pause(); move(end); }
           }}
           onError={({ currentTarget }) => {
             if (tracks[i].current(currentTarget)) stop('无法读取 ' + entry.name + '，文件可能已变化或浏览器不支持此格式。');
           }} />
+        {!tracks[i].hasFrame && <VideoCover cover={covers[i]} />}
         <span className="md-frame-tag">{letter(i ? focus : 0)}</span>
       </div>)}
     </div>

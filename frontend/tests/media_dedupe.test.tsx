@@ -193,6 +193,66 @@ test('mounting and rapidly changing groups and versions only renders posters unt
   assert.ok(players.slice(-2).every(p => !p.src));
 });
 
+test('each lane keeps its own cover until a presented frame, restoring on release and ignoring old callbacks', t => {
+  const { players, view, play, metadata, render } = videoPair(t);
+  const video = (i: number) => view.root.findAllByType('video')[i].props;
+  const covers = () => view.root.findAllByProps({ className: 'md-video-cover' }).length;
+  const callbacks: Array<() => void> = [];
+  for (const player of players) Object.assign(player, {
+    requestVideoFrameCallback(callback: () => void) { callbacks.push(callback); return callbacks.length; },
+    cancelVideoFrameCallback() {},
+  });
+  assert.equal(covers(), 2);
+  play();
+  metadata();
+  act(() => { video(0).onLoadedData(); video(1).onLoadedData(); });
+  assert.equal(covers(), 2, 'metadata and decoding alone do not replace the poster');
+  act(() => callbacks[0]());
+  assert.equal(covers(), 1);
+  act(() => video(1).onError({ currentTarget: players[1] }));
+  assert.equal(covers(), 2);
+  play();
+  metadata();
+  act(() => callbacks[1]());
+  assert.equal(covers(), 2);
+  render(1);
+  assert.equal(covers(), 2);
+  assert.ok(players.every(p => !p.src));
+});
+
+test('legacy players remove the cover only after the selected frame is available', t => {
+  const { view, play, metadata, players } = videoPair(t);
+  const coverCount = () => view.root.findAllByProps({ className: 'md-video-cover' }).length;
+  play();
+  const left = () => view.root.findAllByType('video')[0].props;
+  act(() => left().onLoadedData());
+  assert.equal(coverCount(), 2);
+  metadata();
+  Object.assign(players[0], { seeking: true });
+  act(() => left().onLoadedData());
+  assert.equal(coverCount(), 2);
+  Object.assign(players[0], { seeking: false });
+  act(() => left().onSeeked());
+  assert.equal(coverCount(), 1);
+});
+
+test('a throttled frame callback falls back only after non-dropped frames are reported', t => {
+  const { view, play, metadata, players } = videoPair(t);
+  const quality = { totalVideoFrames: 1, droppedVideoFrames: 1 };
+  const left = () => view.root.findAllByType('video')[0].props;
+  Object.assign(players[0], {
+    requestVideoFrameCallback() { return 1; },
+    getVideoPlaybackQuality() { return quality; },
+  });
+  play();
+  metadata();
+  act(() => { left().onLoadedData(); left().onTimeUpdate(); });
+  assert.equal(view.root.findAllByProps({ className: 'md-video-cover' }).length, 2);
+  quality.totalVideoFrames++;
+  act(() => left().onTimeUpdate());
+  assert.equal(view.root.findAllByProps({ className: 'md-video-cover' }).length, 1);
+});
+
 test('slider changes coalesce and alignment moves only the affected track', t => {
   const { players, view, metadata } = videoPair(t);
   const range = view.root.findByType('input');
@@ -293,10 +353,17 @@ test('new file details use native controls without preloading and release on clo
   assert.equal(video.props.preload, 'none');
   assert.equal(video.props.controls, true);
   assert.equal(player.plays, 0);
+  assert.equal(player.src, '');
+  act(() => { view.root.findByProps({ 'aria-label': '播放视频' }).props.onClick(); });
+  assert.equal(player.plays, 1);
+  assert.ok(view.root.findByProps({ className: 'md-video-cover' }));
   act(() => { video.props.onPlay(); t.mock.timers.tick(30_000); });
   assert.equal(player.src, '');
-  act(() => view.root.findByType('button').props.onClick());
+  act(() => { view.root.findByType('button').props.onClick(); });
   assert.equal(player.src, '/preview/video');
+  player.readyState = 2;
+  act(() => video.props.onLoadedData());
+  assert.equal(view.root.findAllByProps({ className: 'md-video-cover' }).length, 0);
   act(() => view.unmount());
   assert.equal(player.src, '');
 });
@@ -333,7 +400,8 @@ test('review, freeze and confirm preserve exact IDs, invalidate consent on desti
       return Response.json({ ok: true });
     }
     if (route === '/plan') plan = { ...plan, id: 'plan-A', status: 'draft', count: 1, bytes: b.size };
-    if (route === '/plan/freeze') plan.status = 'frozen';
+    if (route === '/plan/freeze') plan = { ...plan, status: 'frozen', zspace_available: false };
+    if (route === '/plan/recheck') plan = { ...plan, id: 'plan-B', zspace_available: true };
     if (route === '/plan/execute') {
       plan = { ...plan, status: 'queued', destination: body.destination, job_id: '789' };
     }
@@ -370,6 +438,11 @@ test('review, freeze and confirm preserve exact IDs, invalidate consent on desti
   await waitFor(() => Boolean(button('确认执行')), 'confirmation');
   assert.equal(button('确认执行').props.disabled, true);
   const ack = () => view.root.findByProps({ className: 'md-consent' }).findByType('input');
+  assert.equal(ack().props.disabled, true);
+  await click('重新校验', true);
+  await waitFor(() => !ack().props.disabled, 'new authorization');
+  assert.equal(ack().props.checked, false);
+  assert.equal(button('确认执行').props.disabled, true);
   act(() => ack().props.onChange({ target: { checked: true } }));
   await click('文件隔离区');
   assert.equal(ack().props.checked, false);
@@ -381,7 +454,8 @@ test('review, freeze and confirm preserve exact IDs, invalidate consent on desti
     { path: '/groups/' + g.id + '/decision', body: { type: 'plan', keep_id: a.id, selected_ids: [b.id] } },
     { path: '/plan', body: {} },
     { path: '/plan/freeze', body: { plan_id: 'plan-A' } },
-    { path: '/plan/execute', body: { plan_id: 'plan-A', destination: 'quarantine', confirm: true } },
+    { path: '/plan/recheck', body: { plan_id: 'plan-A' } },
+    { path: '/plan/execute', body: { plan_id: 'plan-B', destination: 'quarantine', confirm: true } },
   ]);
   g.decision!.type = 'done';
   plan.status = 'completed';

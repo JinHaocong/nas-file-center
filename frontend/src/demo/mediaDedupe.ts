@@ -1,4 +1,5 @@
 import type { Decision, Entry, Group, Plan, Scan, ScanJob, Tab } from '../api/mediaDedupe';
+import type { MediaCleanupFeedback } from '../types/task';
 import { progress, task, timestamp, type DemoTask } from './fixtures';
 import coast from './images/coast.jpg';
 import woods from './images/woods.jpg';
@@ -184,22 +185,48 @@ function refresh(record: RecordState) {
   return scan;
 }
 
-export function mediaTasks() {
+function recordTasks(record: RecordState) {
   const items: DemoTask[] = [];
-  for (const record of records) {
-    const scan = refresh(record);
-    const { plan } = record;
-    if (plan.job_id && (plan.status === 'completed' || plan.status === 'running' || plan.status === 'queued')) {
-      const complete = plan.status === 'completed';
-      items.push(task(plan.job_id, 'media-dedupe-execute', plan.status,
-        progress(complete ? plan.count : 0, plan.count, complete ? '模拟回收完成' : '正在核验媒体'),
-        { scan_id: scan.id, destination: plan.destination }, new Date(record.execution).toISOString()));
-    }
-    const stats = scan.progress;
-    items.push(task(scan.id, 'media-dedupe-scan', scan.status, progress(stats.current, stats.total, stats.message),
-      { name: scan.name, incoming: scan.incoming, library: scan.library }, scan.created_at));
+  const scan = refresh(record);
+  const { plan } = record;
+  if (plan.job_id && (plan.status === 'completed' || plan.status === 'running' || plan.status === 'queued')) {
+    const complete = plan.status === 'completed';
+    items.push(task(plan.job_id, 'media-dedupe-execute', plan.status,
+      progress(complete ? plan.count : 0, plan.count, complete ? '模拟回收完成' : '正在核验媒体'),
+      { scan_id: scan.id, destination: plan.destination }, new Date(record.execution).toISOString()));
   }
+  const stats = scan.progress;
+  items.push(task(scan.id, 'media-dedupe-scan', scan.status, progress(stats.current, stats.total, stats.message),
+    { name: scan.name, incoming: scan.incoming, library: scan.library }, scan.created_at));
   return items;
+}
+
+export function mediaTasks() {
+  return records.flatMap(recordTasks);
+}
+
+/** A demo scan owns its decisions, plan and execution. Keep unrelated fixtures untouched. */
+export function cleanupMediaTasks(target: string | string[]) {
+  const feedback: MediaCleanupFeedback = { scan_count: 0, job_count: 0, fingerprint_count: 0, skipped_count: 0 };
+  for (let index = records.length - 1; index >= 0; index--) {
+    const record = records[index];
+    const jobs = recordTasks(record);
+    if (!jobs.some(job => typeof target === 'string' ? job.id === target : target.includes(job.status))) continue;
+    if (record.plan.status === 'uncertain' || !jobs.every(job =>
+      ['completed', 'cancelled', 'failed'].includes(job.status) &&
+      (typeof target === 'string' || target.includes(job.status)))) {
+      if (typeof target === 'string') {
+        return Response.json({ detail: '本次扫描仍有执行中或待核对的任务，请稍后清理。' }, { status: 409 });
+      }
+      feedback.skipped_count++;
+      continue;
+    }
+    records.splice(index, 1);
+    feedback.scan_count++;
+    feedback.job_count += jobs.length;
+    if (typeof target === 'string') return Response.json({ id: target, deleted: true, media_cleanup: feedback });
+  }
+  if (Array.isArray(target)) return Response.json({ deleted_count: feedback.job_count, media_cleanup: feedback });
 }
 
 function groups(record: RecordState, variants: Record<string, string>): Group[] {
@@ -326,6 +353,8 @@ export async function mediaDedupeRequest(url: URL, init: RequestInit) {
     record.plan = { ...noPlan, id: nextId(), status: 'draft', count, bytes };
   } else if (body.plan_id === plan.id && param === 'freeze' && plan.status === 'draft') {
     plan.status = 'frozen';
+  } else if (body.plan_id === plan.id && param === 'recheck' && plan.status === 'frozen') {
+    record.plan = { ...plan, id: nextId(), zspace_available: true };
   } else if (body.plan_id === plan.id && param === 'execute' && plan.status === 'frozen' &&
     body.confirm === true && (body.destination === 'zspace' || body.destination === 'quarantine')) {
     record.execution = Date.now();

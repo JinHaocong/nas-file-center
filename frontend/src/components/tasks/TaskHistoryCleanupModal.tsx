@@ -2,12 +2,13 @@ import React, { useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { tasksApi } from '../../api/tasks';
+import { isDemo } from '../../api/request';
 import type { TerminalTaskStatus } from '../../types/task';
 import { ConsoleButton } from '../ui/ConsoleButton';
 import { ConsoleCheckbox } from '../ui/ConsoleCheckbox';
 import { ConsoleIcon } from '../ui/ConsoleIcon';
 import { useConsoleToast } from '../ui/ConsoleToast';
-import { formatReportCleanupFeedback } from './task_cleanup';
+import { forgetMediaTasks, formatMediaCleanupFeedback, formatReportCleanupFeedback } from './task_cleanup';
 import { useAuth } from '../../contexts/AuthContext';
 
 interface Props { compact?: boolean; onCleaned?: () => void; }
@@ -27,20 +28,28 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
   const submitting = useRef(false);
   // Controlled Radix Dialog has no Dialog.Trigger; save the actual launcher before autofocus.
   const returnFocusTarget = useRef<HTMLElement | null>(null);
+  const closingSheet = useRef(false);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const demo = isDemo();
   const toast = useConsoleToast();
   const { data: visibleTotals, isFetching: totalsLoading, isError: totalsError } = useQuery({
     queryKey: ['taskCleanupVisibleTotals', user?.id, user?.role],
     enabled: compact && open,
     retry: false,
-    queryFn: () => Promise.all(TERMINAL_OPTIONS.map(option =>
-      tasksApi.listTasks({ page: 1, pageSize: 1, status: option.value }).then(({ total }) => total))),
+    queryFn: () => Promise.all(TERMINAL_OPTIONS.map(async option => {
+      const params = { page: 1, pageSize: 1, status: option.value };
+      if (!demo) return (await tasksApi.listTasks(params)).total;
+      const [scans, executions] = await Promise.all(['media-dedupe-scan', 'media-dedupe-execute'].map(
+        jobType => tasksApi.listTasks({ ...params, jobType })));
+      return scans.total + executions.total;
+    })),
   });
 
   const handleOpen = (event?: React.MouseEvent<HTMLButtonElement>) => {
     if (submitting.current) return;
+    closingSheet.current = false;
     event?.currentTarget.focus({ preventScroll: true });
     setSelectedStatuses(compact ? ['completed'] : ['completed', 'failed', 'cancelled']);
     setOpen(true);
@@ -49,9 +58,14 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
   const cleanupMutation = useMutation({
     mutationFn: (statuses: TerminalTaskStatus[]) => tasksApi.clearTaskHistory(statuses),
     onSuccess: async res => {
-      const message = `已清理 ${res.deleted_count} 个历史任务`;
-      const feedback = formatReportCleanupFeedback(res.report_cleanup);
-      toast.success(feedback ? `${message}，${feedback}` : message);
+      if (res.media_cleanup?.scan_count) forgetMediaTasks(queryClient);
+      const feedback = [
+        res.media_cleanup?.job_count === res.deleted_count && res.deleted_count > 0 ? '' : `已清理 ${res.deleted_count} 个历史任务`,
+        formatReportCleanupFeedback(res.report_cleanup), formatMediaCleanupFeedback(res.media_cleanup),
+        demo ? '演示仅清理智能媒体去重任务' : '',
+      ].filter(Boolean).join('。');
+      if (res.media_cleanup?.skipped_count) toast.info(feedback);
+      else toast.success(feedback);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['tasksList'] }),
         queryClient.invalidateQueries({ queryKey: ['tasksFilterEstimate'] }),
@@ -61,6 +75,7 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
         queryClient.invalidateQueries({ queryKey: ['taskLogs'] }),
         queryClient.invalidateQueries({ queryKey: ['organizerReports'] }),
       ]);
+      closingSheet.current = compact && Boolean(onCleaned);
       setOpen(false);
       onCleaned?.();
     },
@@ -124,6 +139,11 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
             onCloseAutoFocus={event => {
               const target = returnFocusTarget.current;
               returnFocusTarget.current = null;
+              // The closing sheet returns focus to the filter button outside both portals.
+              if (closingSheet.current) {
+                event.preventDefault();
+                return;
+              }
               // The task ledger can refresh/remove or disable the launcher.
               // Only restore a still-connected, enabled target; otherwise keep Radix fallback.
               if (target?.isConnected && !target.matches(':disabled')) {
@@ -153,7 +173,8 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
               <div className="nfc-v2-history-warning" role="note">
                 <ConsoleIcon name="shield-check" size={18} />
                 <div><strong>{compact ? '清理所选的任务记录，媒体文件将保留。' : '清理范围说明'}</strong>
-                  <p>{compact ? '范围包括其他分页和任务类型中的所选状态。' : '清理适用于所有符合所选终态的任务，包括其他分页和任务类型。'}</p>
+                  <p>{demo ? '演示仅清理智能媒体去重任务，其他示例任务会保留。' :
+                    compact ? '范围包括其他分页和任务类型中的所选状态。' : '清理适用于所有符合所选终态的任务，包括其他分页和任务类型。'}</p>
                 </div>
               </div>
 
@@ -176,8 +197,12 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
               <section className="nfc-v2-history-impacts" aria-label="影响与安全说明">
                 <strong>清理影响</strong>
                 <ul className="nfc-history-cleanup-list">
-                  <li>可安全回收的智能整理报告会排队清理。</li>
-                  <li>恢复所需资料和关联事件日志（Task Logs）会保留。</li>
+                  {!demo && <li>可安全回收的智能整理报告会排队清理。</li>}
+                  {user?.role === 'admin' && <>
+                    <li>智能媒体去重按整次扫描清理。仅当扫描和全部执行任务都符合所选状态时才会清理，待核对的回收任务会跳过。</li>
+                    <li>永久清除扫描结果、复核选择（含待处理项）、忽略记录、计划、任务日志（Task Logs）和不再共用的指纹。</li>
+                  </>}
+                  <li>隔离区、回收站和还原所需资料会保留。</li>
                   <li>NAS 媒体文件、Audit 审计记录和活动任务会保留。</li>
                 </ul>
               </section>

@@ -224,6 +224,7 @@ def init_db(
             "media_dedupe_scans",
             "media_dedupe_groups",
             "media_dedupe_fingerprints",
+            "media_dedupe_fingerprint_uses",
             "media_dedupe_ignored",
         }
 

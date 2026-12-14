@@ -31,11 +31,16 @@ def reviewable_recycle_intent(recycle: dict, *, phase: Literal["staging", "dispa
     if type(intent.get("is_directory")) is not bool:
         return None
     original, path = Path(intent["original_path"]), Path(intent["path"])
-    if not original.is_absolute() or not path.is_absolute():
+    if (not original.is_absolute() or not path.is_absolute() or ".." in original.parts or ".." in path.parts
+            or str(original) != intent["original_path"] or str(path) != intent["path"]
+            or native_recycle.is_native_recycle_stage(original)):
         return None
-    if phase == "staging" and (
-        path == original or path.parent != original.parent or not native_recycle.is_native_recycle_stage(path)
-    ):
+    # New requests use the exact original path. Only older records can name
+    # a private sibling, either during staging or after dispatch.
+    if path == original:
+        if phase != "dispatched":
+            return None
+    elif path.parent != original.parent or not native_recycle.is_native_recycle_stage(path):
         return None
     return intent if isinstance(recycle.get("binding"), str) else None
 
@@ -56,7 +61,8 @@ def _verify_absent(
                 os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             except FileNotFoundError:
                 continue
-            raise StateConflictError("原路径或暂存路径仍然存在，暂不能确认已经回收")
+            location = "原路径" if source == dispatched else "原路径或暂存路径"
+            raise StateConflictError(f"{location}仍然存在，暂不能确认已经回收")
         current = source.parent.lstat()
         if source.parent.resolve(strict=True) != source.parent or (current.st_dev, current.st_ino) != expected_parent:
             raise StateConflictError("回收请求的原父目录已变化，暂不能确认")
@@ -85,11 +91,6 @@ def _bound_intent_item(
 
     source = Path(row.source_path)
     dispatched = Path(intent["path"])
-    if dispatched != source and (
-        dispatched.parent != source.parent
-        or not native_recycle.is_native_recycle_stage(dispatched)
-    ):
-        raise StateConflictError("回收请求的路径与原操作不匹配")
     try:
         client = native_recycle.native_client(settings)
         if client.binding_id() != recycle["binding"] or client.remote_path(dispatched) != intent["remote_path"]:

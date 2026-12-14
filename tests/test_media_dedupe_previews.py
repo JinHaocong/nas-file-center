@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageFilter, ImageStat
 
 from app.config import Settings
 from app.media_dedupe.preview import media_response
@@ -235,3 +236,145 @@ def test_video_poster_reuses_decode_while_checking_snapshot_on_every_request(mov
     assert client.get(url).content == first.content
     path.unlink()
     assert client.get(url).status_code == 409
+
+
+def _make_video(path, source, filters="null"):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg and ffprobe are required for poster tests")
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", source,
+        "-vf", filters, "-c:v", "mpeg4", "-q:v", "3", "-threads", "1", str(path),
+    ], check=True, timeout=15)
+
+
+def _edge_strength(body):
+    with Image.open(BytesIO(body)) as picture:
+        assert picture.format == "JPEG" and max(picture.size) <= 480
+        gray = picture.convert("L")
+        edges = gray.filter(ImageFilter.FIND_EDGES)
+        return ImageStat.Stat(edges.crop((4, 4, edges.width - 4, edges.height - 4))).mean[0]
+
+
+@pytest.mark.parametrize("intro", [
+    "drawbox=color=black:t=fill", "drawbox=color=blue:t=fill", "gblur=sigma=18",
+])
+def test_poster_without_scan_samples_avoids_flat_or_blurred_intros(review, intro):
+    folder, file, client = review
+    path = folder / "opening.mp4"
+    _make_video(path, "testsrc2=size=320x180:rate=10:duration=5", intro + ":enable='lt(t,1.6)'")
+    file.update(_snapshot(path))
+    cover = client.get("/review?thumbnail=true")
+    assert cover.status_code == 200
+    assert _edge_strength(cover.content) > 4
+
+
+def test_scan_sample_prefers_detail_over_a_blurred_majority(tmp_path):
+    from app.media_dedupe import fingerprints, posters
+
+    path = tmp_path / "blurred.mp4"
+    _make_video(path, "testsrc2=size=320x180:rate=10:duration=6", "gblur=sigma=18:enable='lt(t,4.2)'")
+    fp = fingerprints.fingerprint(path, "video", checkpoint=lambda: None)
+    at = posters.scan_time(json.dumps({"fp": fp}), fp["sha256"])
+    assert 4.2 <= at < 6
+    for malformed in ({"visual": "corrupt"}, {"times": [-1]}, {"version": "unknown"}):
+        assert posters.scan_time(json.dumps({"fp": {**fp, **malformed}}), fp["sha256"]) is None
+
+
+def test_one_frame_black_clip_and_failed_seek_have_an_in_budget_fallback(review, monkeypatch):
+    from app.media_dedupe import fingerprints
+
+    folder, file, client = review
+    path = folder / "short.mp4"
+    _make_video(path, "color=black:size=160x90:rate=10:duration=0.1")
+    file.update(_snapshot(path))
+    cover = client.get("/review?thumbnail=true")
+    assert cover.status_code == 200 and _edge_strength(cover.content) == 0
+
+    path = folder / "seek.mp4"
+    _make_video(path, "testsrc2=size=320x180:rate=10:duration=5")
+    file.update(_snapshot(path))
+    run = fingerprints._run
+    attempts = []
+
+    def reject_seek(command, *args, **kwargs):
+        if command[0] == "ffmpeg":
+            attempts.append((command, kwargs["timeout"]))
+            if "-ss" in command:
+                raise ValueError("seek unavailable")
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(fingerprints, "_run", reject_seek)
+    fallback = client.get("/review?thumbnail=true")
+    assert fallback.status_code == 200 and _edge_strength(fallback.content) > 4
+    assert len(attempts) == 2 and "-ss" not in attempts[1][0]
+    assert 0 < attempts[1][1] <= 8
+
+
+def test_scan_poster_uses_only_matching_fingerprint_and_skips_ordinary_range_reads(tmp_path, monkeypatch):
+    from sqlalchemy import event
+
+    from app.media_dedupe import fingerprints, preview
+    from app.media_dedupe.inventory import digest
+    from app.media_dedupe.models import MediaDedupeFingerprint
+
+    # The integration fixture imports the ASGI entry point, which also creates
+    # its default app. Keep that one in temporary storage when run standalone.
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "default-config"))
+    from tests.test_media_dedupe_api import _prepare, _run
+
+    client, settings, incoming, library, options = _prepare(tmp_path)
+    path = incoming / "long.mp4"
+    # Middle and beginning are black. Only one of the scan's five independent
+    # windows contains a useful frame. A fixed seek into the middle will fail.
+    _make_video(path, "testsrc2=size=320x180:rate=10:duration=24",
+                "drawbox=color=black:t=fill:enable='not(between(t,16,19))'")
+    shutil.copyfile(path, library / path.name)
+    url = _run(client, settings, options)
+    version = client.get(url + "/results").json()["items"][0]["versions"][1]
+    commands = []
+    run = fingerprints._run
+
+    def monitor(command, *args, **kwargs):
+        if command[0] == "ffmpeg":
+            commands.append(command)
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(fingerprints, "_run", monitor)
+    response = client.get(version["thumbnail_url"])
+    assert response.status_code == 200
+    assert _edge_strength(response.content) > 4
+    assert len(commands) == 1
+    assert 16 <= float(commands[0][commands[0].index("-ss") + 1]) < 19
+    assert commands[0].index("-ss") < commands[0].index("-i")
+    assert int(commands[0][commands[0].index("-frames:v") + 1]) <= 3
+
+    service = client.app.state.service
+    statements = []
+
+    def inspect_query(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    event.listen(service.engine, "before_cursor_execute", inspect_query)
+    try:
+        assert client.get(version["preview_url"], headers={"Range": "bytes=0-1"}).status_code == 206
+        assert statements and not any("media_dedupe_fingerprints" in sql for sql in statements)
+    finally:
+        event.remove(service.engine, "before_cursor_execute", inspect_query)
+
+    path_key = digest(str(path))
+    with service.SessionLocal() as session:
+        record = session.get(MediaDedupeFingerprint, path_key)
+        payload = json.loads(record.body_json)
+        payload["fp"]["sha256"] = "0" * 64
+        record.body_json = json.dumps(payload)
+        session.commit()
+    preview._video_poster.cache_clear()
+    commands.clear()
+    assert client.get(version["thumbnail_url"]).status_code == 200
+    assert 1 <= len(commands) <= 2
+    assert not 16 <= float(commands[0][commands[0].index("-ss") + 1]) < 19
+    with service.SessionLocal() as session:
+        session.delete(session.get(MediaDedupeFingerprint, path_key))
+        session.commit()
+    preview._video_poster.cache_clear()
+    assert client.get(version["thumbnail_url"]).status_code == 200

@@ -155,12 +155,6 @@ def _preflight(sessions, settings, groups, mover=None):
 
     with sessions() as session:
         pending = pending_recycle_paths(session)
-        for checkpoint in session.scalars(select(WorkJob.checkpoint_json).where(
-            WorkJob.kind == EXECUTE_KIND, WorkJob.checkpoint_json.like('%"intent"%'),
-        )):
-            intent = json.loads(checkpoint).get("intent")
-            if intent:
-                pending.update(Path(file["path"]) for file in intent["files"])
     checkpoint = mover.fence if mover else None
     verified = mover.verified if mover else None
     for group in groups:
@@ -205,12 +199,13 @@ def plan_status(sessions, settings, scan_id: int):
                 scan.plan_json = _dump(plan)
                 session.commit()
         if plan["status"] == "uncertain":
-            # The administrator needs the actual staged name, which may differ
-            # from the media filename. Keep it out of the public Worker message.
+            # Only administrators can see the affected paths, including legacy staged names.
             job = session.get(WorkJob, plan["job_id"])
             intent = (json.loads(job.checkpoint_json or "{}").get("intent") or {}) if job else {}
             if ids := intent.get("entry_ids"):
                 plan["error"] += "。请核对隔离记录 " + "、".join(map(str, ids))
+            elif locations := intent.get("remote_paths"):
+                plan["error"] += "。请核对 " + "、".join(locations)
             elif location := intent.get("remote_path") or intent.get("original_path"):
                 plan["error"] += f"。请核对 {location}"
         return _public(plan, settings)
@@ -233,9 +228,11 @@ def draft_plan(sessions, settings, scan_id: int):
     return _public(plan, settings)
 
 
-def freeze_plan(sessions, settings, scan_id: int, plan_id: str):
+def freeze_plan(sessions, settings, scan_id: int, plan_id: str, *, recheck: bool = False):
+    """Refresh an unavailable destination only on an explicit request, never on GET."""
+    required = "frozen" if recheck else "draft"
     with sessions() as session:
-        _, plan = _load(session, scan_id, required="draft", plan_id=plan_id)
+        _, plan = _load(session, scan_id, required=required, plan_id=plan_id)
         groups, _ = _manifest(session, scan_id, plan)
     _preflight(sessions, settings, groups)
     # Check the remote share outside SQLite's write transaction. An unavailable
@@ -243,8 +240,12 @@ def freeze_plan(sessions, settings, scan_id: int, plan_id: str):
     binding = _native_binding(settings, groups, probe=True)
     with sessions() as session:
         session.execute(text("BEGIN IMMEDIATE"))
-        scan, plan = _load(session, scan_id, required="draft", plan_id=plan_id)
+        scan, plan = _load(session, scan_id, required=required, plan_id=plan_id)
         _manifest(session, scan_id, plan)
+        if recheck:
+            # Invalidate outstanding confirmations in other tabs, even if the
+            # reviewed items are identical and only the credential changed.
+            plan["id"] = uuid4().hex
         plan.update(status="frozen", binding=binding,
                     quarantine_root=str(settings.quarantine_root))
         scan.plan_json = _dump(plan)

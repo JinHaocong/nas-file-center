@@ -4,7 +4,7 @@
 
 <a href="https://jinhaocong.github.io/nas-file-center/"><img src="README.assets/demo-button.svg" alt="在线体验" width="104" height="37" align="absmiddle"></a>&nbsp;&nbsp; 免登录 · 可点击操作 · 使用示例文件
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.29`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.30`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -102,9 +102,11 @@
 
 只有完整 SHA-256 一致才标记为「完全重复」。图片可识别缩放、轻微裁切、旋转和镜像等变体。长视频最多抽取 120 帧，结合有效音频估计约 ±2 秒以内的时间偏移，播放取决于浏览器对源编码的支持。实况照片按同一目录中的配对标识绑定，标识缺失且疑似成对、配对不明确或无法解码的文件会跳过。
 
-视频对比先显示封面，点击播放或拖动进度条才请求视频。切换分组、切换版本或退到后台时会停止两路加载。预览停滞时会释放连接，可以直接点播放重试。若 NAS 仅变更了文件状态时间，首次预览会重新校验文件内容，校验一致即可继续使用已有的扫描和复核记录。
+视频对比优先从扫描样本选择清晰且曝光合适的画面。点击播放或拖动进度条才请求视频，首帧就绪前保留封面。封面加载遇到临时错误会自动重试，仍失败时可点「重新加载封面」。切换分组、切换版本或退到后台时会停止两路加载。若 NAS 仅变更了文件状态时间，首次预览会重新校验文件内容，校验一致即可继续使用已有的扫描和复核记录。
 
-逐组核对后加入计划，生成草稿并冻结校验，最后确认回收去向。每组至少保留一个版本。极空间授权不可用时可手动选择文件隔离区。执行需要开启 `ALLOW_MUTATION`，不会永久删除文件。源码运行需安装项目 Python 依赖和 FFmpeg（含 ffprobe），建议同时安装 ExifTool。Dockerfile 已包含这些工具。
+逐组核对后加入计划，生成草稿并冻结校验，最后确认回收去向。每组至少保留一个版本。极空间不可用时可手动选择文件隔离区，或恢复授权后点「重新校验」，保留所有选择并重新确认。执行需要开启 `ALLOW_MUTATION`，不会永久删除文件。源码运行需安装项目 Python 依赖和 FFmpeg（含 ffprobe），建议同时安装 ExifTool。Dockerfile 已包含这些工具。
+
+选择极空间回收站时，文件、文件夹和实况照片均按原路径提交，实况照片的两个路径放在同一次请求里。应用会在提交前核对文件，请避免同时替换同名文件。若请求超时或仅部分成功，先核对原目录和回收站，避免重复操作。
 
 ### 媒体整理的默认布局
 
@@ -165,10 +167,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.29
+    image: kerwinjhc/nas-file-center:2.0.30
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.29
+    image: kerwinjhc/nas-file-center:2.0.30
     platform: linux/amd64
 ```
 
@@ -245,6 +247,7 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 
 - 从「任务中心」查看任务进度、失败原因和日志。扫描或整理在后台运行，可离开页面后再返回查看结果。
 - 在「任务中心」查看智能整理报告盘点。删除任务时，满足安全条件的报告可由 Worker 回收。失败或中断任务的恢复资料会保留。
+- 管理员删除智能媒体去重的扫描或执行任务时，整次扫描和关联执行记录、分组、复核选择、计划、日志、忽略记录及不再共用的指纹会一起清理。批量清理要求同次扫描的任务都符合所选状态。执行中或回收结果待核对的任务受保护。清理任务不会清空隔离区或极空间回收站，恢复凭据和审计记录独立保留。旧版无法归属的指纹在最后一次旧版扫描清理时移除。
 - 遇到任务长时间停在运行中时，检查 Worker 心跳、任务日志以及 SQLite 锁等待。[Worker 与 NAS 排障](docs/worker-restart-diagnosis.md)
 
 ### 维护数据库

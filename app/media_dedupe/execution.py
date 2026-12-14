@@ -7,14 +7,11 @@ import stat
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
-from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.batch.media_package_execution import _move_file_at
 from app.batch.plans import OperationItem
-from app.batch_utilities.empty_dir_quarantine import safe_open_parent_fd
 from app.execution import native_recycle
 from app.execution.executor import execute_item
 from app.execution.recycle_policy import protected_recycle_source
@@ -107,110 +104,61 @@ class MediaRecycle:
         return self._quarantine(files, keep)
 
     def _native(self, files: list[dict], keep: list[dict]) -> list[dict]:
-        """Submit a Live Photo once as a private folder, never as two remote deletes."""
+        """Submit original paths once. A Live Photo uses one two-file request."""
+        sources = [Path(file["path"]) for file in files]
         pair = len(files) == 2
-        source = Path(files[0]["path"])
-        if pair:
-            source = source.with_name(f".nfc-live-{uuid4().hex}")
-        intent = {"phase": "packing", "files": files, "original_path": str(source)}
-        self._remember(intent)
+        if (len(files) not in (1, 2) or len(set(sources)) != len(files)
+                or (pair and sources[0].parent != sources[1].parent)):
+            raise ValueError("媒体版本或实况照片配对信息无效")
+        remote_paths = [self.client.remote_path(path) for path in sources]
+        snapshots = []
+        for file, source in zip(files, sources, strict=True):
+            # A read can advance ctime on the NAS. Capture the five-field
+            # dispatch identity after a fresh SHA-256 check of each member.
+            verify_file(file, self.settings, checkpoint=self.fence)
+            snapshots.append((*identity(file), source.lstat().st_ctime_ns))
 
-        def remember(path: Path, phase: str):
+        dispatched = False
+
+        def authorize(path: Path | None = None) -> None:
+            nonlocal dispatched
+            if dispatched or path != (None if pair else sources[0]):
+                raise native_recycle.RecycleUncertain(sources[0], "回收目标或请求状态已变化")
+            self._remember({
+                "phase": "dispatched", "files": files, "live_photo": pair,
+                "original_path": str(sources[0]), "path": str(sources[0]), "remote_path": remote_paths[0],
+                "paths": [str(source) for source in sources], "remote_paths": remote_paths, "identities": snapshots,
+            })
+            dispatched = True
             if not self.settings.allow_mutation:
                 raise native_recycle.RecycleUnavailable("当前未启用文件修改权限")
-            if phase == "dispatched":
-                try:
-                    if pair and set(os.listdir(path)) != {Path(f["path"]).name for f in files}:
-                        raise ValueError("实况照片暂存内容有变化")
-                    for file in files:
-                        staged = path / Path(file["path"]).name if pair else path
-                        verify_file(file, self.settings, checkpoint=self.fence, staged=staged)
-                    for file in keep:
-                        self._verify(file)
-                except (OSError, ValueError) as exc:
-                    raise native_recycle.RecycleSourceChanged("媒体在回收前已变化") from exc
-            intent.update(phase=phase, path=str(path), remote_path=self.client.remote_path(path))
-            self._remember(intent)
+            # Check the protected files after the database write. The client
+            # independently verifies all submitted paths again after returning.
+            try:
+                for retained in keep:
+                    self._verify(retained)
+            except (OSError, ValueError) as exc:
+                raise native_recycle.RecycleSourceChanged("保留版本已变化，需重新扫描") from exc
 
-        packed = False
         try:
             if pair:
-                self.fence()
-                with safe_open_parent_fd(source, self.settings.allowed_roots) as (parent, name):
-                    os.mkdir(name, 0o700, dir_fd=parent)
-                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                intent["folder_identity"] = [info.st_dev, info.st_ino]
-                packed = True
-                self._remember(intent)
-                self._pack(source, files, intent["folder_identity"], restore=False)
-                frozen = intent["folder_identity"]
-                recycle = native_recycle.recycle_directory
+                self.client.recycle_files(sources, identities=snapshots, fence=self.fence, before_dispatch=authorize)
             else:
-                frozen = identity(files[0])
-                recycle = native_recycle.recycle_file
-            recycle(
-                self.client, source, identity=frozen, fence=self.fence,
-                before_stage=lambda path: remember(path, "staging"),
-                before_dispatch=lambda path: remember(path, "dispatched"),
-            )
-        except (native_recycle.RecycleUncertain, JobLeaseLost):
-            # Never replay a submitted request or disturb the staged bytes on timeout.
+                native_recycle.recycle_file(self.client, sources[0], identity=snapshots[0],
+                                            fence=self.fence, before_dispatch=authorize)
+        except (native_recycle.RecycleSourceChanged, native_recycle.RecycleUnavailable):
+            # Pre-dispatch failure or explicit refusal with every source still
+            # intact. Timeouts and partial removals must keep the intent.
+            if dispatched:
+                self._remember(None)
             raise
-        except Exception as exc:
-            if intent["phase"] == "dispatched" and not isinstance(
-                exc, (native_recycle.RecycleUnavailable, native_recycle.RecycleSourceChanged)
-            ):
-                raise
-            if packed:
-                if os.path.lexists(source):
-                    # A definitive rejection restores the folder to its pre-dispatch
-                    # name. If a member's name was reused, report the actual bundle.
-                    intent.update(phase="unpacking", path=str(source), remote_path=self.client.remote_path(source))
-                    self._remember(intent)
-                self._pack(source, files, intent["folder_identity"], restore=True)
-            elif intent["phase"] != "packing" and not os.path.lexists(source):
-                raise
-            self._remember(None)
-            raise
-        if intent["phase"] != "dispatched" or os.path.lexists(intent["path"]):
-            raise ValueError("极空间回收结果待核对")
-        return [{"recycle_destination": "native", "remote_path": intent["remote_path"],
-                 "dispatched_path": intent["path"], "live_photo": pair} for _ in files]
-
-    def _pack(self, folder: Path, files: list[dict], expected: list[int], *, restore: bool):
-        """Use the organizer's descriptor-bound no-clobber move in both directions."""
-        with safe_open_parent_fd(folder, self.settings.allowed_roots) as (parent, name):
-            directory = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
-            try:
-                stat_dir = os.fstat(directory)
-                if [stat_dir.st_dev, stat_dir.st_ino] != expected:
-                    raise ValueError("实况照片暂存目录已变化")
-                if restore:
-                    # Keep a complete staged pair together if either original name was reused.
-                    for file in files:
-                        source = Path(file["path"])
-                        staged = folder / source.name
-                        if os.path.lexists(staged):
-                            if os.path.lexists(source):
-                                raise ValueError("实况照片原路径已被占用")
-                            verify_file(file, self.settings, checkpoint=self.fence, staged=staged)
-                for file in files:
-                    source = Path(file["path"])
-                    staged = folder / source.name
-                    if restore:
-                        if os.path.lexists(staged):
-                            _move_file_at(staged, source, directory, parent, identity(file), self.fence, None)
-                        self._verify(file)
-                    else:
-                        _move_file_at(source, staged, parent, directory, identity(file), self.fence, None)
-                if restore:
-                    self.fence()
-                    current = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                    if [current.st_dev, current.st_ino] != expected:
-                        raise ValueError("实况照片暂存目录已变化")
-                    os.rmdir(name, dir_fd=parent)
-            finally:
-                os.close(directory)
+        if not dispatched or any(os.path.lexists(path) for path in sources):
+            raise native_recycle.RecycleUncertain(sources[0], "极空间回收结果待核对")
+        return [
+            {"recycle_destination": "native", "remote_path": remote, "dispatched_path": str(source),
+             "live_photo": pair}
+            for source, remote in zip(sources, remote_paths, strict=True)
+        ]
 
     def _reserve_entries(self, files: list[dict]) -> list[QuarantineEntry]:
         entries = []

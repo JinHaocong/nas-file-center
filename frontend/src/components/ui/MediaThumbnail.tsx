@@ -25,13 +25,15 @@ export function mediaThumbnailKind(path: string): 'image' | 'video' | undefined 
   if (videoFile.test(path)) return 'video';
 }
 const waiting = new Set<() => Promise<void>>();
+const urgentCovers = new Set<() => Promise<void>>();
 let activeRequests = 0;
 
 /** Limit decoding requests across all lists, including a directory picker open over a page. */
 function scheduleVisibleThumbnails() {
-  for (const work of waiting) {
-    if (activeRequests >= 2) break;
-    waiting.delete(work);
+  while (activeRequests < 2 && (urgentCovers.size || waiting.size)) {
+    const queue = urgentCovers.size ? urgentCovers : waiting;
+    const work = queue.values().next().value!;
+    queue.delete(work);
     activeRequests++;
     void work().finally(() => {
       activeRequests--;
@@ -120,17 +122,164 @@ function useVisibleThumbnail<T extends HTMLElement>(url: string, inspectorCover 
   return { ref, image, failed, onError: () => setFailed(true) };
 }
 
-/** Render a protected scan thumbnail without preloading an entire results page on iOS. */
+type CoverState = { image: string; failed: boolean };
+const emptyCover: CoverState = { image: '', failed: false };
+const reviewRequests = new Map<string, ReturnType<typeof reviewRequest>>();
+const retryDelays = [350, 1100];
+
+/** Keep a single request and decoded blob while one or more views need this exact URL. */
+function reviewRequest(url: string) {
+  const subscribers = new Map<(state: CoverState) => void, boolean>();
+  let state = emptyCover;
+  let attempts = 0;
+  let pending: AbortController | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function publish(next: CoverState) {
+    if (state.image) URL.revokeObjectURL(state.image);
+    state = next;
+    for (const receive of subscribers.keys()) receive(state);
+  }
+
+  function enqueue() {
+    retryTimer = undefined;
+    const priority = [...subscribers.values()].some(Boolean);
+    (priority ? urgentCovers : waiting).add(load);
+    scheduleVisibleThumbnails();
+  }
+
+  function fail(transient: boolean) {
+    const delay = retryDelays[attempts - 1];
+    const failed = !transient || delay === undefined;
+    if (!failed) retryTimer = setTimeout(enqueue, delay);
+    publish({ image: '', failed });
+  }
+
+  async function load() {
+    const controller = new AbortController();
+    pending = controller;
+    attempts++;
+    const { signal } = controller;
+    let image = '';
+    let transient = true;
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    async function fetchImage() {
+      const response = await requestResponse(url, { credentials: 'same-origin', signal });
+      if (signal.aborted) return;
+      if (!response.ok || !response.headers.get('content-type')?.startsWith('image/jpeg')) {
+        transient = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
+        throw new Error('封面暂不可用');
+      }
+      const data = await response.blob();
+      if (signal.aborted) return;
+      if (!data.size) throw new Error('封面为空');
+      image = URL.createObjectURL(data);
+      if (typeof Image !== 'undefined') {
+        const decoder = new Image();
+        decoder.src = image;
+        if (typeof decoder.decode === 'function') await decoder.decode();
+      }
+    }
+    try {
+      // A stalled decoder cannot observe fetch's AbortSignal. Free its queue slot independently.
+      const cancelled = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      await Promise.race([fetchImage(), cancelled]);
+      if (signal.aborted) {
+        if (subscribers.size) fail(true);
+        return;
+      }
+      publish({ image, failed: false });
+      image = '';
+    } catch {
+      if (subscribers.size) fail(transient);
+    } finally {
+      clearTimeout(timeout);
+      if (image) URL.revokeObjectURL(image);
+      pending = undefined;
+    }
+  }
+
+  return {
+    subscribe(receive: (state: CoverState) => void, priority: boolean) {
+      subscribers.set(receive, priority);
+      receive(state);
+      if (subscribers.size === 1) enqueue();
+      else if (priority && waiting.delete(load)) enqueue();
+      return () => {
+        subscribers.delete(receive);
+        if (subscribers.size) return;
+        reviewRequests.delete(url);
+        waiting.delete(load);
+        urgentCovers.delete(load);
+        clearTimeout(retryTimer);
+        pending?.abort();
+        publish(emptyCover);
+      };
+    },
+    retry() {
+      if (!state.failed) return;
+      attempts = 0;
+      publish(emptyCover);
+      enqueue();
+    },
+    broken(image: string) {
+      if (image && state.image === image) fail(true);
+    },
+  };
+}
+
+/** Active players outrank queued list work, but share the same two decoding slots. */
+export function useReviewCover(url: string, visible = true, priority = true) {
+  const protectedUrl = url.startsWith('/api/media-dedupe/');
+  const [result, setResult] = useState({ url, ...emptyCover });
+  const state = result.url === url ? result : emptyCover;
+  useEffect(() => {
+    if (!visible || !protectedUrl) return;
+    let task = reviewRequests.get(url);
+    if (!task) {
+      task = reviewRequest(url);
+      reviewRequests.set(url, task);
+    }
+    const unsubscribe = task.subscribe(next => setResult({ url, ...next }), priority);
+    return () => {
+      unsubscribe();
+      setResult({ url, ...emptyCover });
+    };
+  }, [visible, url, priority, protectedUrl]);
+
+  // Offline examples already have a bundled image. Their URLs must bypass the NAS transport.
+  const image = protectedUrl ? state.image : state.failed ? '' : url;
+  function onError() {
+    if (protectedUrl) reviewRequests.get(url)?.broken(image);
+    else setResult({ url, image: '', failed: true });
+  }
+  function retry() {
+    if (protectedUrl) reviewRequests.get(url)?.retry();
+    else setResult({ url, ...emptyCover });
+  }
+  return { image, failed: state.failed, retry, onError };
+}
+
+/** The surrounding button owns selection. A failed thumbnail can be retried without selecting the row. */
 function VisibleReviewThumbnail({ url }: { url: string }) {
-  const { ref, image, onError } = useVisibleThumbnail<HTMLImageElement>(url);
-  return <img ref={ref} src={image || undefined} alt="" decoding="async" onError={onError} />;
+  const ref = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined');
+  const cover = useReviewCover(url, visible, false);
+  useEffect(() => {
+    if (!ref.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: '48px' });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  return <span ref={ref} className="md-review-thumb">
+    {cover.image ? <img src={cover.image} alt="" decoding="async" onError={cover.onError} />
+      : cover.failed ? <span className="md-review-thumb-retry" title="重新加载封面"
+        onClick={event => { event.stopPropagation(); cover.retry(); }}>重试</span>
+      : <ConsoleIcon name="image" size={16} />}
+  </span>;
 }
 
 export function ReviewThumbnail({ url }: { url: string }) {
-  // Offline examples and static demo assets do not go through the NAS transport.
-  if (!url.startsWith('/api/media-dedupe/') || typeof IntersectionObserver === 'undefined') {
-    return <img src={url} alt="" loading="lazy" />;
-  }
   return <VisibleReviewThumbnail key={url} url={url} />;
 }
 

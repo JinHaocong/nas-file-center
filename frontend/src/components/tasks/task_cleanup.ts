@@ -1,4 +1,5 @@
-import type { OrganizerReportCleanupFeedback, TaskStatus } from '../../types/task';
+import type { QueryClient } from '@tanstack/react-query';
+import type { MediaCleanupFeedback, OrganizerReportCleanupFeedback, TaskStatus } from '../../types/task';
 
 export interface TaskDeleteAvailability {
   enabled: boolean;
@@ -12,6 +13,29 @@ export function formatReportCleanupFeedback(cleanup?: OrganizerReportCleanupFeed
   if (cleanup.queued_count > 0) messages.push(`${cleanup.queued_count} 项报告已排队回收`);
   if (cleanup.retained_count > 0) messages.push(`${cleanup.retained_count} 项报告保留恢复资料`);
   return messages.join('，');
+}
+
+export function isMediaDedupeTask(kind: string) {
+  return kind === 'media-dedupe-scan' || kind === 'media-dedupe-execute';
+}
+
+/** The job count already includes both the scan and its executions. */
+export function formatMediaCleanupFeedback(result?: MediaCleanupFeedback): string {
+  if (!result) return '';
+  const messages: string[] = [];
+  if (result.scan_count) messages.push(`已清理 ${result.scan_count} 次媒体去重的 ${result.job_count} 个任务`);
+  if (result.fingerprint_count) messages.push(`移除 ${result.fingerprint_count.toLocaleString()} 条指纹`);
+  if (result.skipped_count) messages.push(`跳过 ${result.skipped_count} 次状态不符或待核对的媒体去重`);
+  return messages.join('，');
+}
+
+/** A single cleanup may delete sibling executions with IDs not present on this page. */
+export function forgetMediaTasks(client: QueryClient) {
+  client.removeQueries({ queryKey: ['mediaDedupe'] });
+  client.removeQueries({ queryKey: ['tasksList'], type: 'inactive' });
+  client.removeQueries({ queryKey: ['recentTasks'], type: 'inactive' });
+  client.removeQueries({ queryKey: ['taskDetail'], type: 'inactive' });
+  client.removeQueries({ queryKey: ['taskLogs'], type: 'inactive' });
 }
 
 export function getTaskDeleteAvailability(

@@ -316,3 +316,39 @@ def test_apple_pair_ids_keep_ordinary_photos_and_protect_orphans(tmp_path, monke
     repeat = _run(client, settings, {**options, "kind": "image"})
     assert client.get(repeat).json()["progress"]["cached"] == 5
     assert client.get(repeat + "/results").json()["items"][0]["id"] == group["id"]
+
+
+def test_recheck_after_authorization_preserves_selection_requires_fresh_confirmation(tmp_path, monkeypatch):
+    from app.media_dedupe import plans
+
+    client, settings, incoming, library, options = _prepare(tmp_path)
+    original, other = _identical(incoming, library)
+    url = _run(client, settings, options)
+    group, = client.get(url + "/results").json()["items"]
+    endpoint, decision = _choose(url, group)
+    assert client.put(endpoint, json=decision).is_success
+    draft = client.post(url + "/plan", json={}).json()
+    old = {"plan_id": draft["id"]}
+    assert client.post(url + "/plan/recheck", json=old).status_code == 409
+    binding = None
+
+    def native_binding(settings, groups=(), *, probe=False):
+        if probe:
+            assert len(groups) == 1
+        return binding
+
+    monkeypatch.setattr(plans, "_native_binding", native_binding)
+    assert not client.post(url + "/plan/freeze", json=old).json()["zspace_available"]
+    before = client.get(url + "/selection").json()
+    binding = "renewed"
+    updated = client.post(url + "/plan/recheck", json=old).json()
+    assert updated["status"] == "frozen" and updated["id"] != draft["id"]
+    assert updated["zspace_available"] and not updated["job_id"] and not updated["destination"]
+    assert client.get(url + "/selection").json() == before
+    stale = {**old, "destination": "quarantine", "confirm": True}
+    assert client.post(url + "/plan/execute", json=stale).status_code == 409
+    assert client.post(url + "/plan/recheck", json=old).status_code == 409
+    assert original.read_bytes() == other.read_bytes()
+    other.write_bytes(b"edited")
+    assert client.post(url + "/plan/recheck", json={"plan_id": updated["id"]}).status_code == 409
+    assert client.get(url + "/plan").json()["id"] == updated["id"]

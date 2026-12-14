@@ -1,12 +1,15 @@
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
 from app.batch.zspace_recycle import ZSpaceConnectionError, ZSpaceRecycleClient
+from app.execution import native_recycle
+from app.media_dedupe import EXECUTE_KIND as MEDIA_EXECUTE
 from app.models import BatchPlanItem, OperationJournal, QuarantineEntry, WorkJob
-from app.tasks.batch_recycle import BatchRecycleRoute
+from app.tasks.batch_recycle import BatchRecycleRoute, pending_recycle_paths
 from app.tasks.context import JobContext
 from app.tasks.handlers import get_handler
 from app.tasks.state_machine import JobPauseRequested
@@ -86,17 +89,56 @@ def _fake_cli(monkeypatch, settings, root, delete):
     monkeypatch.setattr(ZSpaceRecycleClient, "_run", run)
 
 
+def _legacy_staged_job(service, settings, plan_id, job_id, source):
+    """Seed an interrupted 2.0.29 checkpoint without calling the current dispatcher."""
+    native = native_recycle.native_client(settings)
+    parent, info = source.parent.stat(), source.stat()
+    staged = source.with_name(f".nfc-native-recycle-{uuid4().hex}-{source.name}")
+    source.rename(staged)
+    with service.SessionLocal() as session:
+        item = session.scalar(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id))
+        item.state = "executing"
+        item.metadata_json = json.dumps({**json.loads(item.metadata_json), "execution": {"recycle_route": "native"}})
+        job = session.get(WorkJob, job_id)
+        job.status = "paused"
+        job.checkpoint_json = json.dumps({
+            "schema_version": 1, "plan_id": plan_id, "resume_mode": "reconcile_executing_items",
+            "recycle": {
+                "status": "uncertain", "binding": native.binding_id(), "remaining_count": 1,
+                "recycled_count": 0, "pending_file": source.name,
+                "intent": {
+                    "item_id": str(item.id), "phase": "staging", "review_token": uuid4().hex,
+                    "original_path": str(source), "path": str(staged), "remote_path": native.remote_path(staged),
+                    "parent_device": parent.st_dev, "parent_inode": parent.st_ino,
+                    "source_device": info.st_dev, "source_inode": info.st_ino, "is_directory": staged.is_dir(),
+                },
+            },
+        })
+        session.commit()
+    return staged
+
+
 def test_worker_records_file_and_empty_directory_in_native_recycle_only(tmp_path, monkeypatch):
     _, service, settings, root, _ = _setup_app_and_service(tmp_path)
-    file = root / "file.txt"
+    file = root / "旅行 01-文件.txt"
     file.write_text("content")
-    directory = root / "empty"
+    directory = root / "空目录"
     directory.mkdir()
+    folder = root / "合集（保留名称）"
+    folder.mkdir()
+    (folder / "nested.txt").write_text("nested file")
     dispatched = []
 
     def delete(path):
+        with service.SessionLocal() as session:
+            intent = json.loads(session.get(WorkJob, job_id).checkpoint_json)["recycle"]["intent"]
+            assert intent["phase"] == "dispatched"
+            assert intent["path"] == intent["original_path"] == str(path)
+            assert intent["remote_path"] == "/pool/my/storage/" + path.name
         dispatched.append(path)
-        if path.is_dir():
+        if path == folder:
+            path.rename(tmp_path / "simulated-recycle")
+        elif path.is_dir():
             path.rmdir()
         else:
             path.unlink()
@@ -106,6 +148,7 @@ def test_worker_records_file_and_empty_directory_in_native_recycle_only(tmp_path
     plan, job_id = _queue_plan(service, [
         {"operation": "quarantine", "source": str(file)},
         {"operation": "rmdir_empty", "source": str(directory)},
+        {"operation": "quarantine", "source": str(folder)},
     ])
     worker_id = "test-native-recycle-worker"
     _acquire_lease(service, worker_id)
@@ -113,21 +156,24 @@ def test_worker_records_file_and_empty_directory_in_native_recycle_only(tmp_path
         settings, job_id, session_factory=service.SessionLocal, engine=service.engine, worker_id=worker_id,
     )
 
-    assert not file.exists() and not directory.exists()
-    assert dispatched[0].parent == file.parent
-    assert dispatched[0].name.endswith("-file.txt")
-    assert dispatched[1].parent == directory.parent
-    assert dispatched[1].name.startswith(".nfc-native-recycle-")
+    assert dispatched == [file, directory, folder]
+    assert not any(path.exists() for path in dispatched)
+    assert (tmp_path / "simulated-recycle/nested.txt").read_text() == "nested file"
     with service.SessionLocal() as session:
         assert session.scalar(select(QuarantineEntry)) is None
         job = session.get(WorkJob, job_id)
         assert job.status == "completed"
-        assert json.loads(job.checkpoint_json)["recycle"]["renamed_directory_count"] == 1
-        assert json.loads(job.checkpoint_json)["recycle"]["staged_recycle_count"] == 2
+        receipt = json.loads(job.checkpoint_json)["recycle"]
+        assert receipt["recycled_count"] == 3
+        assert receipt["renamed_directory_count"] == receipt["staged_recycle_count"] == 0
+        assert "intent" not in receipt
         entries = list(session.scalars(select(OperationJournal).where(
             OperationJournal.plan_id == plan.id).order_by(OperationJournal.sequence)))
-        assert [json.loads(entry.after_json)["recycle_destination"] for entry in entries] == ["native", "native"]
-        assert json.loads(entries[1].before_json)["path"] == str(directory)
+        for entry, path in zip(entries, dispatched, strict=True):
+            receipt = json.loads(entry.after_json)
+            assert receipt["recycle_destination"] == "native"
+            assert receipt["remote_path"] == "/pool/my/storage/" + path.name
+            assert json.loads(entry.before_json)["path"] == receipt["dispatched_path"] == str(path)
     assert service.plan_detail(plan.id)["undo_available"] is False
 
 
@@ -141,7 +187,7 @@ def test_authorization_rejected_mid_plan_preserves_completed_native_rows(tmp_pat
 
     def delete(path):
         dispatched.append(path)
-        if path.name.endswith("-remaining.txt"):
+        if path == remaining:
             raise ZSpaceConnectionError("authorization_failed", "授权无法验证")
         path.unlink()
         return {}
@@ -165,7 +211,7 @@ def test_authorization_rejected_mid_plan_preserves_completed_native_rows(tmp_pat
     response = client.post(f"/api/tasks/{job_id}/recycle-decision", json={"decision": "quarantine"})
     assert response.status_code == 200, response.text
     _run(service, settings, job_id)
-    assert [path.name.rsplit("-", 1)[-1] for path in dispatched] == [first.name, remaining.name]
+    assert dispatched == [first, remaining]
     assert not remaining.exists()
     with service.SessionLocal() as session:
         job = session.get(WorkJob, job_id)
@@ -200,23 +246,21 @@ def test_uncertain_request_keeps_intent_and_does_not_dispatch_again(tmp_path, mo
     # Recovering an interrupted Worker must not treat the source as a new request.
     with pytest.raises(JobPauseRequested):
         _run(service, settings, job_id)
-    assert not source.exists()
-    [staged] = dispatched
-    assert staged.read_text() == "keep until confirmed"
+    assert dispatched == [source]
+    assert source.read_text() == "keep until confirmed"
     with service.SessionLocal() as session:
         job = session.get(WorkJob, job_id)
         recycle = json.loads(job.checkpoint_json)["recycle"]
         assert recycle["status"] == "uncertain"
+        assert recycle["intent"]["path"] == recycle["intent"]["original_path"] == str(source)
+        assert pending_recycle_paths(session) == {source}
         token = recycle["intent"]["review_token"]
         assert session.scalar(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan.id)).state == "executing"
         assert session.scalar(select(QuarantineEntry)) is None
 
-    source.write_text("a replacement from another process")
-    _, second_job_id = _queue_plan(service, [{"operation": "quarantine", "source": str(source)}])
-    _run(service, settings, second_job_id)
-    assert source.read_text() == "a replacement from another process"
-    assert dispatched == [staged]
-    source.unlink()
+    detail = client.get(f"/api/tasks/{job_id}").json()["checkpoint"]["recycle"]
+    assert detail["review_remote_path"] == "/pool/my/storage/pending.txt"
+    assert detail["review_available"] and not detail.get("staging_recovery_available")
 
     def review():
         return client.post(f"/api/tasks/{job_id}/recycle-decision", json={
@@ -224,10 +268,17 @@ def test_uncertain_request_keeps_intent_and_does_not_dispatch_again(tmp_path, mo
         })
 
     assert review().status_code == 409
-    staged.unlink()  # A delayed recycle becomes visible after the transport timed out.
+    source.unlink()  # A delayed recycle becomes visible after the transport timed out.
+    source.write_text("a replacement from another process")
+    _, second_job_id = _queue_plan(service, [{"operation": "quarantine", "source": str(source)}])
+    _run(service, settings, second_job_id)
+    assert source.read_text() == "a replacement from another process"
+    assert dispatched == [source]
+    assert review().status_code == 409
+    source.rename(tmp_path / "replacement")
     assert review().status_code == 200
     _run(service, settings, job_id)
-    assert dispatched == [staged]
+    assert dispatched == [source]
     with service.SessionLocal() as session:
         entry = session.scalar(select(OperationJournal).where(OperationJournal.plan_id == plan.id))
         assert json.loads(entry.after_json)["reviewed"] is True
@@ -247,18 +298,9 @@ def test_worker_recovers_empty_directory_staged_before_dispatch(tmp_path, monkey
         return {}
 
     _fake_cli(monkeypatch, settings, root, delete)
-    _, job_id = _queue_plan(service, [{"operation": "rmdir_empty", "source": str(directory)}])
-
-    def crash_before_dispatch(*args, **kwargs):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(ZSpaceRecycleClient, "recycle", crash_before_dispatch)
-        with pytest.raises(KeyboardInterrupt):
-            _run(service, settings, job_id)
-
+    plan, job_id = _queue_plan(service, [{"operation": "rmdir_empty", "source": str(directory)}])
+    staged = _legacy_staged_job(service, settings, plan.id, job_id, directory)
     assert not directory.exists() and not requested
-    [staged] = list(parent.iterdir())
     assert staged.name.startswith(".nfc-native-recycle-")
     _, separate_job_id = _queue_plan(service, [
         {"operation": "rename", "source": str(parent), "target": str(root / "renamed")},
@@ -268,7 +310,7 @@ def test_worker_recovers_empty_directory_staged_before_dispatch(tmp_path, monkey
     assert not (root / "renamed").exists()
 
     _run(service, settings, job_id)
-    assert len(requested) == 1
+    assert requested == [directory]
     assert not list(parent.iterdir())
 
 
@@ -297,8 +339,98 @@ def test_worker_general_failure_preserves_dispatched_request_as_paused(tmp_path,
         job = session.get(WorkJob, job_id)
         recycle = json.loads(job.checkpoint_json)["recycle"]
         assert job.status == "paused" and recycle["status"] == "uncertain"
+        assert recycle["intent"]["phase"] == "dispatched"
+        assert recycle["intent"]["path"] == str(source)
         assert Path(recycle["intent"]["path"]).read_text() == "recoverable contents"
         assert session.scalar(select(OperationJournal).where(OperationJournal.plan_id == plan.id)) is None
+
+
+def test_ambiguous_authorization_failure_after_removal_never_switches_destination(tmp_path, monkeypatch):
+    client, service, settings, root, _ = _setup_app_and_service(tmp_path)
+    source = root / "ambiguous.mp4"
+    source.write_bytes(b"payload")
+    requested = []
+
+    def remove_and_fail(path):
+        requested.append(path)
+        path.rename(tmp_path / "simulated-recycle")
+        raise ZSpaceConnectionError("authorization_failed", "授权无法核实")
+
+    _fake_cli(monkeypatch, settings, root, remove_and_fail)
+    _, job_id = _queue_plan(service, [{"operation": "quarantine", "source": str(source)}])
+    with pytest.raises(JobPauseRequested):
+        _run(service, settings, job_id)
+    detail = client.get(f"/api/tasks/{job_id}").json()["checkpoint"]["recycle"]
+    assert detail["status"] == "uncertain" and detail["review_available"]
+    assert requested == [source] and not source.exists()
+    for decision in ("quarantine", "stop", "recover_staging"):
+        response = client.post(f"/api/tasks/{job_id}/recycle-decision", json={
+            "decision": decision, "review_token": detail["review_token"],
+        })
+        assert response.status_code == 409
+    with service.SessionLocal() as session:
+        assert pending_recycle_paths(session) == {source}
+        assert session.scalar(select(OperationJournal)) is None
+        assert session.scalar(select(QuarantineEntry)) is None
+
+
+def test_direct_interruption_before_dispatch_keeps_name_and_never_prompts_staging(tmp_path, monkeypatch):
+    _, service, settings, root, _ = _setup_app_and_service(tmp_path)
+    source = root / "原名-01.jpg"
+    source.write_bytes(b"original")
+    requests = []
+
+    def delete(path):
+        requests.append(path)
+        path.unlink()
+        return {}
+
+    _fake_cli(monkeypatch, settings, root, delete)
+    _, job_id = _queue_plan(service, [{"operation": "quarantine", "source": str(source)}])
+
+    def crash_before_dispatch(client, path, **kwargs):
+        assert path == source
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ZSpaceRecycleClient, "recycle", crash_before_dispatch)
+        with pytest.raises(KeyboardInterrupt):
+            _run(service, settings, job_id)
+    assert source.read_bytes() == b"original" and not requests
+    with service.SessionLocal() as session:
+        assert not pending_recycle_paths(session)
+        assert session.scalar(select(OperationJournal)) is None
+    _run(service, settings, job_id)
+    assert requests == [source]
+
+
+def test_pending_media_pair_protects_both_sources_and_legacy_names(tmp_path, monkeypatch):
+    _, service, settings, root, _ = _setup_app_and_service(tmp_path)
+    still, motion = root / "still.jpg", root / "motion.mov"
+    legacy_folder, legacy_stage = root / ".nfc-live-1", root / ".nfc-native-recycle-1"
+    still.write_bytes(b"still")
+    motion.write_bytes(b"motion")
+    pending = {
+        "files": [{"path": str(still)}, {"path": str(motion)}],
+        "paths": [str(still), str(motion)], "remote_paths": ["/pool/remote/old-name"],
+        "original_path": str(legacy_folder), "path": str(legacy_stage),
+    }
+    with service.SessionLocal() as session:
+        job = WorkJob(kind=MEDIA_EXECUTE, status="failed", checkpoint_json=json.dumps({"intent": pending}))
+        session.add(job)
+        session.commit()
+        assert pending_recycle_paths(session) == {still, motion, legacy_folder, legacy_stage}
+        assert not pending_recycle_paths(session, exclude_job_id=job.id)
+    _fake_cli(monkeypatch, settings, root, lambda path: pytest.fail(f"unexpected dispatch {path}"))
+    _, job_id = _queue_plan(service, [
+        {"operation": "quarantine", "source": str(still)},
+        {"operation": "quarantine", "source": str(motion)},
+    ])
+    _run(service, settings, job_id)
+    assert still.read_bytes() == b"still" and motion.read_bytes() == b"motion"
+    with service.SessionLocal() as session:
+        assert session.scalar(select(OperationJournal)) is None
+        assert session.scalar(select(QuarantineEntry)) is None
 
 
 def test_staging_only_recovery_requeues_without_claiming_a_remote_receipt(tmp_path, monkeypatch):
@@ -322,12 +454,7 @@ def test_staging_only_recovery_requeues_without_claiming_a_remote_receipt(tmp_pa
             settings, job_id, session_factory=service.SessionLocal, engine=service.engine, worker_id=worker_id,
         )
 
-    def fail_before_dispatch(*args, **kwargs):
-        raise RuntimeError("temporary I/O failure before dispatch")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(ZSpaceRecycleClient, "recycle", fail_before_dispatch)
-        assert run_job()
+    staged = _legacy_staged_job(service, settings, plan.id, job_id, source)
 
     detail = client.get(f"/api/tasks/{job_id}").json()["checkpoint"]["recycle"]
     assert detail["staging_recovery_available"] is True
@@ -337,12 +464,35 @@ def test_staging_only_recovery_requeues_without_claiming_a_remote_receipt(tmp_pa
         "decision": "recover_staging", "review_token": detail["review_token"],
     })
     assert decision.status_code == 200, decision.text
+    assert staged.exists() and not source.exists()
     with service.SessionLocal() as session:
         assert session.scalar(select(OperationJournal).where(OperationJournal.plan_id == plan.id)) is None
 
     assert run_job()
-    assert len(requested) == 1
+    assert requested == [source]
     assert not source.exists()
+
+
+@pytest.mark.parametrize("changed", ["mapping", "mutation", "scope"])
+def test_legacy_recovery_requires_unchanged_mapping_and_authorized_source(tmp_path, monkeypatch, changed):
+    _, service, settings, root, _ = _setup_app_and_service(tmp_path)
+    source = root / "original.jpg"
+    source.write_bytes(b"media")
+    _fake_cli(monkeypatch, settings, root, lambda path: pytest.fail(f"unexpected dispatch {path}"))
+    plan, job_id = _queue_plan(service, [{"operation": "quarantine", "source": str(source)}])
+    staged = _legacy_staged_job(service, settings, plan.id, job_id, source)
+    if changed == "mapping":
+        settings.media_organizer_zspace_remote_root = "/other/user/storage"
+    elif changed == "mutation":
+        settings.allow_mutation = False
+    else:
+        settings.allowed_roots_raw = str(root / "different")
+    with pytest.raises(JobPauseRequested):
+        _run(service, settings, job_id)
+    assert staged.read_bytes() == b"media" and not source.exists()
+    with service.SessionLocal() as session:
+        assert pending_recycle_paths(session) == {source, staged}
+        assert session.scalar(select(OperationJournal)) is None
 
 
 def test_native_recycle_preserves_empty_directory_without_delete_permission(tmp_path, monkeypatch):

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 const WAIT_LIMIT = 15_000;
 
@@ -33,12 +33,60 @@ export function onPreviewVisibility(hide: () => void, show?: () => void) {
 export function useVideoSource(url: string | null, onFailure: (message: string) => void) {
   const ref = useRef<HTMLVideoElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  const [hasFrame, setHasFrame] = useState(false);
+  const painted = useRef(false);
+  const pendingFrame = useRef<() => void>();
+  function cancelFrame() {
+    pendingFrame.current?.();
+    pendingFrame.current = undefined;
+  }
+  function present(video: HTMLVideoElement) {
+    if (!current(video) || video.seeking || video.readyState < 2) return;
+    painted.current = true;
+    setHasFrame(true);
+  }
+  /** A browser may throttle compositor callbacks while an opaque cover is on top. */
+  function checkFrames() {
+    const video = ref.current;
+    if (painted.current || !video || !current(video) || video.seeking || video.readyState < 2) return;
+    const quality = video.getVideoPlaybackQuality?.();
+    if (quality && quality.totalVideoFrames > quality.droppedVideoFrames) {
+      cancelFrame();
+      present(video);
+    } else if (!pendingFrame.current) reveal();
+  }
+  /** Metadata and play() can arrive before iOS actually displays the requested frame. */
+  function reveal() {
+    const video = ref.current;
+    if (!video || !current(video) || painted.current || video.seeking || video.readyState < 2) return;
+    if (pendingFrame.current) {
+      if (!video.paused) return;
+      // A paused seek may never request a new compositor callback.
+      cancelFrame();
+    }
+    let cancelled = false;
+    const confirm = () => {
+      if (cancelled) return;
+      pendingFrame.current = undefined;
+      present(video);
+    };
+    if (!video.paused && typeof video.requestVideoFrameCallback === 'function') {
+      const handle = video.requestVideoFrameCallback(confirm);
+      pendingFrame.current = () => { cancelled = true; video.cancelVideoFrameCallback?.(handle); };
+    } else if (typeof requestAnimationFrame === 'function') {
+      let handle = requestAnimationFrame(() => { if (!cancelled) handle = requestAnimationFrame(confirm); });
+      pendingFrame.current = () => { cancelled = true; cancelAnimationFrame(handle); };
+    } else confirm();
+  }
   function clear() {
     clearTimeout(timer.current);
     timer.current = undefined;
   }
   function release(video = ref.current) {
     clear();
+    cancelFrame();
+    painted.current = false;
+    setHasFrame(false);
     unload(video);
   }
   function watch() {
@@ -55,6 +103,7 @@ export function useVideoSource(url: string | null, onFailure: (message: string) 
   }
   function progress() {
     clear();
+    reveal();
     if (ref.current && !ref.current.paused) watch();
   }
   function attach() {
@@ -76,5 +125,5 @@ export function useVideoSource(url: string | null, onFailure: (message: string) 
     return () => release(node);
   }, [url]);
 
-  return { ref, attach, current, watch, progress, clear, release };
+  return { ref, attach, current, watch, progress, clear, release, reveal, hasFrame, checkFrames };
 }

@@ -14,6 +14,7 @@ from app.config import Settings
 from app.exceptions import StateConflictError
 from app.maintenance.task_journal_cleanup import purge_released_task_journals, remember_task_journals
 from app.media_dedupe import EXECUTE_KIND as MEDIA_EXECUTE, MEDIA_TASKS
+from app.media_dedupe.cleanup import clear_media_tasks, clear_preview_cache
 from app.models import BatchPlan, BatchPlanItem, ScanJob, TaskEvent, WorkJob, WorkerState, utcnow
 from app.tasks.handlers import get_job_capabilities
 from app.tasks.history import history_description, history_match, history_scopes
@@ -731,6 +732,11 @@ class TaskService:
             _require_generic_task_control(job)
             if job.status not in TERMINAL_STATES:
                 raise ValueError(f"Only terminal jobs can be deleted (current status is '{job.status}')")
+            if job.kind in MEDIA_TASKS:
+                if not reclaim_reports:
+                    raise ValueError("只有管理员可以清理媒体去重任务")
+                return {"deleted": True, "id": public_task_id(job),
+                        "media_cleanup": clear_media_tasks(session, target=job)}
             if self.report_settings is not None and is_report_task(job):
                 disposition = (request_report_cleanup(session, job, self.report_settings)
                                if reclaim_reports else "retained_count")
@@ -739,7 +745,7 @@ class TaskService:
                     name: int(name == disposition) for name in ("queued_count", "retained_count")
                 }}
             if ((job.kind == "media_package-package-execute" and job.status == "failed")
-                    or (job.kind in (*_ORGANIZER_TASKS, *MEDIA_TASKS) and session.scalar(select(WorkJob.id).where(
+                    or (job.kind in _ORGANIZER_TASKS and session.scalar(select(WorkJob.id).where(
                         WorkJob.id == task_id, _preserved_organizer_history(),
                     )) is not None)):
                 _dismiss_task(job)
@@ -752,7 +758,10 @@ class TaskService:
             purge_released_task_journals(session)
             return {"deleted": True, "id": public_task_id(job)}
 
-        return atomic_task_transition(self.SessionLocal, task_id, _transition)
+        result = atomic_task_transition(self.SessionLocal, task_id, _transition)
+        if result.get("media_cleanup"):
+            clear_preview_cache()
+        return result
 
     def clear_task_history(self, statuses: list[str] | None = None, *, reclaim_reports: bool = True) -> dict:
         if statuses is None:
@@ -782,9 +791,10 @@ class TaskService:
                     if disposition:
                         report_counts[disposition] += 1
                     _dismiss_task(job)
-            retain_stmt = select(WorkJob).where(WorkJob.status.in_(target_statuses), _preserved_organizer_history())
-            if not reclaim_reports:
-                retain_stmt = retain_stmt.where(WorkJob.kind.not_in(MEDIA_TASKS))
+            media = clear_media_tasks(session, statuses=target_statuses) if reclaim_reports else None
+            retain_stmt = select(WorkJob).where(
+                WorkJob.status.in_(target_statuses), _preserved_organizer_history(), WorkJob.kind.not_in(MEDIA_TASKS),
+            )
             if self.report_settings is not None:
                 retain_stmt = retain_stmt.where(~report_task_filter())
             retained = session.scalars(retain_stmt)
@@ -803,9 +813,14 @@ class TaskService:
             remember_task_journals(session, deletable)
             result = session.execute(delete(WorkJob).where(WorkJob.id.in_(deletable)))
             purge_released_task_journals(session)
-            count = result.rowcount + dismissed + report_dismissed
+            count = result.rowcount + dismissed + report_dismissed + (media["job_count"] if media else 0)
             session.commit()
-            return {"deleted_count": count, **({"report_cleanup": report_counts} if report_dismissed else {})}
+        response = {"deleted_count": count, **({"report_cleanup": report_counts} if report_dismissed else {})}
+        if media and any(media.values()):
+            response["media_cleanup"] = media
+            if media["job_count"]:
+                clear_preview_cache()
+        return response
 
     def get_task_logs(
         self,

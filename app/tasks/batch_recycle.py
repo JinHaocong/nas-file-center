@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
+import stat
 from functools import partial
 from pathlib import Path
-import stat
 from typing import Any
 from uuid import uuid4
 
@@ -12,34 +12,47 @@ from sqlalchemy import func, select, text
 from app.config import Settings
 from app.execution import native_recycle
 from app.execution.executor import ItemResult
-from app.execution.recycle_policy import protected_recycle_source, uses_recycle_destination
+from app.execution.recycle_policy import (
+    protected_recycle_source,
+    uses_recycle_destination,
+)
+from app.media_dedupe import EXECUTE_KIND as MEDIA_EXECUTE
 from app.models import BatchPlan, BatchPlanItem, OperationJournal, WorkJob, utcnow
+from app.path_safety import is_path_allowed
 from app.tasks.logging import log_task_event
 from app.tasks.recovery import renew_and_assert_worker_lease
 from app.tasks.state_machine import JobLeaseLost, JobPauseRequested, JobState
-
 
 _TERMINAL_ITEMS = {"completed", "skipped", "failed"}
 
 
 def pending_recycle_paths(session, *, exclude_job_id: int | None = None) -> set[Path]:
-    """Collect protected source and staging names for unresolved requests across tasks."""
-    statement = select(WorkJob.checkpoint_json).where(
-        WorkJob.kind == "batch-plan-execute",
+    """Keep pending local sources and legacy staging names protected across both queues."""
+    statement = select(WorkJob.kind, WorkJob.checkpoint_json).where(
+        WorkJob.kind.in_(("batch-plan-execute", MEDIA_EXECUTE)),
         WorkJob.checkpoint_json.like('%"intent"%'),
         func.json_valid(WorkJob.checkpoint_json) == 1,
     )
     if exclude_job_id is not None:
         statement = statement.where(WorkJob.id != exclude_job_id)
     paths: set[Path] = set()
-    for raw in session.scalars(statement):
+    for kind, raw in session.execute(statement):
         checkpoint = json.loads(raw)
-        recycle = checkpoint.get("recycle") if isinstance(checkpoint, dict) else None
+        if not isinstance(checkpoint, dict):
+            continue
+        recycle = checkpoint if kind == MEDIA_EXECUTE else checkpoint.get("recycle")
         intent = recycle.get("intent") if isinstance(recycle, dict) else None
-        if isinstance(intent, dict):
-            for key in ("original_path", "path"):
-                if isinstance(intent.get(key), str):
-                    paths.add(Path(intent[key]))
+        if not isinstance(intent, dict):
+            continue
+        names = [intent.get("original_path"), intent.get("path")]
+        if kind == MEDIA_EXECUTE:
+            # A Live Photo may have two pending files. Remote paths belong
+            # to the NAS mapping and must not block unrelated local paths.
+            if isinstance(intent.get("paths"), list):
+                names.extend(intent["paths"])
+            if isinstance(intent.get("files"), list):
+                names.extend(file.get("path") for file in intent["files"] if isinstance(file, dict))
+        paths.update(Path(name) for name in names if isinstance(name, str) and name.startswith("/"))
     return paths
 
 
@@ -185,7 +198,7 @@ class BatchRecycleRoute:
         return job
 
     def recover_intent(self) -> None:
-        """A dispatched operation cannot be replayed. A staged, undispatched directory can be restored safely."""
+        """Only a legacy, undispatched staging move can be restored and resumed."""
         intent = self.receipt.get("intent")
         if not intent:
             return
@@ -193,10 +206,17 @@ class BatchRecycleRoute:
             self._pause("uncertain", "极空间未返回可确认的结果")
         with self.context.SessionLocal() as session:
             row = session.get(BatchPlanItem, intent.get("item_id"))
-            if row is None or row.plan_id != self.plan_id or row.state != "executing":
+            if (row is None or row.plan_id != self.plan_id or row.state != "executing"
+                    or row.source_path != intent.get("original_path")):
                 self._pause("uncertain", "暂存记录待核对")
+            if (not self.settings.allow_mutation or protected_recycle_source(row.source_path, self.settings)
+                    or not is_path_allowed(row.source_path, self.settings.allowed_roots)):
+                self._pause("uncertain", "原位置当前不允许变更，暂存位置待核对")
         try:
             client = native_recycle.native_client(self.settings)
+            if (self.receipt.get("binding") != client.binding_id()
+                    or client.remote_path(Path(intent["path"])) != intent.get("remote_path")):
+                self._pause("uncertain", "极空间回收映射已变化，暂存位置待核对")
             parent = Path(row.source_path).parent.stat(follow_symlinks=False)
             if not stat.S_ISDIR(parent.st_mode) or (parent.st_dev, parent.st_ino) != (
                 intent["parent_device"], intent["parent_inode"]
@@ -207,7 +227,7 @@ class BatchRecycleRoute:
                 expected_device=intent["source_device"], expected_inode=intent["source_inode"],
                 directory=intent["is_directory"], fence=self.fence,
             )
-        except OSError:
+        except (OSError, ValueError):
             self._pause("uncertain", "暂存位置待核对")
 
         with self.context.SessionLocal() as session:
@@ -281,28 +301,26 @@ class BatchRecycleRoute:
         )
         self.restart["recycle"] = self.receipt
 
-    def _remember(self, row: BatchPlanItem, before: dict, path: Path, *, phase: str) -> None:
-        """Save the intent before either the private directory rename or the remote request."""
+    def _remember_dispatch(self, row: BatchPlanItem, before: dict, path: Path) -> None:
+        """Commit the original path and its identity before the one remote call."""
+        if self.receipt.get("intent"):
+            raise native_recycle.RecycleUncertain(path, "上次极空间回收请求仍待核对")
+        if str(path) != row.source_path:
+            raise native_recycle.RecycleSourceChanged("回收请求与已核对的原路径不一致")
         remote_path = self.client.remote_path(path)
-        previous_intent = self.receipt.get("intent")
-        if not previous_intent:
-            self.context.checkpoint()
+        self.context.checkpoint()
         try:
             parent = path.parent.stat(follow_symlinks=False)
             if not stat.S_ISDIR(parent.st_mode) or path.parent.resolve(strict=True) != path.parent:
                 raise OSError("parent is not a stable directory")
         except OSError as exc:
             raise native_recycle.RecycleSourceChanged("回收路径的父目录已变化") from exc
-        if previous_intent and (parent.st_dev, parent.st_ino) != (
-            previous_intent["parent_device"], previous_intent["parent_inode"]
-        ):
-            raise native_recycle.RecycleUncertain(path, "暂存目录的父目录已变化")
-
         with self.context.SessionLocal() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             job = self._owned_job(session)
             live_row = session.get(BatchPlanItem, row.id)
-            if live_row is None or live_row.state != "executing" or live_row.source_path != row.source_path:
+            if (live_row is None or live_row.plan_id != self.plan_id or live_row.state != "executing"
+                    or live_row.source_path != row.source_path or live_row.operation != row.operation):
                 raise JobLeaseLost("Native recycle item no longer belongs to this execution")
             if job.cancel_requested_at is not None or job.pause_requested_at is not None:
                 session.rollback()
@@ -311,7 +329,7 @@ class BatchRecycleRoute:
             self.receipt["pending_file"] = Path(row.source_path).name
             self.receipt["intent"] = {
                 "item_id": str(row.id),
-                "phase": phase,
+                "phase": "dispatched",
                 "path": str(path),
                 "remote_path": remote_path,
                 "original_path": row.source_path,
@@ -332,13 +350,11 @@ class BatchRecycleRoute:
         if self.client is None:
             raise JobLeaseLost("Native recycle preflight did not establish a destination")
         try:
-            before_dispatch = partial(self._remember, row, before, phase="dispatched")
-            before_stage = partial(self._remember, row, before, phase="staging")
+            before_dispatch = partial(self._remember_dispatch, row, before)
             if row.operation == "rmdir_empty":
                 native_recycle.recycle_empty_directory(
                     self.client, source, expected_device=row.expected_device,
                     expected_inode=row.expected_inode, fence=self.fence,
-                    before_stage=before_stage,
                     before_dispatch=before_dispatch,
                 )
             else:
@@ -348,7 +364,7 @@ class BatchRecycleRoute:
                 recycle = (native_recycle.recycle_directory if before.get("object_type") == "directory"
                            else native_recycle.recycle_file)
                 recycle(self.client, source, identity=identity, fence=self.fence,
-                        before_stage=before_stage, before_dispatch=before_dispatch)
+                        before_dispatch=before_dispatch)
         except native_recycle.RecycleUnavailable as exc:
             self._pause("awaiting", str(exc), reset_item=row)
         except native_recycle.RecycleSourceChanged as exc:
@@ -377,9 +393,6 @@ class BatchRecycleRoute:
             if self.client is not None:
                 write_native_receipt(session, job, row, intent)
                 self.receipt["recycled_count"] += 1
-                staged = row.source_path != intent["path"]
-                self.receipt["staged_recycle_count"] += staged
-                self.receipt["renamed_directory_count"] += staged and intent["is_directory"]
             elif self.destination == "quarantine":
                 metadata = json.loads(row.metadata_json or "{}")
                 metadata.update(recycle_destination="quarantine", recycle_task_id=str(self.job_id))

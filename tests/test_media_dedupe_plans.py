@@ -100,8 +100,8 @@ def _native(monkeypatch, review, delete):
             assert not confirm
             return {}
         assert action == "delete" and confirm
-        [remote] = params["paths"]
-        delete(review.settings.data_mount / Path(remote).relative_to(client.remote_root))
+        delete([review.settings.data_mount / Path(remote).relative_to(client.remote_root)
+                for remote in params["paths"]])
         return {}
 
     monkeypatch.setattr(ZSpaceRecycleClient, "_run", run)
@@ -221,33 +221,52 @@ def test_quarantine_second_move_failure_restores_first_without_overwriting(tmp_p
 def test_native_recycle_sends_one_request_and_separate_file_receipts(tmp_path, monkeypatch, live):
     review = _review(tmp_path, live=live)
     remote = tmp_path / "remote"
+    remote.mkdir()
+    selected = review.paths[2 if live else 1:]
+    incoming = selected[0].parent
+    unrelated = incoming / "another.mov"
+    unrelated.write_bytes(b"unrelated")
     requests = []
+    rename = os.rename
 
-    def submit(path):
-        requests.append(path)
-        path.rename(remote)
+    def submit(paths):
+        with review.sessions() as session:
+            intent = json.loads(session.get(WorkJob, job_id).checkpoint_json)["intent"]
+        assert intent["phase"] == "dispatched" and intent["paths"] == list(map(str, selected))
+        assert intent["remote_paths"] == [f"/pool/user/data/incoming/{p.name}" for p in selected]
+        assert set(incoming.iterdir()) == {*selected, unrelated}
+        assert paths == selected
+        requests.append(paths)
+        for path in paths:
+            rename(path, remote / path.name)
 
     _native(monkeypatch, review, submit)
-    result = _run(review, _queue(review, "zspace"))
+    job_id = _queue(review, "zspace")
+    with monkeypatch.context() as patch:
+        for operation in ("rename", "link", "mkdir", "unlink", "rmdir"):
+            patch.setattr(os, operation, lambda *_a, **_k: pytest.fail("unexpected local file mutation"))
+        result = _run(review, job_id)
     assert result["status"] == "completed", result
-    assert len(requests) == 1
-    if live:
-        assert sorted(p.name for p in remote.iterdir()) == [p.name for p in review.paths[2:]]
-    else:
-        assert remote.is_file()
+    assert requests == [selected]
+    assert [p.name for p in sorted(remote.iterdir())] == [p.name for p in selected]
+    assert list(incoming.iterdir()) == [unrelated] and unrelated.read_bytes() == b"unrelated"
     with review.sessions() as session:
         assert session.scalar(select(QuarantineEntry)) is None
         journals = list(session.scalars(select(OperationJournal)))
         assert len(journals) == result["count"]
-        assert all(json.loads(j.after_json)["recycle_destination"] == "native" for j in journals)
+        for journal in journals:
+            receipt = json.loads(journal.after_json)
+            source = Path(json.loads(journal.before_json)["path"])
+            assert receipt == {"recycle_destination": "native", "dispatched_path": str(source),
+                               "remote_path": f"/pool/user/data/incoming/{source.name}", "live_photo": live}
 
 
 def test_ambiguous_native_result_keeps_both_files_and_blocks_replay(tmp_path, monkeypatch):
     review = _review(tmp_path, live=True)
     requests = []
 
-    def timeout(path):
-        requests.append(path)
+    def timeout(paths):
+        requests.append(paths)
         raise ZSpaceConnectionError("unreachable", "超时")
 
     _native(monkeypatch, review, timeout)
@@ -257,25 +276,81 @@ def test_ambiguous_native_result_keeps_both_files_and_blocks_replay(tmp_path, mo
     assert _run(review, job_id)["status"] == "uncertain"
     with pytest.raises(ValueError):
         draft_plan(*review.args)
-    [staged] = requests
-    assert staged.name in result["error"]
-    assert sorted(p.name for p in staged.iterdir()) == [p.name for p in review.paths[2:]]
+    assert requests == [review.paths[2:]]
+    assert all(path.name in result["error"] for path in review.paths[2:])
+    assert set(review.paths[-1].parent.iterdir()) == set(review.paths[2:])
     with review.sessions() as session:
         intent = json.loads(session.get(WorkJob, job_id).checkpoint_json)["intent"]
-        assert intent["phase"] == "dispatched" and intent["path"] == str(staged)
+        assert intent["phase"] == "dispatched" and intent["paths"] == list(map(str, review.paths[2:]))
         assert session.scalar(select(OperationJournal)) is None
 
 
-def test_native_authorization_rejection_restores_pair_and_counts_prior_success(tmp_path, monkeypatch):
+@pytest.mark.parametrize("outcome", ["acknowledged", "authorization_failed", "unreachable"])
+def test_partial_live_photo_result_preserves_both_paths_and_blocks_replay(tmp_path, monkeypatch, outcome):
+    review = _review(tmp_path, live=True)
+    photo, motion = review.paths[2:]
+    requests = []
+
+    def partial(paths):
+        requests.append(paths)
+        photo.rename(tmp_path / photo.name)
+        if outcome != "acknowledged":
+            raise ZSpaceConnectionError(outcome, "incomplete result")
+
+    monkeypatch.setattr("app.batch.zspace_recycle._CONFIRM_TIMEOUT", 0)
+    _native(monkeypatch, review, partial)
+    job_id = _queue(review, "zspace")
+    result = _run(review, job_id)
+    assert result["status"] == "uncertain" and result["count"] == result["bytes"] == 0
+    assert not photo.exists() and motion.is_file()
+    assert _run(review, job_id)["status"] == "uncertain"
+    assert requests == [[photo, motion]]
+    assert all(path.name in result["error"] for path in (photo, motion))
+    with review.sessions() as session:
+        intent = json.loads(session.get(WorkJob, job_id).checkpoint_json)["intent"]
+        assert intent["paths"] == [str(photo), str(motion)]
+        assert session.scalar(select(OperationJournal)) is None
+        assert session.scalar(select(QuarantineEntry)) is None
+    with pytest.raises(ValueError, match="核对"):
+        draft_plan(*review.args)
+
+
+@pytest.mark.parametrize("index", [0, 1, 2, 3])
+def test_native_live_photo_rechecks_both_candidates_and_keepers_after_intent(tmp_path, monkeypatch, index):
+    review = _review(tmp_path, live=True)
+    original = execution.MediaRecycle._remember
+    changed = review.paths[index]
+
+    def replace_after_intent(self, intent):
+        original(self, intent)
+        if intent and intent["phase"] == "dispatched":
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(b"X" * changed.stat().st_size)
+            os.replace(replacement, changed)
+
+    monkeypatch.setattr(execution.MediaRecycle, "_remember", replace_after_intent)
+    _native(monkeypatch, review, lambda _: pytest.fail("recycle used an unverified binding"))
+    job_id = _queue(review, "zspace")
+    assert _run(review, job_id)["status"] == "failed"
+    assert all(p.is_file() for p in review.paths)
+    with review.sessions() as session:
+        assert not json.loads(session.get(WorkJob, job_id).checkpoint_json).get("intent")
+        assert session.scalar(select(OperationJournal)) is None
+
+
+def test_native_authorization_rejection_preserves_pair_and_counts_prior_success(tmp_path, monkeypatch):
     review = _review(tmp_path, live=True, extras=1)
     count = 0
 
-    def reject_second(path):
+    def reject_second(paths):
         nonlocal count
         count += 1
         if count == 1:
-            path.rename(tmp_path / "first")
+            assert paths == review.paths[2:4]
+            for path in paths:
+                path.rename(tmp_path / path.name)
             return
+        assert paths == review.paths[-2:]
         raise ZSpaceConnectionError("authorization_failed", "授权失效")
 
     _native(monkeypatch, review, reject_second)
@@ -443,9 +518,9 @@ def test_within_one_library_keeps_at_least_one_version(tmp_path):
     assert review.paths[0].is_file() and not review.paths[-1].exists()
 
 
-def test_native_rejection_with_name_collision_keeps_complete_bundle(tmp_path, monkeypatch):
+def test_native_rejection_with_a_replacement_is_ambiguous_and_does_not_overwrite(tmp_path, monkeypatch):
     review = _review(tmp_path, live=True)
-    original = {p.name: p.read_bytes() for p in review.paths[2:]}
+    photo = review.paths[-2].read_bytes()
 
     def reject(_):
         review.paths[-1].write_bytes(b"replacement")
@@ -455,6 +530,5 @@ def test_native_rejection_with_name_collision_keeps_complete_bundle(tmp_path, mo
     result = _run(review, _queue(review, "zspace"))
     assert result["status"] == "uncertain"
     assert review.paths[-1].read_bytes() == b"replacement"
-    [folder] = review.paths[-1].parent.glob(".nfc-live-*")
-    assert folder.name in result["error"]
-    assert {p.name: p.read_bytes() for p in folder.iterdir()} == original
+    assert review.paths[-2].read_bytes() == photo
+    assert set(review.paths[-1].parent.iterdir()) == set(review.paths[2:])

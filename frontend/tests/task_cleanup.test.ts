@@ -1,6 +1,9 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert';
-import { formatReportCleanupFeedback, getTaskDeleteAvailability } from '../src/components/tasks/task_cleanup';
+import { QueryClient } from '@tanstack/react-query';
+import {
+  forgetMediaTasks, formatMediaCleanupFeedback, formatReportCleanupFeedback, getTaskDeleteAvailability, isMediaDedupeTask,
+} from '../src/components/tasks/task_cleanup';
 import { tasksApi } from '../src/api/tasks';
 import { api } from '../src/api/client';
 import { TaskStatus, TerminalTaskStatus } from '../src/types/task';
@@ -29,6 +32,40 @@ describe('Task History Cleanup: Policy Matrix & API Contract Tests', () => {
     assert.match(detail({ queued_count: 2, retained_count: 0 }), /2 项报告已排队回收/);
     assert.match(detail({ queued_count: 0, retained_count: 1 }), /1 项报告保留恢复资料/);
     assert.match(detail({ queued_count: 2, retained_count: 1 }), /2 项报告已排队回收.*1 项报告保留恢复资料/);
+  });
+
+  test('reports complete media scans and distinguishes protected scans from deleted tasks', () => {
+    assert.equal(isMediaDedupeTask('media-dedupe-scan'), true);
+    assert.equal(isMediaDedupeTask('media-dedupe-execute'), true);
+    assert.equal(isMediaDedupeTask('fclones-scan'), false);
+    assert.equal(isMediaDedupeTask('media-organizer-batch'), false);
+    const empty = { scan_count: 0, job_count: 0, fingerprint_count: 0, skipped_count: 0 };
+    assert.equal(formatMediaCleanupFeedback(), '');
+    assert.equal(formatMediaCleanupFeedback(empty), '');
+    assert.equal(formatMediaCleanupFeedback({ ...empty, skipped_count: 2 }), '跳过 2 次状态不符或待核对的媒体去重');
+    assert.equal(formatMediaCleanupFeedback({
+      scan_count: 1, job_count: 3, fingerprint_count: 787, skipped_count: 1,
+    }), '已清理 1 次媒体去重的 3 个任务，移除 787 条指纹，跳过 1 次状态不符或待核对的媒体去重');
+  });
+
+  test('removes stale scan data and sibling execution caches without clearing restore records', () => {
+    const client = new QueryClient();
+    const user = '9007199254740992';
+    const scan = '9007199254740993';
+    const execution = '9007199254740994';
+    const keys = [
+      ['mediaDedupe', user, 'history'], ['mediaDedupe', user, 'scan', scan], ['mediaDedupe', user, 'plan', scan],
+      ['mediaDedupe', user, 'results', scan, { page: 1 }], ['mediaDedupe', user, 'selection', scan],
+      ['tasksList', 4, 50, 'completed'], ['recentTasks'],
+      ['taskDetail', execution], ['taskLogs', execution, 1, 25, 'all'],
+    ];
+    for (const key of keys) client.setQueryData(key, { retained: false });
+    const quarantine = ['quarantine', user];
+    client.setQueryData(quarantine, { retained: true });
+    forgetMediaTasks(client);
+    for (const key of keys) assert.equal(client.getQueryData(key), undefined);
+    assert.deepEqual(client.getQueryData(quarantine), { retained: true });
+    client.clear();
   });
 
   describe('Policy Matrix: getTaskDeleteAvailability', () => {

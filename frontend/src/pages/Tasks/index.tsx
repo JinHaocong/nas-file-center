@@ -133,14 +133,15 @@ interface TaskFilters {
 }
 
 /** Keep mobile filters as a draft, including when a maintenance dialog is opened and closed. */
-function TaskToolbarMore({ children, filters, keyword, currentTotal, onApply, onStatusChange, onJobTypeChange }: {
-  children: React.ReactNode;
+function TaskToolbarMore({ children, filters, keyword, currentTotal, onApply, onStatusChange, onJobTypeChange, onCleaned }: {
+  children: (historyCleanup: React.ReactNode) => React.ReactNode;
   filters: TaskFilters;
   keyword: string;
   currentTotal?: number;
   onApply: (filters: TaskFilters) => void;
   onStatusChange: (value: string) => void;
   onJobTypeChange: (value: string) => void;
+  onCleaned: () => void;
 }) {
   const { isMobile } = useResponsive();
   const { user } = useAuth();
@@ -165,6 +166,9 @@ function TaskToolbarMore({ children, filters, keyword, currentTotal, onApply, on
     const closeOutside = (event: Event) => {
       if (!(event.target instanceof Node) || options.current?.contains(event.target) ||
           document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      // WebKit can focus the ancestor ledger between pointerdown and click on a
+      // toolbar button after a dialog closes. That click still belongs to the toolbar.
+      if (event.type === 'focusin' && options.current && event.target.contains(options.current)) return;
       setOpen(false);
     };
     document.addEventListener('pointerdown', closeOutside);
@@ -174,6 +178,12 @@ function TaskToolbarMore({ children, filters, keyword, currentTotal, onApply, on
       document.removeEventListener('focusin', closeOutside);
     };
   }, [isMobile, open]);
+
+  const actions = children(<TaskHistoryCleanupModal compact={isMobile} onCleaned={() => {
+    // Only a successful cleanup dismisses the mobile sheet. Cancel preserves its draft.
+    if (isMobile) setOpen(false);
+    onCleaned();
+  }} />);
 
   return <div ref={options} className="nfc-task-toolbar-more" onKeyDown={event => {
     if (isMobile || event.key !== 'Escape' || !open || !event.currentTarget.contains(event.target as Node)) return;
@@ -215,7 +225,7 @@ function TaskToolbarMore({ children, filters, keyword, currentTotal, onApply, on
         <ConsoleSelect id="nfc-task-type-filter" label="任务类型" value={draft.jobType}
           onChange={jobType => setDraft(current => ({ ...current, jobType }))} options={JOB_TYPE_OPTIONS} />
       </div>
-      {children}
+      {actions}
     </ConsoleSheet> : <div id={panelId} className="nfc-task-toolbar-popover" role="group" aria-label="任务筛选与更多操作"
       hidden={!open}>
       <div className="nfc-task-toolbar-filters">
@@ -224,7 +234,7 @@ function TaskToolbarMore({ children, filters, keyword, currentTotal, onApply, on
         <ConsoleSelect id="nfc-task-type-filter" label="任务类型" value={filters.jobType}
           onChange={onJobTypeChange} options={JOB_TYPE_OPTIONS} />
       </div>
-      {children}
+      {actions}
     </div>}
   </div>;
 }
@@ -544,9 +554,6 @@ export const TasksPage: React.FC = () => {
   ) : rows.length === 0 ? (
     <ConsoleEmpty title={noItemsTitle} description={noItemsDescription} />
   ) : null;
-  const historyCleanup = <TaskHistoryCleanupModal compact={isMobile}
-    onCleaned={() => { changePage(1, pageSize); closeTaskDetail(); }} />;
-
   return (
     <div ref={workspace} className="nfc-operations-page nfc-tasks-page nfc-page-layout-ledger nfc-v2-tasks-page nfc-record-workspace">
       <PageHeader title="任务中心" description={isMobile ? '查看执行进度和历史记录' : undefined}
@@ -596,8 +603,9 @@ export const TasksPage: React.FC = () => {
               </div>
               <TaskToolbarMore filters={{ status: statusFilter, jobType: jobTypeFilter }} keyword={keyword}
                 currentTotal={failed || loading ? undefined : data?.total}
+                onCleaned={() => { changePage(1, pageSize); closeTaskDetail(); }}
                 onApply={applyMobileFilters} onStatusChange={handleStatusFilterChange} onJobTypeChange={handleJobTypeFilterChange}>
-                <div className="nfc-task-toolbar-actions" aria-label="任务维护">
+                {historyCleanup => <div className="nfc-task-toolbar-actions" aria-label="任务维护">
                   {isMobile && <span className="nfc-task-sheet-field-label">维护</span>}
                   {returnToFiles && <Link className="nfc-console-button nfc-console-button-secondary nfc-console-button-sm"
                     to={returnToFiles} state={{ restoreFileWorkspace: true }}>
@@ -612,7 +620,7 @@ export const TasksPage: React.FC = () => {
                     <WorkerStatusCard />
                   </details>
                   {isMobile && historyCleanup}
-                </div>
+                </div>}
               </TaskToolbarMore>
             </div>
             {isMobile && <TaskStatusTabs status={statusFilter} label="任务快捷筛选" mobileRunning={activeRows.length}

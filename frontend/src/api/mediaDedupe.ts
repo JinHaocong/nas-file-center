@@ -124,6 +124,7 @@ export const mediaDedupeApi = {
   plan: (id: string) => api.get<Plan>(scanUrl(id) + '/plan'),
   draft: (id: string) => api.post<Plan>(scanUrl(id) + '/plan', {}),
   freeze: (id: string, planId: string) => api.post<Plan>(scanUrl(id) + '/plan/freeze', { plan_id: planId }),
+  recheck: (id: string, planId: string) => api.post<Plan>(scanUrl(id) + '/plan/recheck', { plan_id: planId }),
   execute: (id: string, planId: string, destination: Destination) =>
     api.post<Plan>(scanUrl(id) + '/plan/execute', { plan_id: planId, destination, confirm: true }),
 };

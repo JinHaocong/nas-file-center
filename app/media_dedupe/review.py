@@ -6,9 +6,14 @@ import json
 from sqlalchemy import delete, func, select, text
 
 from app.media_dedupe import SCAN_KIND
-from app.media_dedupe.inventory import scan_roots
+from app.media_dedupe.inventory import digest, scan_roots
+from app.media_dedupe.models import (
+    MediaDedupeFingerprint,
+    MediaDedupeIgnore,
+    MediaDedupeScan,
+)
 from app.media_dedupe.models import MediaDedupeGroup as Group
-from app.media_dedupe.models import MediaDedupeIgnore, MediaDedupeScan
+from app.media_dedupe.posters import scan_time
 from app.models import WorkJob
 from app.tasks.logging import log_task_event
 
@@ -34,7 +39,8 @@ def enqueue(service, options: dict) -> dict:
     roots = scan_roots(options, service.settings)
     job = WorkJob(
         kind=SCAN_KIND, status="queued", progress_message="等待媒体扫描",
-        state_json=json.dumps({**options, "roots": [str(path) for _, path in roots]}, ensure_ascii=False),
+        state_json=json.dumps({**options, "roots": [str(path) for _, path in roots],
+                               "fingerprint_links": True}, ensure_ascii=False),
     )
     with service.SessionLocal() as session:
         session.add(job)
@@ -125,13 +131,18 @@ def _find_group(session, scan_id: int, group_id: str) -> Group:
     return group
 
 
-def preview_file(service, scan_id: int, group_id: str, version_id: str, *, motion: bool) -> dict:
+def preview_file(service, scan_id: int, group_id: str, version_id: str, *, motion: bool, thumbnail: bool = False) -> dict:
     with service.SessionLocal() as session:
         _job(session, scan_id, completed=True)
         row = _find_group(session, scan_id, group_id)
         for member in json.loads(row.body_json)["versions"]:
             if member["id"] == version_id and (not motion or row.kind == "live"):
-                return member["_files"][1 if motion else 0]
+                file = member["_files"][1 if motion else 0]
+                if thumbnail and row.kind == "video":
+                    record = session.get(MediaDedupeFingerprint, digest(file["path"]))
+                    if record:
+                        file["_poster_at"] = scan_time(record.body_json, file["sha256"])
+                return file
     raise KeyError(version_id)
 
 

@@ -63,7 +63,7 @@ export function TaskRecyclePanel({ taskId, taskStatus, state, disabled, reviewOp
       title: stagingPending ? '暂存位置待核对' : '回收结果待核对',
       notice: stagingPending ? '回收请求尚未发送' : '极空间未返回可确认的结果',
       body: stagingPending ? '文件的暂存位置需要核对。核对完成后才能继续本次任务。'
-        : '已发送的回收请求仍待核对。核对完成后才能决定剩余文件的去向。',
+        : '请先在极空间回收站核对这次请求的结果，避免重复处理。',
     },
     native: {
       title: done && state.recycled_count > 0 ? '已移入极空间回收站' : '移入极空间回收站',

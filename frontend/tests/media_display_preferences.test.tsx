@@ -12,7 +12,7 @@ import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
 import { DirectoryShelf } from '../src/pages/Dashboard/DirectoryShelf';
 import type { RecentPath } from '../src/types';
 
-import { MediaThumbnail, ReviewThumbnail, ThumbnailSwitch } from '../src/components/ui/MediaThumbnail';
+import { MediaThumbnail, ReviewThumbnail, ThumbnailSwitch, useReviewCover } from '../src/components/ui/MediaThumbnail';
 import { DisplayPreferencesProvider } from '../src/contexts/DisplayPreferencesContext';
 
 const storageKey = 'nfc_show_media_thumbnails';
@@ -287,4 +287,136 @@ test('the directory shelf hides previous-account paths while the new history is 
   assert.ok(!links().includes('/data/first-only'));
   complete({ items: [record('/data/second-only')] });
   await waitForDirectory('/data/second-only');
+});
+
+const reviewUrl = '/api/media-dedupe/scans/496/preview-item/thumbnail';
+
+function mockReviewDisplay(t: test.TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  class Visible {
+    constructor(private callback: (items: Array<{ isIntersecting: boolean }>) => void) {}
+    observe() { this.callback([{ isIntersecting: true }]); }
+    disconnect() {}
+  }
+  Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: Visible });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'IntersectionObserver'); });
+  let count = 0;
+  const revoke = t.mock.method(URL, 'revokeObjectURL', () => {});
+  t.mock.method(URL, 'createObjectURL', () => 'blob:review-' + ++count);
+  const jpeg = () => new Response(new Blob(['jpeg'], { type: 'image/jpeg' }));
+  let view!: ReactTestRenderer;
+  t.after(async () => { await act(async () => view?.unmount()); });
+  async function mount(content: React.ReactElement) {
+    await act(async () => {
+      view = TestRenderer.create(content, { createNodeMock: () => ({}) });
+    });
+    return view;
+  }
+  async function tick(ms = 2000) { await act(async () => { t.mock.timers.tick(ms); }); }
+  return { jpeg, mount, revoke, tick };
+}
+
+test('two subscribers share a thumbnail and one finite retry schedule, with explicit retry after exhaustion', async t => {
+  const { jpeg, mount, revoke, tick } = mockReviewDisplay(t);
+  let busy = true;
+  const request = t.mock.method(globalThis, 'fetch', async () => busy ? new Response(null, { status: 503 }) : jpeg());
+  const view = await mount(<><ReviewThumbnail url={reviewUrl}/><ReviewThumbnail url={reviewUrl}/></>);
+  assert.equal(request.mock.callCount(), 1);
+  for (let i = 0; i < 6; i++) await tick();
+  assert.equal(request.mock.callCount(), 3);
+  busy = false;
+  const retry = view.root.findAllByProps({ title: '重新加载封面' })[0];
+  assert.ok(retry);
+  await act(async () => { retry.props.onClick({ stopPropagation() {} }); });
+  assert.equal(request.mock.callCount(), 4);
+  assert.deepEqual(view.root.findAllByType('img').map(img => img.props.src), ['blob:review-1', 'blob:review-1']);
+  await act(async () => { view.update(<><ReviewThumbnail url={reviewUrl}/></>); });
+  assert.equal(revoke.mock.callCount(), 0);
+  await act(async () => view.unmount());
+  assert.equal(revoke.mock.callCount(), 1);
+});
+
+test('a stale thumbnail is never retried automatically and a failed decode releases the old object URL', async t => {
+  const { jpeg, mount, revoke, tick } = mockReviewDisplay(t);
+  let busy = true;
+  const request = t.mock.method(globalThis, 'fetch', async () => busy ? new Response(null, { status: 409 }) : jpeg());
+  const view = await mount(<ReviewThumbnail url={reviewUrl}/>);
+  await tick(60_000);
+  assert.equal(request.mock.callCount(), 1);
+  busy = false;
+  await act(async () => { view.root.findByProps({ title: '重新加载封面' }).props.onClick({ stopPropagation() {} }); });
+  const stale = view.root.findByType('img').props.onError;
+  await act(async () => stale());
+  assert.equal(revoke.mock.callCount(), 1);
+  await tick();
+  assert.equal(view.root.findByType('img').props.src, 'blob:review-2');
+  await act(async () => stale());
+  assert.equal(view.root.findByType('img').props.src, 'blob:review-2');
+});
+
+test('aborting a slow review must free the queue even when an old transport ignores abort', async t => {
+  const { jpeg, mount, tick } = mockReviewDisplay(t);
+  const pending: Array<{ complete: (response: Response) => void; signal: AbortSignal }> = [];
+  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
+    if (url.endsWith('/ready')) return Promise.resolve(jpeg());
+    return new Promise<Response>(complete => pending.push({ complete, signal: options.signal! }));
+  });
+  const view = await mount(<><ReviewThumbnail url={reviewUrl}/><ReviewThumbnail url={reviewUrl + '/slow'}/>
+    <ReviewThumbnail url={reviewUrl + '/ready'}/></>);
+  assert.equal(pending.length, 2);
+  await tick(16_000);
+  assert.ok(pending.every(r => r.signal.aborted));
+  assert.ok(view.root.findAllByType('img').some(img => img.props.src === 'blob:review-1'));
+  await act(async () => { view.update(<ReviewThumbnail url={reviewUrl + '/ready'}/>); });
+  await act(async () => pending.forEach(job => job.complete(jpeg())));
+  await tick();
+  assert.equal(pending.length, 2);
+  assert.ok(view.root.findByType('img').props.src);
+});
+
+test('active video covers jump the thumbnail queue and reuse pending or decoded list requests', async t => {
+  const { jpeg, mount } = mockReviewDisplay(t);
+  const jobs: Array<{ url: string; finish: () => void }> = [];
+  t.mock.method(globalThis, 'fetch', (url: string) => new Promise<Response>(resolve => {
+    jobs.push({ url, finish: () => resolve(jpeg()) });
+  }));
+  function Active({ url }: { url: string }) {
+    const cover = useReviewCover(url);
+    return <img alt="active" src={cover.image || undefined} />;
+  }
+  const list = <div>{[1, 2, 3, 4].map(index => <ReviewThumbnail url={reviewUrl + index} key={index} />)}</div>;
+  const view = await mount(<>{list}</>);
+  assert.equal(jobs.length, 2);
+  await act(async () => { view.update(<>{list}<Active url={reviewUrl + 4}/></>); });
+  assert.equal(jobs.length, 2, 'the active item still respects the shared concurrency budget');
+  await act(async () => { jobs[0].finish(); });
+  assert.equal(jobs[2].url, reviewUrl + 4);
+  await act(async () => { jobs[2].finish(); });
+  assert.ok(view.root.findByProps({ alt: 'active' }).props.src);
+  assert.equal(jobs[3].url, reviewUrl + 3);
+  await act(async () => { view.update(<>{list}<Active url={reviewUrl + 1}/></>); });
+  assert.equal(jobs.length, 4);
+  assert.equal(view.root.findByProps({ alt: 'active' }).props.src, 'blob:review-1');
+});
+
+test('a stalled decoder cannot block new visible covers or publish a late frame', async t => {
+  const { jpeg, mount, tick, revoke } = mockReviewDisplay(t);
+  let complete!: () => void;
+  class Decoder {
+    src = '';
+    decode() {
+      return this.src.endsWith('-1') ? new Promise<void>(resolve => { complete = resolve; }) : Promise.resolve();
+    }
+  }
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: Decoder });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'Image'); });
+  const calls = t.mock.method(globalThis, 'fetch', async () => jpeg());
+  const view = await mount(<ReviewThumbnail url={reviewUrl}/>);
+  await tick(10_000);
+  assert.equal(revoke.mock.callCount(), 1);
+  await tick();
+  assert.equal(calls.mock.callCount(), 2);
+  assert.equal(view.root.findByType('img').props.src, 'blob:review-2');
+  await act(async () => complete());
+  assert.equal(view.root.findByType('img').props.src, 'blob:review-2');
 });

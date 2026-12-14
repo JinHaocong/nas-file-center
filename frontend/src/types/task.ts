@@ -102,6 +102,14 @@ export interface OrganizerReportCleanupFeedback {
   retained_count: number;
 }
 
+export interface MediaCleanupFeedback {
+  scan_count: number;
+  job_count: number;
+  fingerprint_count: number;
+  /** Scans protected by unfinished work, a pending review or a partial status match. */
+  skipped_count: number;
+}
+
 export type OrganizerReportStatus = 'retained' | 'reclaimable' | 'orphan' | 'pending' | 'released' | 'unknown';
 
 export interface OrganizerReportItem {
@@ -129,9 +137,11 @@ export interface DeleteTaskResponse {
   deleted: boolean;
   id: TaskId;
   report_cleanup?: OrganizerReportCleanupFeedback;
+  media_cleanup?: MediaCleanupFeedback;
 }
 
 export interface ClearTaskHistoryResponse {
   deleted_count: number;
   report_cleanup?: OrganizerReportCleanupFeedback;
+  media_cleanup?: MediaCleanupFeedback;
 }

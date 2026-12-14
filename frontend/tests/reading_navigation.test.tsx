@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router-dom';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
@@ -10,11 +11,16 @@ import { authApi } from '../src/api/auth';
 import { TaskLogTable } from '../src/components/tasks/TaskLogTable';
 import { TaskDetailDrawer } from '../src/components/tasks/TaskDetailDrawer';
 import { TaskDeleteButton } from '../src/components/tasks/TaskDeleteButton';
+import { TaskHistoryCleanupModal } from '../src/components/tasks/TaskHistoryCleanupModal';
 import { CodePath } from '../src/components/ui/CodePath';
 import { ConsolePagination } from '../src/components/ui/ConsolePagination';
 import { ConsoleConfirmDialog } from '../src/components/ui/ConsoleConfirmDialog';
 import { ConsoleSheet } from '../src/components/ui/ConsoleSheet';
 import { ConsoleToastProvider } from '../src/components/ui/ConsoleToast';
+import * as toast from '../src/components/ui/ConsoleToast';
+import * as auth from '../src/contexts/AuthContext';
+import * as sheets from '../src/components/ui/ConsoleSheet';
+import * as responsive from '../src/hooks/useResponsive';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { TasksPage } from '../src/pages/Tasks';
 import type { TaskEvent, TaskItem } from '../src/types/task';
@@ -268,6 +274,40 @@ test('an open deletion confirmation blocks the request when its task snapshot be
   assert.equal(confirm().props.open, false);
 });
 
+test('media task confirmation covers the entire scan, guards role changes and keeps the exact execution ID', async t => {
+  let role = 'admin';
+  const messages: string[] = [];
+  const remove = t.mock.method(tasksApi, 'deleteTask', async (id: string) => ({
+    id, deleted: true, media_cleanup: { scan_count: 1, job_count: 2, fingerprint_count: 3, skipped_count: 0 },
+  }));
+  t.mock.method(auth, 'useAuth', () => ({ user: { role } }));
+  t.mock.method(toast, 'useConsoleToast', () => ({ success: (msg: string) => messages.push(msg) }));
+  const execution = { ...taskItem, job_type: 'media-dedupe-execute' };
+  const render = () => <TaskDeleteButton task={execution} record />;
+  const { view, update, query } = mountTaskReader(t, render());
+  query.setQueryData(['mediaDedupe', 'admin', 'history'], { items: [{ id: '90071992547409930' }] });
+  const confirm = () => view.root.findByType(ConsoleConfirmDialog).props;
+  act(() => view.root.findByType('button').props.onClick({ currentTarget: { focus() {} } }));
+  assert.equal(confirm().title, '清理整次智能媒体去重？');
+  assert.equal(confirm().confirmText, '清理整次扫描');
+  const description = renderToStaticMarkup(confirm().description);
+  assert.match(description, /关联执行任务.*待处理项.*忽略记录.*指纹/);
+  assert.match(description, /隔离区.*回收站.*还原/);
+  role = 'member';
+  update(render());
+  assert.equal(confirm().disabled, true);
+  await act(async () => { confirm().onConfirm(); });
+  assert.equal(remove.mock.callCount(), 0);
+  role = 'admin';
+  update(render());
+  await act(async () => { confirm().onConfirm(); confirm().onConfirm(); });
+  assert.equal(remove.mock.callCount(), 1);
+  assert.equal(remove.mock.calls[0].arguments[0], execution.id);
+  assert.equal(query.getQueryData(['mediaDedupe', 'admin', 'history']), undefined);
+  assert.equal(confirm().open, false);
+  assert.match(messages[0], /2 个任务.*3 条指纹/);
+});
+
 test('completed organizer detail promotes the result link above the log action', async t => {
   const id = String(taskItem.id);
   t.mock.method(tasksApi, 'getTaskDetail', async () => ({ ...taskItem, job_type: 'media-organizer-batch' }));
@@ -280,6 +320,24 @@ test('completed organizer detail promotes the result link above the log action',
   const logs = footer.find(element => element.props.children === '查看任务日志');
   assert.ok(result?.props.className.includes('nfc-console-button-primary'));
   assert.equal(logs?.props.variant, 'secondary');
+});
+
+test('mobile history cleanup dismisses the underlying filters only after success', async t => {
+  t.mock.method(responsive, 'useResponsive', () => ({ isMobile: true, isDesktop: false, isTablet: false }));
+  t.mock.method(sheets, 'ConsoleSheet', (props: React.ComponentProps<typeof ConsoleSheet>) =>
+    props.open ? <section aria-label={props.title}>{props.children}</section> : null);
+  t.mock.method(tasksApi, 'getWorkerStatus', async () => ({ status: 'offline' }));
+  t.mock.method(tasksApi, 'listTasks', async () => ({ items: [], total: 0, page: 1, page_size: 50 }));
+  const { view } = mountTaskReader(t, <TasksPage />);
+  const launcher = () => view.root.findAllByType('button').find(button =>
+    button.props['aria-label'] === '任务筛选与更多操作')!;
+  act(() => launcher().props.onClick());
+  assert.equal(launcher().props['aria-expanded'], true);
+  const cleanup = view.root.findByType(TaskHistoryCleanupModal);
+  assert.equal(cleanup.props.compact, true);
+  act(() => cleanup.props.onCleaned());
+  assert.equal(launcher().props['aria-expanded'], false);
+  assert.equal(view.root.findAllByType(TaskHistoryCleanupModal).length, 0);
 });
 
 test('the task toolbar debounces filtered history requests and keeps the header while loading', async t => {

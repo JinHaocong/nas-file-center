@@ -21,6 +21,7 @@ from app.media_dedupe.inventory import (
 )
 from app.media_dedupe.models import (
     MediaDedupeFingerprint,
+    MediaDedupeFingerprintUse,
     MediaDedupeGroup,
     MediaDedupeIgnore,
     MediaDedupeScan,
@@ -114,15 +115,30 @@ class _Features(dict):
         return super().get(key, default)
 
 
-def _read_cached(sessions, sources):
-    with sessions() as session:
-        rows = session.scalars(select(MediaDedupeFingerprint).where(
-            MediaDedupeFingerprint.path_key.in_([s.path_key for s in sources])))
-        by_key = {row.path_key: row for row in rows}
+def _read_cached(session, sources):
+    rows = session.scalars(select(MediaDedupeFingerprint).where(
+        MediaDedupeFingerprint.path_key.in_([s.path_key for s in sources])))
+    by_key = {row.path_key: row for row in rows}
     for source in sources:
         row = by_key.get(source.path_key)
         if row and row.identity == source.identity:
             yield source, json.loads(row.body_json)
+
+
+def _link_cached(session, progress, keys):
+    if keys:
+        session.execute(sqlite_insert(MediaDedupeFingerprintUse).on_conflict_do_nothing(), [
+            {"scan_id": progress.context.job_id, "path_key": key} for key in keys
+        ])
+
+
+def _claim_cached(progress, sources):
+    # Claim hits in the same transaction as their lookup. An older scan can
+    # then be cleaned while matching lazily reads full samples for this one.
+    with _writer(progress.context) as session:
+        hits = list(_read_cached(session, sources))
+        _link_cached(session, progress, [s.path_key for s, _ in hits])
+    return {s.path: data["fp"] for s, data in hits}
 
 
 def _write_cached(progress, records):
@@ -130,10 +146,15 @@ def _write_cached(progress, records):
         return
     stmt = sqlite_insert(MediaDedupeFingerprint)
     with _writer(progress.context) as session:
+        keys = [row["path_key"] for row in records]
+        # A cache miss at a known path replaces a different revision. Older
+        # reports still have snapshots, but cannot use the replacement bytes.
+        session.execute(delete(MediaDedupeFingerprintUse).where(MediaDedupeFingerprintUse.path_key.in_(keys)))
         session.execute(stmt.on_conflict_do_update(
             index_elements=[MediaDedupeFingerprint.path_key],
             set_={"identity": stmt.excluded.identity, "body_json": stmt.excluded.body_json},
         ), records)
+        _link_cached(session, progress, keys)
 
 
 def _markers(sources, progress):
@@ -142,9 +163,10 @@ def _markers(sources, progress):
     for batch in batched(sources, 32):
         progress.checkpoint()
         missing = {s.path: s for s in batch}
-        for source, record in _read_cached(progress.context.SessionLocal, batch):
-            markers[source.path] = record["marker"]
-            missing.pop(source.path)
+        with progress.context.SessionLocal() as session:
+            for source, record in _read_cached(session, batch):
+                markers[source.path] = record["marker"]
+                missing.pop(source.path)
         if missing:
             markers.update(live_markers(list(missing.values()), progress.checkpoint))
     return markers
@@ -163,7 +185,7 @@ def _fingerprints(assets, markers, progress):
 
     items = []
     for batch in batched(assets, 24):
-        cached = {s.path: data["fp"] for s, data in _read_cached(sessions, [s for asset in batch for s in asset])}
+        cached = _claim_cached(progress, [s for asset in batch for s in asset])
         records = []
         for asset in batch:
             progress.checkpoint()
@@ -181,7 +203,7 @@ def _fingerprints(assets, markers, progress):
                     if source.path not in cached:
                         records.append({
                             "path_key": source.path_key, "identity": source.identity,
-                            "body_json": json.dumps({"marker": markers.get(source.path), "fp": fp},
+                            "body_json": json.dumps({"tracked": True, "marker": markers.get(source.path), "fp": fp},
                                                     separators=(",", ":"), allow_nan=False),
                         })
                     features.append(_Features(fp, load, source))
