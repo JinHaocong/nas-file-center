@@ -10,12 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth.dependencies import require_admin_user
 from app.cloud_files.pikpak_cli import PikPakCLI, PikPakError
+from app.cloud_files.pikpak_policy import PikLimits
 
 
 def pikpak_error(request: Request, exc: PikPakError):
     status = {
         "PIKPAK_NOT_FOUND": 404,
         "PIKPAK_NETWORK": 502,
+        "PIKPAK_TIMEOUT": 502,
         "PIKPAK_CONFIG": 503,
         "PIKPAK_STORAGE": 503,
         "PIKPAK_READ_ONLY": 403,
@@ -46,11 +48,9 @@ class AuthorizationRoute(APIRoute):
 
 
 router = APIRouter(
-    prefix="/api/cloud-files/pikpak/authorization",
-    tags=["cloud-files"],
-    dependencies=[Depends(require_admin_user)],
-    route_class=AuthorizationRoute,
+    prefix="/api/cloud-files/pikpak", tags=["cloud-files"], dependencies=[Depends(require_admin_user)]
 )
+authorization = APIRouter(prefix="/authorization", route_class=AuthorizationRoute)
 
 
 def require_pikpak(request: Request):
@@ -73,27 +73,45 @@ class Connection(BaseModel):
     connection_id: Code
 
 
-@router.get("")
+@authorization.get("")
 def status(request: Request):
     return require_pikpak(request).status()
 
 
-@router.post("/start")
+@authorization.post("/start")
 def start(request: Request):
     return require_pikpak(request).begin()
 
 
-@router.post("/poll")
+@authorization.post("/poll")
 def poll(request: Request, payload: Flow):
     return require_pikpak(request).poll(payload.flow_id)
 
 
-@router.post("/cancel")
+@authorization.post("/cancel")
 def cancel(request: Request, payload: Flow):
     return require_pikpak(request).cancel_auth(payload.flow_id)
 
 
-@router.post("/disconnect")
+@authorization.post("/disconnect")
 def disconnect(request: Request, payload: Connection):
     require_pikpak(request)
     return request.app.state.pikpak_jobs.disconnect(payload.connection_id)
+
+
+router.include_router(authorization)
+
+
+@router.get("/limits", response_model=PikLimits)
+def limits(request: Request):
+    require_pikpak(request)
+    return request.app.state.pikpak_jobs.policy.limits()
+
+
+@router.put("/limits", response_model=PikLimits)
+def save_limits(request: Request, payload: PikLimits):
+    require_pikpak(request)
+    jobs = request.app.state.pikpak_jobs
+    saved = jobs.policy.save(payload)
+    jobs.wake.set()
+    return saved

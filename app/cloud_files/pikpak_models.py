@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import JSON, String
+from sqlalchemy import JSON, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models import Base
@@ -24,6 +24,7 @@ class PikPakTransfer(Base):
     status: Mapped[str] = mapped_column(index=True)
     claimed: Mapped[bool] = mapped_column(default=False)
     cursor: Mapped[int] = mapped_column(default=0)
+    file_count: Mapped[int | None]
     preexisting: Mapped[list] = mapped_column(JSON, default=list)
     skipped: Mapped[list] = mapped_column(JSON, default=list)
     copied: Mapped[int] = mapped_column(default=0)
@@ -32,3 +33,19 @@ class PikPakTransfer(Base):
     speed: Mapped[int | None]
     error: Mapped[str | None]
     retried_by: Mapped[str | None]
+
+
+class PikPakPart(Base):
+    """Track assigned files by manifest index. Completion order need not match submission order."""
+
+    __tablename__ = "pikpak_parts"
+    __table_args__ = (Index("ix_pikpak_parts_status", "status", "job_id"),)
+
+    job_id: Mapped[str] = mapped_column(ForeignKey("pikpak_transfers.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    size: Mapped[int]
+    status: Mapped[str]
+    received: Mapped[int] = mapped_column(default=0)
+    speed: Mapped[int | None]
+    error: Mapped[str | None]

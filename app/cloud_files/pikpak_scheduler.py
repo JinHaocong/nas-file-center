@@ -1,0 +1,355 @@
+"""One elected dispatcher allocates task and file slots. CLI calls never hold a database transaction."""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from queue import Empty, SimpleQueue
+from threading import Event
+from unicodedata import normalize
+
+from sqlalchemy import delete, select, text, update
+
+from app.cloud_copy.handler import _protected, _reserved_parts
+from app.download_verification.webdav import MAX_ENTRIES, relative_parts, segment
+
+from .configuration import read_configuration
+from .pikpak_cli import PikPakCLI, PikPakError
+from .pikpak_models import PikPakPart as Part
+from .pikpak_models import PikPakTransfer as Job
+from .pikpak_storage import PikPakStorage, PikPakStorageError
+
+log = logging.getLogger(__name__)
+_INTERRUPTED = "复制服务已重启，已保存的文件会保留。"
+_RETRY_DELAY = 15
+
+
+def _manifest(cli, selected, check, cancelled):
+    """Keep the selected directory level, including empty directories. Never follow aliases or cycles."""
+    pending = [((), selected)]
+    seen = set()
+    files, directories = [], []
+    while pending:
+        parent, rows = pending.pop()
+        check()
+        if len(rows) + len(seen) > MAX_ENTRIES:
+            raise PikPakStorageError("文件数量超过上限，请分批复制。")
+        names = set()
+        for item in rows:
+            name = segment(item["name"])
+            parts = (*parent, name)
+            relative = "/".join(parts)
+            key = normalize("NFC", name).casefold()
+            if (
+                key in names
+                or item["id"] in seen
+                or _reserved_parts(parts)
+                or name != name.strip()
+                or len(os.fsencode(name)) > 255
+                or len(relative) > 4096
+            ):
+                raise PikPakStorageError("云端目录含有重名、循环或无法安全保存的项目。")
+            names.add(key)
+            seen.add(item["id"])
+            if item["kind"] == "directory":
+                check()
+                directories.append(relative)
+                pending.append((parts, cli.children(item["id"], cancelled=cancelled)))
+            else:
+                files.append({"id": item["id"], "name": relative, "size": item["size"]})
+    return {"dirs": directories, "files": files}
+
+
+@dataclass
+class _Run:
+    key: str
+    cancel: Event = field(default_factory=Event)
+    files: list | None = None
+    store: PikPakStorage | None = None
+    cli: PikPakCLI | None = None
+    # A deferred transient failure is tried once more with a fresh download link.
+    retry: deque[int] = field(default_factory=deque)
+    next_index: int = 0
+    preparing: bool = True
+    inflight: int = 0
+    error: str | None = None
+    last_turn: int = 0
+
+    def pending(self):
+        return self.files is not None and (self.retry or self.next_index < len(self.files))
+
+    def check(self):
+        if self.cancel.is_set():
+            raise InterruptedError
+
+
+class DownloadScheduler:
+    def __init__(self, settings, sessions, policy, stop, wake):
+        self.settings = settings
+        self.sessions = sessions
+        self.policy = policy
+        self.stop = stop
+        self.wake = wake
+        self.runs: dict[str, _Run] = {}
+        self.results: SimpleQueue = SimpleQueue()
+        self.turn = 0
+        self.retry_after = 0.0
+
+    def run(self):
+        self._recover()
+        # Separate planning keeps a slow remote listing from blocking unrelated transfers.
+        with (
+            ThreadPoolExecutor(8, thread_name_prefix="pikpak-list") as listing,
+            ThreadPoolExecutor(16, thread_name_prefix="pikpak-file") as workers,
+        ):
+            try:
+                while not self.stop.is_set():
+                    self.wake.clear()
+                    self._reap()
+                    used = sum(run.inflight for run in self.runs.values())
+                    limits = self.policy.tick(used)
+                    cap = limits["effective_files"]
+                    task_cap = min(limits["tasks"], cap)
+                    self._admit(listing, task_cap)
+                    if time.monotonic() >= self.retry_after:
+                        self._dispatch(workers, task_cap, cap - used, limits["streams"])
+                    self.wake.wait(0.4 if self.runs else 3)
+            finally:
+                for run in self.runs.values():
+                    run.cancel.set()
+        self._reap()
+
+    def _recover(self):
+        with self.sessions.begin() as db:
+            db.execute(
+                update(Job)
+                .where(Job.claimed, Job.status.in_(("running", "queued")))
+                .values(status="failed", error=_INTERRUPTED, current_bytes=0, speed=None)
+            )
+            db.execute(update(Job).where(Job.status == "cancel_requested").values(status="cancelled", speed=None))
+            db.execute(
+                update(Part).where(Part.status == "running").values(status="cancelled", received=0, speed=None)
+            )
+
+    def _admit(self, pool, maximum):
+        with self.sessions() as db:
+            if self.runs:
+                for key in db.scalars(select(Job.id).where(Job.status == "cancel_requested")):
+                    if key in self.runs:
+                        self.runs[key].cancel.set()
+            free = maximum - len(self.runs)
+            if free <= 0:
+                return
+            waiting = list(
+                db.scalars(
+                    select(Job.id)
+                    .where(Job.status == "queued", Job.claimed.is_(False))
+                    .order_by(Job.created_at, Job.id)
+                    .limit(free)
+                )
+            )
+        if not waiting:
+            return
+        with self.sessions.begin() as db:
+            for key in waiting:
+                if db.execute(
+                    update(Job)
+                    .where(Job.id == key, Job.status == "queued", Job.claimed.is_(False))
+                    .values(claimed=True)
+                ).rowcount:
+                    self.runs[key] = _Run(key)
+        for key in waiting:
+            if key in self.runs:
+                run = self.runs[key]
+                self._watch(pool.submit(self._prepare, run), run)
+
+    def _prepare(self, run):
+        with self.sessions() as db:
+            row = db.get(Job, run.key)
+            config = read_configuration(db, self.settings)
+            if (
+                not config.local_root
+                or not self.settings.allow_mutation
+                or not os.path.isabs(row.destination)
+                or _protected(config.local_root, self.settings)
+            ):
+                raise PikPakStorageError("NAS 目标配置已变化。")
+            manifest = row.manifest
+        run.check()
+        cli = PikPakCLI(self.settings).bind(row.connection_id)
+        if cli.connection_id() != row.connection_id:
+            raise PikPakError("PIKPAK_REVOKED", "PikPak 连接已变化。")
+        store = PikPakStorage(config, self.settings, row.destination)
+        if manifest is None:
+            manifest = _manifest(cli, row.selected, run.check, run.cancel.is_set)
+        files = manifest["files"]
+        total = sum(f["size"] for f in files)
+        if total > 2**63 - 1:
+            raise PikPakStorageError("任务总大小超出支持范围，请分批复制。")
+        with self.sessions.begin() as db:
+            current = db.get(Job, run.key)
+            if current.status != "queued":
+                raise InterruptedError
+            if row.manifest is None:
+                current.manifest = manifest
+            current.file_count = len(files)
+            current.total = total
+        for folder in manifest["dirs"]:
+            run.check()
+            store.ensure_directory(relative_parts(folder))
+        return cli, store, files
+
+    def _watch(self, future, run, index=None, retry=False):
+        def ready(done):
+            self.results.put((run, index, retry, done))
+            self.wake.set()
+
+        future.add_done_callback(ready)
+
+    def _dispatch(self, pool, task_cap, free, streams):
+        # An administrator may lower the limits mid-transfer. Existing subprocesses
+        # drain naturally. Admit only the oldest tasks while the new cap is binding.
+        eligible = list(self.runs.values())[:task_cap]
+        for _ in range(free):
+            candidates = [r for r in eligible if not r.error and not r.cancel.is_set() and r.pending()]
+            if not candidates:
+                return
+            run = min(candidates, key=lambda r: (r.inflight, r.last_turn))
+            retry = bool(run.retry)
+            index = run.retry.popleft() if retry else run.next_index
+            item = run.files[index]
+            with self.sessions.begin() as db:
+                if not db.execute(
+                    update(Job)
+                    .where(Job.id == run.key, Job.status.in_(("running", "queued")))
+                    .values(status="running")
+                ).rowcount:
+                    run.cancel.set()
+                    continue
+                db.add(
+                    Part(job_id=run.key, position=index, name=item["name"], size=item["size"], status="running")
+                )
+            self.turn += 1
+            run.last_turn = self.turn
+            run.inflight += 1
+            if not retry:
+                run.next_index += 1
+            self._watch(pool.submit(self._download, run, index, streams), run, index, retry)
+
+    def _download(self, run, index, streams):
+        item = run.files[index]
+        size = item["size"]
+        cli = run.cli.with_parallel(streams)
+        tick, prev = time.monotonic(), 0
+
+        def progress(amount):
+            nonlocal tick, prev
+            now = time.monotonic()
+            count = min(size, max(prev, amount))
+            if now - tick >= 1 or count and not prev:
+                with self.sessions.begin() as db:
+                    db.execute(
+                        update(Part)
+                        .where(Part.job_id == run.key, Part.position == index)
+                        .values(received=count, speed=int((count - prev) / max(now - tick, 0.1)))
+                    )
+                tick, prev = now, count
+
+        def download(path):
+            cli.download(item["id"], path, cancelled=run.cancel.is_set, progress=progress)
+            run.check()
+            with self.sessions() as db:
+                if db.scalar(select(Job.status).where(Job.id == run.key)) != "running":
+                    raise InterruptedError
+
+        return run.store.save(relative_parts(item["name"]), size, download, cancelled=run.cancel.is_set)
+
+    def _reap(self):
+        while True:
+            try:
+                run, index, retry, future = self.results.get_nowait()
+            except Empty:
+                break
+            self._result(run, index, retry, future)
+        for key, run in list(self.runs.items()):
+            if not run.inflight and not run.preparing and (run.error or run.cancel.is_set() or not run.pending()):
+                self._finish(run)
+                del self.runs[key]
+
+    def _result(self, run, index, retry, future: Future):
+        error = future.exception()
+        message = None
+        code = None
+        if error is not None:
+            if isinstance(error, (PikPakError, PikPakStorageError)):
+                message = str(error)
+                if isinstance(error, PikPakError):
+                    code = error.code
+            elif isinstance(error, InterruptedError):
+                message = _INTERRUPTED
+            else:
+                log.error("PikPak transfer %s failed (%s)", run.key, type(error).__name__)
+                message = "无法完成复制，请检查源文件和 NAS 存放位置。"
+
+        if index is None:
+            run.preparing = False
+            if error is None:
+                run.cli, run.store, run.files = future.result()
+            else:
+                run.error = message
+                if code in ("PIKPAK_LIMIT", "PIKPAK_TIMEOUT"):
+                    self.policy.report(code)
+            return
+
+        run.inflight -= 1
+        transient = code in ("PIKPAK_LIMIT", "PIKPAK_TIMEOUT")
+        if code and code != "PIKPAK_CANCELLED":
+            self.policy.report(code)
+        elif error is None and future.result():
+            self.policy.report(None)
+        if transient and self.policy.snapshot()["auto"]:
+            self.retry_after = time.monotonic() + _RETRY_DELAY
+
+        with self.sessions.begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            row = db.get(Job, run.key)
+            part = db.get(Part, (run.key, index))
+            part.speed = None
+            if error is None:
+                part.status = "completed"
+                part.received = part.size
+                row.cursor += 1
+                if future.result():
+                    row.copied += part.size
+                else:
+                    row.skipped = [*row.skipped, part.name]
+                    row.total -= part.size
+            elif row.status == "cancel_requested" or run.cancel.is_set():
+                part.status = "cancelled"
+                part.received = 0
+            elif transient and not retry and not run.error:
+                db.delete(part)
+                run.retry.append(index)
+            else:
+                part.status = "failed"
+                part.received = 0
+                part.error = message
+                run.error = run.error or message
+
+    def _finish(self, run):
+        with self.sessions.begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            row = db.get(Job, run.key)
+            if row.status == "cancel_requested":
+                row.status = "cancelled"
+            elif run.error or run.cancel.is_set():
+                row.status = "failed"
+                row.error = run.error or _INTERRUPTED
+            else:
+                row.status = "completed"
+                # Fully completed rows are represented by the immutable manifest.
+                db.execute(delete(Part).where(Part.job_id == run.key))

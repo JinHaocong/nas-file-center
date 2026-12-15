@@ -86,6 +86,8 @@ import './styles/console-v2-worker-queue.css';
 import './pages/MediaDedupe/review.css';
 import './components/tasks/media-cleanup.css';
 import './pages/CloudFiles/pik.css';
+import './pages/CloudFiles/parallel.css';
+import './pages/Settings/pik-settings.css';
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Laptop, Smartphone, Tablet } from 'lucide-react';
+import { cloudFilesApi } from '../../api/cloudFiles';
 import { settingsApi, dataLifecycleApi, auditApi, quarantineApi, resourcePolicyApi } from '../../api/domain';
 import { authApi } from '../../api/auth';
 import { getStructuredApiError } from '../../api/errors';
@@ -33,6 +34,7 @@ import { ConsoleEmpty } from '../../components/ui/ConsoleEmpty';
 import { ConsoleConfirmDialog } from '../../components/ui/ConsoleConfirmDialog';
 import { useConsoleToast } from '../../components/ui/ConsoleToast';
 import { useResponsive } from '../../hooks/useResponsive';
+import { PikSettings, usePikSettings } from './PikSettings';
 
 type Confirmation =
   | { kind: 'clear' }
@@ -50,13 +52,14 @@ const settingsSections = [
   { id: 'retention', label: '保留与清理' },
   { id: 'database', label: '数据库维护', admin: true },
   { id: 'resources', label: '资源控制', admin: true },
+  { id: 'pikpak', label: 'PikPak 下载', admin: true },
   { id: 'sessions', label: '登录设备' },
 ] as const;
 
 type SettingsSectionId = typeof settingsSections[number]['id'];
 
 const settingsIcons: Record<Exclude<SettingsSectionId, 'sessions'>, ConsoleIconName> = {
-  appearance: 'sun', safety: 'shield-check', retention: 'archive', database: 'database', resources: 'sliders',
+  appearance: 'sun', safety: 'shield-check', retention: 'archive', database: 'database', resources: 'sliders', pikpak: 'cloud',
 };
 
 const themeChoices: { mode: ThemeMode; label: string }[] = [
@@ -152,8 +155,14 @@ export const SettingsPage: React.FC = () => {
   const isAdmin = user?.role === 'admin';
   const { pathname, search, hash } = useLocation();
   const navigate = useNavigate();
-  const visibleSections = settingsSections.filter(section => !('admin' in section) || isAdmin);
+  const cloud = useQuery({
+    queryKey: ['cloud-files', 'configuration'], queryFn: cloudFilesApi.configuration, enabled: isAdmin, retry: false,
+  });
+  const hasPikPak = Boolean(isAdmin && cloud.data?.pikpak?.enabled);
+  const visibleSections = settingsSections.filter(section =>
+    (!('admin' in section) || isAdmin) && (section.id !== 'pikpak' || hasPikPak));
   const activeSection = visibleSections.find(section => hash === '#' + section.id)?.id ?? 'appearance';
+  const pik = usePikSettings(activeSection === 'pikpak');
 
   /** 使用同一页面的 URL 片段保存当前标签，支持直达和浏览器前进后退。 */
   const selectSection = (id: SettingsSectionId) => {
@@ -485,6 +494,8 @@ export const SettingsPage: React.FC = () => {
             void refetchPreview(); void refetchQuarantinePolicy();
             if (isAdmin) {
               void refetchResourcePolicy();
+              void cloud.refetch();
+              if (activeSection === 'pikpak') void pik.query.refetch();
               void queryClient.invalidateQueries({ queryKey: ['settings', 'database-maintenance'] });
               void queryClient.invalidateQueries({ queryKey: ['settings', 'zspace-authorization'] });
             }
@@ -704,6 +715,7 @@ export const SettingsPage: React.FC = () => {
             </div>
           </DataPanel>}
 
+          {activeSection === 'pikpak' && hasPikPak && <PikSettings editor={pik} />}
           {activeSection === 'sessions' && <DataPanel id="sessions" title="登录设备" className="nfc-settings-panel-sessions"
             description="查看登录会话和最近活动时间。"
             action={<ConsoleButton size="sm" leadingIcon={<ConsoleIcon name="refresh" size={15} />}

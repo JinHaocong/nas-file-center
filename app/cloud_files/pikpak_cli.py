@@ -27,16 +27,21 @@ _MAX_JSON = 8 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][a-zA-Z0-9_-]{0,255}")
 
 
+def _timeout() -> PikPakError:
+    return PikPakError("PIKPAK_TIMEOUT", "PikPak 响应超时，请检查网络连接后重试。")
+
+
 def _failure(diagnostic: bytes) -> PikPakError:
     # -F json writes {error: {code, reason, ...}} to stderr. Match only
-    # error.code so a file name or hint cannot spuriously revoke a session.
+    # structured fields so file names and hints cannot change the policy or session.
     try:
         response = json.loads(diagnostic)
         error = response.get("error") if isinstance(response, dict) else None
-        code = error.get("code") if isinstance(error, dict) else None
-        code = code.upper() if isinstance(code, str) else ""
+        if not isinstance(error, dict):
+            error = {}
     except (ValueError, RecursionError):
-        code = ""
+        error = {}
+    code = str(error.get("code", "")).upper()
     if code in {
         "UNAUTHENTICATED",
         "UNAUTHORIZED",
@@ -56,12 +61,26 @@ def _failure(diagnostic: bytes) -> PikPakError:
         return PikPakError("PIKPAK_QUOTA", "PikPak 传输配额已用尽，请查看已连接应用的限额。")
     if code in {"FILE_NOT_FOUND", "NOT_FOUND", "INVALID_FILE_ID", "INVALID_PARENT_ID"}:
         return PikPakError("PIKPAK_MISSING", "云端文件已变化，请刷新目录。")
-    if code in {"RATE_LIMITED", "TOO_MANY_REQUESTS"}:
-        return PikPakError("PIKPAK_LIMIT", "PikPak 请求过于频繁，请稍后再试。")
     if code in {"FILESYSTEM_ERROR", "DISK_FULL"}:
         return PikPakError("PIKPAK_STORAGE", "无法写入 NAS，请检查目标目录和剩余空间。")
     if code in {"USAGE_ERROR", "INVALID_ARGUMENT"}:
         return PikPakError("PIKPAK_CONFIG", "请检查 PikPak CLI 版本和部署参数。")
+    labels = {code, str(error.get("reason", "")).upper()}
+    statuses = {str(error.get(key)) for key in ("http_status", "status_code", "status")}
+    if "429" in statuses or labels & {"429", "RATE_LIMITED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS"}:
+        return PikPakError("PIKPAK_LIMIT", "PikPak 请求过于频繁，请稍后再试。")
+    if statuses & {"408", "504"} or labels & {
+        "408",
+        "504",
+        "TIMEOUT",
+        "REQUEST_TIMEOUT",
+        "NETWORK_TIMEOUT",
+        "GATEWAY_TIMEOUT",
+        "DEADLINE_EXCEEDED",
+        "CONTEXT DEADLINE EXCEEDED",
+        "I/O TIMEOUT",
+    }:
+        return _timeout()
     return PikPakError("PIKPAK_NETWORK", "暂时无法访问 PikPak，请检查网络连接后重试。")
 
 
@@ -125,7 +144,7 @@ def _collect(
                     progress(previous)
                     reported = now
             if now - active > (_STALL_SECONDS if partial else _COMMAND_SECONDS) or now - began > 86400:
-                raise PikPakError("PIKPAK_NETWORK", "PikPak 响应超时，请检查网络连接后重试。")
+                raise _timeout()
             for key, _ in ready.select(0.25):
                 data = os.read(key.fd, 65536)
                 if not data:
@@ -177,6 +196,13 @@ class PikPakCLI(DeviceSessions):
         if not connection_id:
             raise revoked()
         return PikPakCLI(self._settings, connection_id=connection_id)
+
+    def with_parallel(self, count: int) -> PikPakCLI:
+        """Pin one download's stream count without mutating the shared deployment settings."""
+        if type(count) is not int or not 1 <= count <= 8:
+            raise PikPakError("PIKPAK_CONFIG", "单文件连接数必须为 1 至 8 的整数。")
+        settings = self._settings.model_copy(update={"pikpak_parallel": count})
+        return PikPakCLI(settings, connection_id=self._bound)
 
     @contextmanager
     def _reader(self):
@@ -238,6 +264,10 @@ class PikPakCLI(DeviceSessions):
     def _json(self, args: list[str], *, cancelled: Callable[[], bool] | None = None) -> dict:
         try:
             data = json.loads(self._run(args, cancelled=cancelled))
+        except PikPakError as exc:
+            if args[:1] == ["auth"] and exc.code == "PIKPAK_TIMEOUT":
+                raise PikPakError("PIKPAK_NETWORK", str(exc)) from None
+            raise
         except (ValueError, RecursionError):
             raise invalid_reply() from None
         if not isinstance(data, dict):

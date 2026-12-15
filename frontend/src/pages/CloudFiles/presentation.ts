@@ -23,7 +23,7 @@ const transferStage: Record<CloudTransferStatus, number> = {
 
 /** Only errors known to occur before the first native write can be retried immediately. */
 export function cloudSubmissionRejected({ code, status }: StructuredApiError): boolean {
-  return code === 'CLOUD_COPY_NOT_SUBMITTED' || code === 'PIKPAK_NETWORK' ||
+  return code === 'CLOUD_COPY_NOT_SUBMITTED' || code === 'PIKPAK_NETWORK' || code === 'PIKPAK_TIMEOUT' ||
     code === 'PIKPAK_INVALID_RESPONSE' || code === 'PIKPAK_NOT_FOUND' ||
     status === 403 || status === 409 || status === 422;
 }
@@ -167,7 +167,7 @@ export function presentCloudReceipt(receipt: CloudCopySubmission, observations: 
         target: transfer.destination_directory || `NAS 目标 ${destination}`, directory: transfer.destination_directory, skipped };
     }
     case 'failed': {
-      const completedFile = transfer.files.some(file => file.status === 'completed' && !file.skipped);
+      const completedFile = (transfer.completed_files ?? 0) > (transfer.skipped_names?.length ?? 0) || transfer.files.some(file => file.status === 'completed' && !file.skipped);
       const description = `${transfer.error || '请查看失败明细。'}${completedFile ? ' · 已复制的文件仍在 NAS' : ''}`;
       return { title: '复制未完成', tone: 'error', description, skipped };
     }
@@ -180,9 +180,18 @@ export function presentCloudReceipt(receipt: CloudCopySubmission, observations: 
     case 'submitting':
       return { title: '等待提交确认', tone: 'neutral', description: `NAS 目标 ${destination}`, skipped };
     case 'queued':
+      if (isPikWaiting(transfer)) {
+        return { title: '已加入下载队列', tone: 'neutral', skipped,
+          description: transferName(transfer) + ' · 有空位时自动开始' };
+      }
       return { title: transfer.provider === 'pikpak' ? '正在获取下载链接' : '已提交，等待开始', tone: 'neutral',
         description: `${providerLabel[transfer.provider]} 已接收任务 · NAS 目标 ${destination}`, skipped };
   }
+}
+
+// A queued CLI task already admitted by the scheduler is resolving its files.
+export function isPikWaiting(task: CloudTransfer): boolean {
+  return task.provider === 'pikpak' && task.status === 'queued' && (task.queue_position ?? 0) > 0;
 }
 
 /** Read a compact display type from the real file name and retain generic labels for unknown types. */

@@ -139,3 +139,16 @@ export function transferSpeedWindow(task: TaskHistory | undefined, now: number, 
   const lastValue = [...history].reverse().find(point => point.at <= now && point.speed !== null);
   return { points, segments, gaps, current, start, lastValue };
 }
+
+/** Add one PikPak total per list observation. Never count a queued task, another source or an absent poll. */
+export function observePikSpeed(previous: SpeedSample[], response: CloudTransfers | null, at: number) {
+  if (response && !response.pikpak && !response.errors?.pikpak) return [];
+  const tasks = response?.items.filter(task => task.provider === 'pikpak' && task.status === 'running') ?? [];
+  const missing = !response || response.errors?.pikpak || !tasks.length ||
+    tasks.some(task => observedSpeed(task.speed) === null && (task.running_files?.length ?? 1) > 0);
+  if (missing && !previous.length) return previous;
+  return appendSample(previous, {
+    at, speed: missing ? null : tasks.reduce((total, task) => total + (observedSpeed(task.speed) ?? 0), 0),
+    estimated: tasks.some(task => task.speed_estimated),
+  });
+}

@@ -18,6 +18,7 @@ import { AdvancedRenameEditor } from '../src/pages/Rename/AdvancedRenameEditor';
 import { SettingsPage } from '../src/pages/Settings';
 
 import { authApi } from '../src/api/auth';
+import { pikpakApi, type PikLimits } from '../src/api/pikpak';
 import { auditApi, batchApi, dataLifecycleApi, directoryDiffApi } from '../src/api/domain';
 
 import type { AuditRetentionPreview } from '../src/types';
@@ -178,12 +179,13 @@ test('directory differences group the whole snapshot and paginate inside each re
 });
 
 /** Use the actual settings route and seed its read-only server responses. */
-async function openSettings(t: TestContext, path: string) {
-  t.mock.method(authApi, 'getMe', async () => ({ id: 1, username: 'demo', role: 'admin' }));
+async function openSettings(t: TestContext, path: string, pikpak = false, role = 'admin') {
+  t.mock.method(authApi, 'getMe', async () => ({ id: 1, username: 'demo', role }));
   const documentBefore = Object.getOwnPropertyDescriptor(globalThis, 'document');
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });
   client.setQueryData(['settings'], { allowed_roots: [] });
+  client.setQueryData(['cloud-files', 'configuration'], { pikpak: { enabled: pikpak } });
   client.setQueryData(['dataLifecyclePolicy'], { audit_retention_days: 30, updated_at: null });
   client.setQueryData(['auditRetentionPreview'], previewWithCount(1));
   client.setQueryData(['quarantineRetentionPolicy'], { quarantine_retention_days: 90 });
@@ -215,8 +217,112 @@ async function openSettings(t: TestContext, path: string) {
       </AuthProvider></ConsoleToastProvider></QueryClientProvider>
     </MemoryRouter>);
   });
-  return { view, goBack: () => act(() => navigate(-1)) };
+  return { view, client, goBack: () => act(() => navigate(-1)) };
 }
+
+const normalPik: PikLimits = { tasks: 2, files: 4, streams: 2, auto: true, revision: 1 };
+const pikKey = ['pikpak', 'limits'] as const;
+
+async function waitForPik(check: () => boolean) {
+  for (let i = 0; i < 50 && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  assert.ok(check());
+}
+
+async function openPik(t: TestContext, read: () => Promise<PikLimits>) {
+  t.mock.method(pikpakApi, 'limits', read);
+  const { view, client } = await openSettings(t, '/settings#pikpak', true);
+  await waitForPik(() => view.root.findAllByProps({ 'aria-label': '增加同时下载的文件' }).length > 0);
+  const input = (label: string) => view.root.findAllByType('input').find(node => node.props['aria-label'] === label)!;
+  const button = (label: string) => view.root.findAllByType(ConsoleButton).find(node => node.props.children === label);
+  const text = () => JSON.stringify(view.toJSON());
+  return { view, client, input, button, text };
+}
+
+test('non-admins never see PikPak limits or request them, even on a direct link', async t => {
+  const limits = t.mock.method(pikpakApi, 'limits', async () => normalPik);
+  const { view } = await openSettings(t, '/settings#pikpak', true, 'member');
+  assert.equal(view.root.findAllByProps({ id: 'settings-tab-pikpak' }).length, 0);
+  assert.equal(limits.mock.callCount(), 0);
+});
+
+test('an unconfigured provider has no download controls or limits query', async t => {
+  const limits = t.mock.method(pikpakApi, 'limits', async () => normalPik);
+  const { view } = await openSettings(t, '/settings#pikpak');
+  assert.equal(view.root.findAllByProps({ id: 'settings-tab-pikpak' }).length, 0);
+  assert.equal(limits.mock.callCount(), 0);
+});
+
+test('switching settings tabs and refreshing the policy preserve dirty inputs', async t => {
+  const { view, input, button, client } = await openPik(t, async () => normalPik);
+  const select = (tab: string) => act(() => view.root.findByProps({ id: 'settings-tab-' + tab }).props.onClick());
+  act(() => input('同时下载的文件').props.onChange({ target: { value: '6' } }));
+  select('resources');
+  client.setQueryData(pikKey, { ...normalPik, files: 5, revision: 2 });
+  select('pikpak');
+  assert.equal(input('同时下载的文件').props.value, '6');
+  assert.equal(button('保存设置')?.props.disabled, true);
+  act(() => button('取消修改')!.props.onClick());
+  assert.equal(input('同时下载的文件').props.value, '5');
+});
+
+test('PikPak bounds, defaults and changed files are saved once and invalidate the transfer list', async t => {
+  let current = { ...normalPik };
+  const save = t.mock.method(pikpakApi, 'saveLimits', async (next: PikLimits) => {
+    current = { ...next, revision: next.revision + 1 };
+    return current;
+  });
+  const { view, client, input, button, text } = await openPik(t, async () => current);
+  assert.equal(view.root.findByProps({ id: 'settings-tab-pikpak' }).props['aria-selected'], true);
+  const set = (label: string, value: string) => act(() => input(label).props.onChange({ target: { value } }));
+  assert.equal(button('保存设置')?.props.disabled, true);
+  for (const [label, value] of [['同时下载的任务', '9'], ['同时下载的文件', '17'], ['单个文件的连接数', '9'],
+    ['同时下载的文件', '0'], ['单个文件的连接数', '1.5'], ['同时下载的任务', '']]) {
+    set(label, value);
+    assert.equal(input(label).props['aria-invalid'], true);
+    assert.equal(button('保存设置')?.props.disabled, true);
+    act(() => button('取消修改')!.props.onClick());
+  }
+  set('同时下载的任务', '6');
+  assert.match(text(), /受文件上限限制/);
+  act(() => view.root.findAllByType('button').find(node => node.props.className === 'parallel-back')!.props.onClick());
+  assert.equal(input('同时下载的任务').props.value, '2');
+  const plus = () => act(() => view.root.findByProps({ 'aria-label': '增加同时下载的文件' }).props.onClick());
+  plus(); plus();
+  act(() => input('自动降低并发').props.onChange({ target: { checked: false } }));
+  assert.equal(view.root.findByProps({ className: 'parallel-cap' }).findByType('strong').children.join(''), '理论上限 12 条');
+  assert.equal(save.mock.callCount(), 0);
+  client.setQueryData(['cloud-files', 'transfers'], { items: [] });
+  const click = button('保存设置')!.props.onClick;
+  await act(async () => { click(); click(); });
+  await waitForPik(() => text().includes('下载设置已保存'));
+  assert.equal(save.mock.callCount(), 1);
+  assert.deepEqual(save.mock.calls[0].arguments[0], { ...normalPik, files: 6, auto: false });
+  assert.deepEqual(client.getQueryData(pikKey), current);
+  assert.equal(client.getQueryState(['cloud-files', 'transfers'])?.isInvalidated, true);
+});
+
+test('failed saves and stale revisions keep the PikPak draft until the user reconciles it', async t => {
+  let current = { ...normalPik };
+  const save = t.mock.method(pikpakApi, 'saveLimits', async () => {
+    if (current.revision === 1) throw { status: 502, message: '网络错误' };
+    throw { status: 409, message: '设置已更改' };
+  });
+  const { input, button, text, client } = await openPik(t, async () => current);
+  act(() => input('同时下载的文件').props.onChange({ target: { value: '6' } }));
+  await act(async () => { button('保存设置')!.props.onClick(); });
+  await waitForPik(() => text().includes('网络错误'));
+  current = { ...current, files: 5, revision: 2 };
+  await act(async () => { button('保存设置')!.props.onClick(); });
+  await waitForPik(() => !!button('保留输入并继续') && !button('保留输入并继续')!.props.disabled);
+  assert.equal(save.mock.callCount(), 2);
+  assert.deepEqual(client.getQueryData(pikKey), current);
+  assert.equal(input('同时下载的文件').props.value, '6');
+  assert.equal(button('保存设置')?.props.disabled, true);
+  act(() => button('保留输入并继续')!.props.onClick());
+  assert.equal(button('保存设置')?.props.disabled, false);
+  act(() => button('取消修改')!.props.onClick());
+  assert.equal(input('同时下载的文件').props.value, '5');
+});
 
 /** Use different server counts to distinguish an obsolete result from the latest one. */
 function previewWithCount(deleteCount: number): AuditRetentionPreview {

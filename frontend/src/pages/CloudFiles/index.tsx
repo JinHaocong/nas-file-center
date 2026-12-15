@@ -18,7 +18,7 @@ import { useTitle } from '../../hooks/useTitle';
 import { CloudBrowser } from './CloudBrowser';
 import { Account, Connect, Popup, usePik, type PikState } from './PikConnect';
 import { cloudTransfersKey, TransferLedger, useCloudTransferDetail, useCloudTransferList, type RecentTransfer } from './TransferLedger';
-import { chooseCloudProvider, isLiveTransfer, observeCloudReceipt, presentCloudReceipt, providerLabel, type CloudReceiptObservations } from './presentation';
+import { isPikWaiting, chooseCloudProvider, isLiveTransfer, observeCloudReceipt, presentCloudReceipt, providerLabel, type CloudReceiptObservations } from './presentation';
 
 const providers = ['openlist', 'rclone', 'pikpak'] as const;
 const providerPreference = 'nfc:cloud-files:provider';
@@ -127,7 +127,11 @@ function CloudWorkspace({ configuration, provider, onProviderChange, pik }: Work
     const now = Date.now();
     setRecent(current => [{ receipt, expires: now + nativeDiscoveryWindow },
       ...current.filter(item => item.receipt.id !== receipt.id && item.expires > now)].slice(0, 30));
-    setOpenId(receipt.id);
+    if (receipt.provider === 'pikpak' && activity.list.data?.pikpak) {
+      setOpenId(null);
+      setKeepTransfersOpen(true);
+      setLedgerFocus({ id: receipt.id });
+    } else setOpenId(receipt.id);
     void queries.invalidateQueries({ queryKey: cloudTransfersKey });
   }
 
@@ -158,6 +162,12 @@ function CloudWorkspace({ configuration, provider, onProviderChange, pik }: Work
 
   const browserReady = Boolean(provider && service && configuration.local_root && configuration.enabled);
   const pikSelected = provider === 'pikpak';
+  const parallel = pikSelected && linked ? activity.list.data?.pikpak : undefined;
+  const queued = activity.transfers.filter(isPikWaiting).length;
+  const transferCount = parallel && (parallel.active_tasks || queued)
+    ? parallel.active_tasks + ' 个下载中' + (queued ? ' · ' + queued + ' 个排队' : '')
+    : liveIds.length > 0 ? liveIds.length + ' 个进行中' : historyCount > 0
+      ? historyCount + ' 条记录' : activity.list.isPending ? '读取中' : '无任务';
   const sourceTabs = <div className="nfc-cloud-provider-control" role="group" aria-label="云端来源" data-provider={provider}>
     {providers.filter(item => item !== 'pikpak' || hasPik).map(item => (
       <ConsoleButton key={item} ref={provider === item ? activeProviderTab : undefined} size="sm" variant="ghost"
@@ -176,8 +186,7 @@ function CloudWorkspace({ configuration, provider, onProviderChange, pik }: Work
     }}>
     <span>传输任务</span>
     <span className="nfc-cloud-transfer-trigger-count" id="nfc-cloud-transfer-summary">
-      {liveIds.length > 0 ? liveIds.length + ' 个进行中' : historyCount > 0
-        ? historyCount + ' 条记录' : activity.list.isPending ? '读取中' : '无任务'}
+      {transferCount}
       {transferWarning && <span className="nfc-cloud-transfer-trigger-warning"> · 读取异常</span>}
     </span>
   </ConsoleButton>;
@@ -190,9 +199,13 @@ function CloudWorkspace({ configuration, provider, onProviderChange, pik }: Work
       <ConsoleIcon name="folder-open" size={15} />打开目标目录
     </Link> : receiptActionId && <ConsoleButton size="sm"
       variant={result.title === '已提交，等待开始' || result.title === '正在获取下载链接' ? 'primary' : 'secondary'}
-      onClick={() => revealTransfer(receiptActionId)}
+      onClick={() => {
+        if (parallel && result.title === '已加入下载队列') {
+          setOpenId(null); setKeepTransfersOpen(true); setLedgerFocus({ id: receiptActionId ?? null });
+        } else revealTransfer(receiptActionId);
+      }}
       leadingIcon={result.tone !== 'error' && <ConsoleIcon name="arrow-right" size={15} />}>
-      {result.tone === 'error' ? '查看失败明细' : '查看传输'}
+      {result.tone === 'error' ? '查看失败明细' : result.title === '已加入下载队列' ? '查看排队任务' : '查看传输'}
     </ConsoleButton>}>
     {[result.description, result.target].filter(Boolean).join(result.description?.endsWith('→') ? ' ' : ' · ')}
     {result.skipped && <> · {result.skipped}</>}
@@ -216,6 +229,7 @@ function CloudWorkspace({ configuration, provider, onProviderChange, pik }: Work
         ) : provider && service && configuration.local_root && configuration.enabled ? (
           <CloudBrowser key={JSON.stringify([provider, configuration.local_root, pikSelected ? pik.linkKey : null])}
             provider={provider} pik={pikSelected ? { linkKey: pik.linkKey, refresh: pik.refresh } : undefined}
+            parallel={parallel} transfers={activity.transfers}
             name={service.name || providerLabel[provider]} localRoot={configuration.local_root}
             sourceTabs={sourceTabs} transferToggle={sourceActions} receiptNotice={justLinked || receiptNotice}
             writable={configuration.writable && !retry.isPending} onSubmitted={openReceipt}
@@ -228,7 +242,7 @@ function CloudWorkspace({ configuration, provider, onProviderChange, pik }: Work
         </>}
       </div>
       {hasPik && <Popup p={pik} localRoot={configuration.local_root} busy={activePik || retry.isPending || (pikSelected && submitting)} />}
-      {transfersOpen && <TransferLedger configuration={configuration} activity={activity} taskDetail={taskDetail}
+      {transfersOpen && <TransferLedger key={provider} showParallel={Boolean(parallel)} configuration={configuration} activity={activity} taskDetail={taskDetail}
         onRetry={canRetry ? retryTransfer : undefined} retryingId={retry.isPending ? retry.variables.id : undefined}
         retryError={retry.isError ? { id: retry.variables.id, message: getStructuredApiError(retry.error).message } : undefined}
         openId={openId} onOpen={setOpenId} focusRequest={ledgerFocus} onInteract={() => setKeepTransfersOpen(true)}

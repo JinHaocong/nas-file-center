@@ -15,7 +15,7 @@ from app.maintenance.database import WAL_RETAINED_LIMIT_BYTES
 from app.models import Base, FilterPolicy, IndexRoot, IndexedPath, MediaAsset, OrganizerProfile, User, Workflow, WorkflowRevision, WorkJob
 from app.download_verification.models import DownloadVerificationRun, DownloadVerificationItem, DownloadVerificationSource  # Register additive tables before create_all
 from app.media_dedupe import models as media_dedupe_models  # Register the media review tables.
-from app.cloud_files import pikpak_models  # Register the CLI transfer ledger before create_all.
+from app.cloud_files import pikpak_models, pikpak_policy  # Register the CLI transfer tables before create_all.
 
 
 @contextmanager
@@ -331,6 +331,9 @@ def init_db(
                 ] if name not in current_verify_cols
             ]
 
+        add_file_count = "pikpak_transfers" in existing_tables and "file_count" not in {
+            col["name"] for col in inspector.get_columns("pikpak_transfers")
+        }
         needs_backup = bool(
             existing_tables
             and (
@@ -341,11 +344,16 @@ def init_db(
                 or bool(missing_organizer_cols)
                 or bool(missing_media_cols)
                 or bool(missing_download_verify_cols)
+                or add_file_count
                 or schedule_target_constraint_needs_upgrade
             )
         )
         if needs_backup and db_path and backups_dir:
             backup_database(db_path, backups_dir)
+
+        if add_file_count:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE pikpak_transfers ADD COLUMN file_count INTEGER"))
 
         # Migrate missing columns into work_jobs if needed
         if missing_work_job_cols:

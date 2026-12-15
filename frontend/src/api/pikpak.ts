@@ -1,5 +1,22 @@
 import { api } from './client';
 
+export interface PikLimits {
+  tasks: number;
+  files: number;
+  streams: number;
+  auto: boolean;
+  revision: number;
+}
+
+export interface PikParallel extends PikLimits {
+  stage: 'normal' | 'draining' | 'limited' | 'recovering' | 'restored';
+  reason: 'limit' | 'timeout' | null;
+  effective_files: number;
+  active_tasks: number;
+  active_files: number;
+  proxy: string;
+}
+
 interface DeviceFlow {
   status: 'guide';
   flow_id: string;
@@ -16,8 +33,11 @@ export type PikSession = { proxy: string } & (
 );
 
 const endpoint = '/api/cloud-files/pikpak/authorization';
+const limitsEndpoint = '/api/cloud-files/pikpak/limits';
 
 export const pikpakApi = {
+  limits: () => api.get<PikLimits>(limitsEndpoint),
+  saveLimits: (limits: PikLimits) => api.put<PikLimits>(limitsEndpoint, limits),
   status: () => api.get<PikSession>(endpoint),
   begin: () => api.post<PikSession>(endpoint + '/start'),
   poll: (flow_id: string) => api.post<PikSession>(endpoint + '/poll', { flow_id }),

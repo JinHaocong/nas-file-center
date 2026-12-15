@@ -75,7 +75,7 @@ if args[0]=="ls":
     else:
         print(json.dumps({"files":[{"name":"相册","id":"zzfolder","kind":"drive#folder"}]}))
 elif args[0]=="download":
-    assert args[1]=="900719925474099399" and args[2:5]==["--parallel","2","-o"]
+    assert args[1]=="900719925474099399" and args[2:5]==["--parallel",choice[8:] if choice.startswith("streams:") else "2","-o"]
     out = Path(args[-1])
     partial = out.with_name(out.name+".part")
     partial.write_bytes(b"123")
@@ -303,7 +303,7 @@ def test_cancel_and_timeout_reap_cli(cli, tmp_path, monkeypatch):
     monkeypatch.setattr(pikpak_cli, "_COMMAND_SECONDS", 0.05)
     with pytest.raises(PikPakError) as timeout:
         cli.entries(())
-    assert timeout.value.code == "PIKPAK_NETWORK"
+    assert timeout.value.code == "PIKPAK_TIMEOUT"
 
 
 def test_manifest_cancellation_and_reserved_entries(cli):
@@ -324,3 +324,51 @@ def test_an_interruption_in_byte_progress_is_reported(cli, tmp_path):
     cli.download("900719925474099399", tmp_path / "payload", cancelled=lambda: False, progress=observations.append)
     assert observations[:2] == [3, 3]
     assert observations[-1] == 6
+
+
+def test_files_pin_stream_bound_while_preserving_their_original_authorization(cli, tmp_path):
+    bound = cli.bind(_link(cli))
+    eight = bound.with_parallel(8)
+    assert eight._settings.pikpak_parallel == 8
+    assert bound._settings.pikpak_parallel == cli._settings.pikpak_parallel == 2
+    (cli._home / "mode").write_text("streams:8")
+    eight.download("900719925474099399", tmp_path / "streamed", cancelled=lambda: False, progress=lambda _: None)
+    assert (tmp_path / "streamed").read_bytes() == b"123456"
+    cli.disconnect()
+    _link(cli)
+    with pytest.raises(PikPakError) as exc:
+        eight.download("900719925474099399", tmp_path / "other", cancelled=lambda: False, progress=lambda _: None)
+    assert exc.value.code == "PIKPAK_REVOKED"
+    assert not (tmp_path / "other").exists()
+
+
+@pytest.mark.parametrize("count", [True, 0, 9, 1.5, "2"])
+def test_invalid_stream_count_is_not_forwarded_to_cli(cli, count):
+    with pytest.raises(PikPakError) as exc:
+        cli.with_parallel(count)
+    assert exc.value.code == "PIKPAK_CONFIG"
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ({"code": "TOO_MANY_REQUESTS"}, "PIKPAK_LIMIT"),
+        ({"code": "HTTP_ERROR", "http_status": 429}, "PIKPAK_LIMIT"),
+        ({"code": "NETWORK_ERROR", "reason": "context deadline exceeded"}, "PIKPAK_TIMEOUT"),
+        ({"code": "REQUEST_TIMEOUT"}, "PIKPAK_TIMEOUT"),
+        ({"code": "HTTP_ERROR", "status_code": 504}, "PIKPAK_TIMEOUT"),
+        ({"code": "NETWORK_ERROR", "message": "TIMEOUT 429"}, "PIKPAK_NETWORK"),
+        ({"code": "CONNECTED_APPS_QUOTA_EXCEEDED", "status": 429}, "PIKPAK_QUOTA"),
+    ],
+)
+def test_only_structured_limit_and_timeout_signals_change_concurrency(error, expected):
+    error["hint"] = "SECRET"
+    exc = pikpak_cli._failure(json.dumps({"error": error}).encode())
+    assert exc.code == expected and "SECRET" not in str(exc)
+
+
+def test_login_timeout_remains_a_network_state(cli, monkeypatch):
+    cli._home.mkdir(mode=0o700)
+    (cli._home / "mode").write_text("hang")
+    monkeypatch.setattr(pikpak_cli, "_COMMAND_SECONDS", 0.05)
+    assert cli.begin() == {"status": "network", "proxy": "WARP"}

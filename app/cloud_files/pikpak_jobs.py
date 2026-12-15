@@ -4,63 +4,87 @@ from __future__ import annotations
 
 import fcntl
 import logging
-import os
-import time
+from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
 from unicodedata import normalize
 from uuid import uuid4
 
-from sqlalchemy import select, text, update
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.cloud_copy.handler import _protected, _reserved_parts, open_destination_parent
+from app.cloud_copy.handler import _protected, open_destination_parent
 from app.config import Settings
-from app.download_verification.webdav import MAX_ENTRIES, relative_parts, segment
 
-from .configuration import read_configuration
 from .pikpak_cli import PikPakCLI, PikPakError
+from .pikpak_models import PikPakPart as Part
 from .pikpak_models import PikPakTransfer as Job
-from .pikpak_storage import PikPakStorage, PikPakStorageError
+from .pikpak_policy import ParallelPolicy
+from .pikpak_scheduler import DownloadScheduler
 from .transfers import TERMINAL
 
 log = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "cancel_requested")
-_INTERRUPTED = "复制服务已重启，已保存的文件会保留。"
 
 
-class Interrupted(Exception):
-    pass
+def _case_name(name):
+    return normalize("NFC", name).casefold()
 
 
 def _percent(count, total):
     return min(99, round(100 * count / total, 2)) if total else None
 
 
-def _file_view(item, index, row, skipped):
+def _file_view(item, index, row, skipped, part):
     size = item["size"]
-    done = index < row.cursor
-    current = index == row.cursor
-    if done:
-        status = "completed"
-    elif current and row.status in ("running", "failed", "cancel_requested"):
-        status = row.status
+    if part:
+        status = part.status
+        speed = part.speed
+        error = part.error
+        count = part.received
     else:
-        status = "cancelled" if row.status in TERMINAL else "queued"
-    speed = row.speed if status == "running" else None
-    count = size if done else row.current_bytes if current else 0
+        # Pre-2.0.33 jobs used a completed prefix, and never assigned files out of order.
+        legacy = row.file_count is None
+        if row.status == "completed" or (legacy and index < row.cursor):
+            status = "completed"
+        elif legacy and row.status == "failed" and index == row.cursor:
+            status = "failed"
+        else:
+            status = "cancelled" if row.status in TERMINAL else "queued"
+        speed = None
+        error = row.error if status == "failed" else None
+        count = size if status == "completed" else 0
     return {
         "name": item["name"],
         "status": status,
         "bytes": count,
         "total_bytes": size,
-        "progress": 100 if done else _percent(count, size) if count else None,
+        "progress": 100 if status == "completed" else _percent(count, size) if count else None,
         "speed": speed,
         "speed_estimated": speed is not None,
+        "error": error,
         "skipped": item["name"] in skipped,
-        "error": row.error if status == "failed" else None,
     }
+
+
+def _positions(db, limits):
+    """Reserve the next vacant task slots so the POST receipt agrees with the next poll."""
+    rows = db.execute(
+        select(Job.id, Job.claimed).where(Job.status.in_(ACTIVE)).order_by(Job.created_at, Job.id)
+    ).all()
+    occupied = sum(row.claimed for row in rows)
+    free = max(0, min(limits["tasks"], limits["effective_files"]) - occupied)
+    queue = [row.id for row in rows if not row.claimed]
+    return {key: i for i, key in enumerate(queue[free:], 1)}
+
+
+def _unfinished(db, row):
+    files = row.manifest["files"]
+    if row.file_count is None:
+        return files[row.cursor :]
+    done = set(db.scalars(select(Part.position).where(Part.job_id == row.id, Part.status == "completed")))
+    return [f for i, f in enumerate(files) if i not in done]
 
 
 def _visible(row, config, settings):
@@ -69,31 +93,41 @@ def _visible(row, config, settings):
     return bool(root and path.is_relative_to(root) and not _protected(path, settings))
 
 
-def _view(row: Job, config, settings, connection: str | None, *, detail=True):
+def _view(row: Job, config, settings, connection, positions, parts, *, detail=True):
     status = row.status
-    ended = status in TERMINAL
-    count = row.copied + row.current_bytes
-    total = row.total
     skipped = set(row.skipped)
+    running = [p for p in parts if p.status == "running"]
+    count = row.copied + sum(p.received for p in running)
+    speeds = [p.speed for p in running if p.speed is not None]
+    speed = sum(speeds) if speeds and status == "running" else None
+    is_directory = len(row.selected) == 1 and row.selected[0]["kind"] == "directory"
+    files_count = row.file_count
+    if files_count is None:
+        if status == "completed":
+            files_count = row.cursor
+        elif all(i["kind"] == "file" for i in row.selected):
+            files_count = len(row.selected)
     data = {
         "id": "pikpak." + row.id,
         "native_ids": [row.id],
         "provider": "pikpak",
         "proxy": row.proxy,
+        "connection_id": row.connection_id,
         "names": row.names,
         "remote": None,
         "path": row.path,
         "destination": row.destination,
         "status": status,
-        "progress": 100 if status == "completed" else _percent(count, total),
+        "is_directory": is_directory,
+        "progress": 100 if status == "completed" else _percent(count, row.total),
         "bytes": count,
-        "total_bytes": total,
-        "speed": row.speed,
-        "speed_estimated": row.speed is not None,
+        "total_bytes": row.total,
+        "speed": speed,
+        "speed_estimated": speed is not None,
         "created_at": row.created_at,
         "error": row.error,
         "can_cancel": status in ("queued", "running"),
-        "can_delete": ended,
+        "can_delete": status in TERMINAL,
         "can_retry": bool(
             status == "failed"
             and not row.retried_by
@@ -102,16 +136,23 @@ def _view(row: Job, config, settings, connection: str | None, *, detail=True):
         ),
         "skipped_names": row.preexisting + row.skipped,
         "files": [],
+        "queue_position": positions.get(row.id),
+        "total_files": files_count,
+        "completed_files": row.cursor,
+        "running_files": [
+            _file_view({"size": p.size, "name": p.name}, p.position, row, skipped, p) for p in running
+        ],
     }
     if detail:
         files = (
             row.manifest["files"] if row.manifest is not None else [f for f in row.selected if f["kind"] == "file"]
         )
-        data["files"] = [_file_view(item, i, row, skipped) for i, item in enumerate(files)]
+        by_index = {p.position: p for p in parts}
+        data["files"] = [_file_view(item, i, row, skipped, by_index.get(i)) for i, item in enumerate(files)]
     if status == "completed":
         data["completion_statistics"] = {"files": row.cursor - len(skipped), "bytes": row.copied}
         folder = Path(row.destination)
-        if len(row.selected) == 1 and row.selected[0]["kind"] == "directory":
+        if is_directory:
             folder /= row.names[0]
         try:
             with open_destination_parent(config, settings, str(folder), "check"):
@@ -121,48 +162,13 @@ def _view(row: Job, config, settings, connection: str | None, *, detail=True):
     return data
 
 
-def _manifest(cli, selected, check, cancelled):
-    """Keep the selected directory level, including empty directories. Never follow aliases or cycles."""
-    pending = [((), selected)]
-    seen = set()
-    files, directories = [], []
-    while pending:
-        parent, rows = pending.pop()
-        check()
-        if len(rows) + len(seen) > MAX_ENTRIES:
-            raise PikPakStorageError("文件数量超过上限，请分批复制。")
-        names = set()
-        for item in rows:
-            name = segment(item["name"])
-            parts = (*parent, name)
-            relative = "/".join(parts)
-            key = normalize("NFC", name).casefold()
-            if (
-                key in names
-                or item["id"] in seen
-                or _reserved_parts(parts)
-                or name != name.strip()
-                or len(os.fsencode(name)) > 255
-                or len(relative) > 4096
-            ):
-                raise PikPakStorageError("云端目录含有重名、循环或无法安全保存的项目。")
-            names.add(key)
-            seen.add(item["id"])
-            if item["kind"] == "directory":
-                check()
-                directories.append(relative)
-                pending.append((parts, cli.children(item["id"], cancelled=cancelled)))
-            else:
-                files.append({"id": item["id"], "name": relative, "size": item["size"]})
-    return {"dirs": directories, "files": files}
-
-
 class PikPakJobs:
-    """One serial CLI runner per shared configuration. Never hold a DB transaction during network I/O."""
+    """One scheduling coordinator per shared configuration. Never hold a DB transaction during network I/O."""
 
     def __init__(self, settings: Settings, sessions):
         self.settings = settings
         self.sessions = sessions
+        self.policy = ParallelPolicy(settings, sessions)
         self.stop = Event()
         self.wake = Event()
         self.thread = Thread(target=self._run, daemon=True, name="pikpak")
@@ -182,14 +188,34 @@ class PikPakJobs:
         except (OSError, PikPakError):
             return None
 
-    def list(self, config):
+    def snapshot(self, config):
+        limits = self.policy.snapshot()
         connection = self._connection()
         with self.sessions() as db:
-            return [
-                _view(row, config, self.settings, connection, detail=False)
-                for row in db.scalars(select(Job).order_by(Job.created_at.desc()))
-                if _visible(row, config, self.settings)
-            ]
+            db.execute(text("BEGIN"))
+            positions = _positions(db, limits)
+            by_job = defaultdict(list)
+            for p in db.scalars(select(Part).where(Part.status == "running").order_by(Part.position)):
+                by_job[p.job_id].append(p)
+            items = []
+            active = 0
+            for row in db.scalars(select(Job).order_by(Job.created_at.desc())):
+                if _visible(row, config, self.settings):
+                    if row.claimed and row.status in ACTIVE:
+                        active += 1
+                    items.append(
+                        _view(row, config, self.settings, connection, positions, by_job[row.id], detail=False)
+                    )
+        return items, {
+            **limits,
+            "active_tasks": active,
+            "active_files": sum(len(item["running_files"]) for item in items),
+            "proxy": PikPakCLI(self.settings).status()["proxy"],
+        }
+
+    def _detail(self, db, row, config, limits):
+        parts = db.scalars(select(Part).where(Part.job_id == row.id).order_by(Part.position)).all()
+        return _view(row, config, self.settings, self._connection(), _positions(db, limits), parts)
 
     def _get(self, db, config, key):
         row = db.get(Job, key)
@@ -198,8 +224,10 @@ class PikPakJobs:
         return row
 
     def get(self, config, key):
+        limits = self.policy.snapshot()
         with self.sessions() as db:
-            return _view(self._get(db, config, key), config, self.settings, self._connection())
+            db.execute(text("BEGIN"))
+            return self._detail(db, self._get(db, config, key), config, limits)
 
     def disconnect(self, connection_id):
         with self.sessions.begin() as db:
@@ -211,7 +239,8 @@ class PikPakJobs:
                 raise PikPakError("PIKPAK_REVOKED", "当前连接已变化，请刷新后重试。")
             return cli.disconnect()
 
-    def change(self, config, key, *, delete=False):
+    def change(self, config, key, *, delete=False, waiting_only=False):
+        limits = self.policy.snapshot()
         with self.sessions.begin() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             row = self._get(db, config, key)
@@ -220,15 +249,19 @@ class PikPakJobs:
                     raise PikPakError("PIKPAK_BUSY", "请等待传输结束。")
                 db.delete(row)
                 return {"deleted": True}
+            if waiting_only and (row.claimed or row.status != "queued"):
+                raise PikPakError("PIKPAK_CHANGED", "此任务已经离开队列，请查看下载进度。")
             if row.status not in ("queued", "running"):
                 raise PikPakError("PIKPAK_CHANGED", "传输已结束或正在取消。")
             row.status = "cancel_requested" if row.claimed else "cancelled"
             row.speed = None
-            return _view(row, config, self.settings, None)
+            self.wake.set()
+            return self._detail(db, row, config, limits)
 
     def submit(
         self, config, *, path="", destination="", selected=None, connection=None, retry=None, preexisting=()
     ):
+        limits = self.policy.snapshot()
         if not self.settings.allow_mutation:
             raise PikPakError("PIKPAK_READ_ONLY", "当前部署为只读模式。")
         with self.sessions.begin() as db:
@@ -241,13 +274,13 @@ class PikPakJobs:
                 path, destination = previous.path, previous.destination
                 selected, connection = previous.selected, previous.connection_id
                 if previous.manifest is not None:
-                    manifest = {**previous.manifest, "files": previous.manifest["files"][previous.cursor :]}
+                    manifest = {**previous.manifest, "files": _unfinished(db, previous)}
             state = PikPakCLI(self.settings).status()
             if not connection or connection != state.get("connection_id"):
                 raise PikPakError("PIKPAK_REVOKED", "PikPak 连接已变化，请重新选择文件。")
             names = [i["name"] for i in selected]
             for active in db.scalars(select(Job).where(Job.status.in_(ACTIVE), Job.destination == destination)):
-                if set(names).intersection(active.names):
+                if {_case_name(n) for n in names}.intersection(_case_name(n) for n in active.names):
                     raise PikPakError("PIKPAK_BUSY", "相同目标已有复制任务，请查看传输任务。")
             row = Job(
                 id=uuid4().hex,
@@ -266,7 +299,7 @@ class PikPakJobs:
                 previous.retried_by = row.id
             db.add(row)
             db.flush()
-            result = _view(row, config, self.settings, connection, detail=False)
+            result = _view(row, config, self.settings, connection, _positions(db, limits), [], detail=False)
         self.wake.set()
         return {**result, "submitted_count": 1}
 
@@ -281,126 +314,7 @@ class PikPakJobs:
                     except BlockingIOError:
                         self.stop.wait(2)
                         continue
-                    self._recover()
-                    while not self.stop.is_set():
-                        self.wake.clear()
-                        with self.sessions.begin() as db:
-                            key = db.scalar(
-                                select(Job.id).where(Job.status == "queued").order_by(Job.created_at).limit(1)
-                            )
-                            if key:
-                                db.execute(
-                                    update(Job).where(Job.id == key, Job.status == "queued").values(claimed=True)
-                                )
-                        if key:
-                            self._execute(key)
-                        else:
-                            self.wake.wait(3)
+                    DownloadScheduler(self.settings, self.sessions, self.policy, self.stop, self.wake).run()
             except (OSError, SQLAlchemyError):
                 log.error("PikPak transfer runner unavailable. Retrying.")
                 self.stop.wait(3)
-
-    def _recover(self):
-        with self.sessions.begin() as db:
-            db.execute(
-                update(Job)
-                .where(Job.claimed, Job.status.in_(("running", "queued")))
-                .values(status="failed", error=_INTERRUPTED, current_bytes=0, speed=None)
-            )
-            db.execute(update(Job).where(Job.status == "cancel_requested").values(status="cancelled", speed=None))
-
-    def _execute(self, key):
-        try:
-            self._copy(key)
-        except Interrupted:
-            self._end(key, _INTERRUPTED)
-        except (PikPakStorageError, PikPakError) as exc:
-            self._end(key, str(exc))
-        except Exception as exc:  # noqa: BLE001 - isolate each job without logging URLs, arguments or paths
-            log.error("PikPak transfer %s failed (%s)", key, type(exc).__name__)
-            self._end(key, "无法完成复制，请检查源文件和 NAS 存放位置。")
-        else:
-            self._end(key, None)
-
-    def _end(self, key, error):
-        with self.sessions.begin() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
-            row = db.get(Job, key)
-            if row is None or row.status in TERMINAL:
-                return
-            if row.status == "cancel_requested":
-                row.status, row.error = "cancelled", None
-            else:
-                row.status, row.error = ("failed", error) if error else ("completed", None)
-            row.speed = None
-            row.current_bytes = 0
-
-    def _copy(self, key):
-        with self.sessions() as db:
-            row = db.get(Job, key)
-            if not row or row.status in TERMINAL:
-                return
-            config = read_configuration(db, self.settings)
-            if not _visible(row, config, self.settings) or not self.settings.allow_mutation:
-                raise PikPakStorageError("NAS 目标配置已变化。")
-            manifest = row.manifest
-        cli = PikPakCLI(self.settings).bind(row.connection_id)
-        store = PikPakStorage(config, self.settings, row.destination)
-        last_check = 0.0
-
-        def cancelled(force=False):
-            nonlocal last_check
-            if self.stop.is_set() or not self.settings.allow_mutation:
-                return True
-            now = time.monotonic()
-            if force or now - last_check >= 0.3:
-                last_check = now
-                with self.sessions() as db:
-                    return db.scalar(select(Job.status).where(Job.id == key)) not in ("queued", "running")
-            return False
-
-        def check():
-            if cancelled(True):
-                raise Interrupted
-
-        def save(**fields):
-            with self.sessions.begin() as db:
-                if not db.execute(
-                    update(Job).where(Job.id == key, Job.status.in_(("queued", "running"))).values(**fields)
-                ).rowcount:
-                    raise Interrupted
-
-        check()
-        if manifest is None:
-            manifest = _manifest(cli, row.selected, check, cancelled)
-            save(manifest=manifest)
-        total = sum(item["size"] for item in manifest["files"])
-        save(total=total)
-        for folder in manifest["dirs"]:
-            check()
-            store.ensure_directory(relative_parts(folder))
-        copied, skipped = 0, []
-        for idx, item in enumerate(manifest["files"]):
-            check()
-            size = item["size"]
-            tick, prev = time.monotonic(), 0
-
-            def progress(count, size=size):
-                nonlocal tick, prev
-                now = time.monotonic()
-                count = min(size, max(prev, count))
-                if now - tick >= 1 or count and prev == 0:
-                    save(status="running", current_bytes=count, speed=int((count - prev) / max(now - tick, 0.1)))
-                    tick, prev = now, count
-
-            def download(path, file_id=item["id"], progress=progress):
-                cli.download(file_id, path, cancelled=cancelled, progress=progress)
-                check()
-
-            added = store.save(relative_parts(item["name"]), size, download, cancelled=cancelled)
-            if added:
-                copied += size
-            else:
-                skipped.append(item["name"])
-                total -= size
-            save(cursor=idx + 1, copied=copied, current_bytes=0, speed=None, total=total, skipped=skipped)

@@ -1,6 +1,7 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
+import { Check, Clock3 } from 'lucide-react';
 
 import { DirectoryPickerModal } from '../../components/DirectoryPicker';
 import { isWithinDirectoryRoots } from '../../components/DirectoryPicker/selection_model';
@@ -12,11 +13,24 @@ import { ConsoleSelect } from '../../components/ui/ConsoleSelect';
 import { CloudCopyProjection, cloudDirectoryQuery, type PikBrowserAccess } from './CloudCopyProjection';
 import { CloudCopyNotice } from './CloudCopyNotice';
 
-import { cloudFilesApi, type CloudCopySubmission, type CloudEntry, type CloudFileProvider } from '../../api/cloudFiles';
+import { cloudFilesApi, type CloudCopySubmission, type CloudEntry, type CloudFileProvider, type CloudTransfer } from '../../api/cloudFiles';
+import type { PikParallel } from '../../api/pikpak';
 import { getStructuredApiError } from '../../api/errors';
 
 import { useResponsive } from '../../hooks/useResponsive';
-import { cloudChildPath, cloudSubmissionRejected, describeCloudFile, displayBytes, providerLabel } from './presentation';
+import { cloudChildPath, cloudSubmissionRejected, describeCloudFile, displayBytes, providerLabel, isPikWaiting } from './presentation';
+import { entryTransfers } from './parallelPresentation';
+
+function EntryActivity({ task, fallback = '' }: { task?: CloudTransfer; fallback?: string }) {
+  if (!task) return <>{fallback}</>;
+  if (isPikWaiting(task)) return <span className="pc-tag"><Clock3 size={12}/>排队中</span>;
+  if (task.status === 'running' || task.status === 'queued') {
+    return <span className="pc-tag on"><i/>{task.status === 'running' ? '下载中' : '准备中'}</span>;
+  }
+  if (task.status === 'completed') return <span className="pc-tag"><Check size={13}/>已完成</span>;
+  if (task.status === 'failed') return <span className="pc-tag nfc-cloud-files-error">复制失败</span>;
+  return <>{fallback}</>;
+}
 
 const selectionLimit = 30;
 const pageSize = 60;
@@ -34,6 +48,8 @@ interface Props {
   name: string;
   localRoot: string;
   pik?: PikBrowserAccess;
+  parallel?: PikParallel;
+  transfers?: CloudTransfer[];
   writable: boolean;
   sourceTabs: ReactNode;
   transferToggle: ReactNode;
@@ -45,11 +61,13 @@ interface Props {
 }
 
 /** Browse one provider and submit the visible selection to an allowed NAS directory. */
-export function CloudBrowser({ provider, name, localRoot, pik, writable, sourceTabs, transferToggle, receiptNotice,
+export function CloudBrowser({ provider, name, localRoot, pik, parallel, transfers, writable, sourceTabs, transferToggle, receiptNotice,
   onSubmitted, onSubmitStart, onSubmitFinish, onViewTransfers }: Props) {
   const { isMobile } = useResponsive();
   const [remoteChoice, setRemoteChoice] = useState('');
   const [path, setPath] = useState('');
+  const statuses = useMemo(() => parallel && pik?.linkKey && transfers
+    ? entryTransfers(transfers, pik.linkKey, path) : null, [parallel, pik?.linkKey, transfers, path]);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [names, setNames] = useState<string[]>([]);
@@ -280,7 +298,8 @@ export function CloudBrowser({ provider, name, localRoot, pik, writable, sourceT
           <div ref={listRef} className="nfc-cloud-files-list-area" role="region" aria-label="云端文件列表" tabIndex={0}
             aria-busy={browse.isFetching || undefined}>
             <div className="nfc-cloud-files-columns" aria-hidden="true">
-              <span>名称</span><span className="nfc-cloud-file-type">类型</span><span>大小</span>
+              <span>名称</span>{statuses && <span className="pc-state-column">传输状态</span>}
+              <span className="nfc-cloud-file-type">类型</span><span>{statuses && <span className="pc-narrow-label">状态 / </span>}大小</span>
             </div>
             {browse.isPending && <p role="status" className="nfc-cloud-files-muted">正在读取目录…</p>}
             {browse.isError && <div className="nfc-cloud-files-failure" role="alert">
@@ -315,8 +334,12 @@ export function CloudBrowser({ provider, name, localRoot, pik, writable, sourceT
                     ) : <span className="nfc-cloud-file-name">
                       <CloudEntryIcon icon={icon} /><span>{entry.name}</span>
                     </span>}
+                    {statuses && <small className="pc-state-column"><EntryActivity task={statuses.get(entry.name)}/></small>}
                     <small className="nfc-cloud-file-type">{type}</small>
-                    <small className="nfc-cloud-file-size">{entry.kind === 'directory' ? '—' : displayBytes(entry.size)}</small>
+                    <small className="nfc-cloud-file-size">{statuses && entry.kind === 'directory'
+                      ? <><span className="pc-wide-label">—</span>
+                        <span className="pc-narrow-label"><EntryActivity task={statuses.get(entry.name)} fallback="—"/></span></>
+                      : entry.kind === 'directory' ? '—' : displayBytes(entry.size)}</small>
                   </li>;
                 })}
               </ul>
@@ -415,6 +438,9 @@ export function CloudBrowser({ provider, name, localRoot, pik, writable, sourceT
               {provider === 'pikpak' && <div className="pp-projection">
                 <ConsoleIcon name="check" size={14} />仅下载到 NAS，云端原件保持不变。同名文件将跳过。
               </div>}
+              {parallel && <div className="pc-copy-hint">{parallel.active_tasks >= parallel.tasks
+                ? '已有 ' + parallel.active_tasks + ' 个任务下载中，本次复制将自动排队。'
+                : '下载中的任务共享 ' + parallel.effective_files + ' 个文件名额。'}</div>}
               <section role="group" aria-label="NAS 存放位置" className="nfc-cloud-copy-location">
                 <div><small>NAS 目标目录</small><code id="nfc-cloud-copy-destination">{destination}</code></div>
                 <ConsoleButton ref={targetButton} size="sm" className="nfc-cloud-copy-target" disabled={start.isPending}

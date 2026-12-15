@@ -1,4 +1,5 @@
 import { api } from './client';
+import type { PikParallel } from './pikpak';
 
 export type CloudFileProvider = 'openlist' | 'rclone' | 'pikpak';
 export type CloudTransferStatus = 'submitting' | 'queued' | 'running' | 'cancel_requested' |
@@ -63,6 +64,11 @@ export interface CloudTransfer extends Omit<NewCloudTransfer, 'remote'> {
   can_cancel: boolean;
   can_delete: boolean;
   can_retry?: boolean;
+  total_files?: number | null;
+  completed_files?: number;
+  queue_position?: number | null;
+  running_files?: CloudTransferFile[];
+  is_directory?: boolean;
   proxy?: string;
   skipped_names?: string[];
   completion_statistics?: { files: number; bytes: number };
@@ -77,6 +83,7 @@ export interface CloudTransfer extends Omit<NewCloudTransfer, 'remote'> {
 
 export interface CloudTransfers {
   items: CloudTransfer[];
+  pikpak?: PikParallel;
   errors?: Partial<Record<CloudFileProvider, string>>;
 }
 
@@ -103,6 +110,8 @@ export const cloudFilesApi = {
   list: () => api.get<CloudTransfers>(transfers),
   detail: (id: string) => api.get<CloudTransfer>(transfers + '/' + encodeURIComponent(id)),
   retry: (id: string) => api.post<CloudCopySubmission>(transfers + '/' + encodeURIComponent(id) + '/retry'),
-  cancel: (id: string) => api.post<CloudTransfer>(transfers + '/' + encodeURIComponent(id) + '/cancel'),
+  cancel: (id: string, waitingOnly = false) => api.post<CloudTransfer>(
+    transfers + '/' + encodeURIComponent(id) + '/cancel' + (waitingOnly ? '?waiting_only=true' : ''),
+  ),
   remove: (id: string) => api.delete<{ deleted: true }>(transfers + '/' + encodeURIComponent(id)),
 };

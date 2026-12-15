@@ -4,7 +4,7 @@
 
 <a href="https://jinhaocong.github.io/nas-file-center/"><img src="README.assets/demo-button.svg" alt="在线体验" width="104" height="37" align="absmiddle"></a>&nbsp;&nbsp; 免登录 · 可点击操作 · 使用示例文件
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.32`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.33`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -169,10 +169,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.32
+    image: kerwinjhc/nas-file-center:2.0.33
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.32
+    image: kerwinjhc/nas-file-center:2.0.33
     platform: linux/amd64
 ```
 
@@ -223,6 +223,8 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 在主导航打开「云端文件」，选择 OpenList、rclone 或 PikPak，选中文件或目录后点「复制到 NAS」。在确认弹窗核对最终路径，可展开所选目录查看源文件。例如，选中 `海岸素材/` 并将目的地设为 `/data/Download`，文件会进入 `/data/Download/海岸素材/`。
 
 启用 [PikPak 官方 CLI](docs/webdav-download-verification.md#pikpak-只读授权) 后，管理员可在「云端文件 → PikPak」扫码或在手机上复制短码，前往官网授权读取文件。确认后会自动显示目录。连接和传输记录与已有的 rclone 远程存储相互独立。
+
+PikPak 默认同时运行 2 个任务，共享 4 个文件下载名额，每个文件最多 2 条连接。只有一个任务时也可以同时下载 4 个文件。可在「系统设置 → PikPak 下载」调整并发和自动调节策略。传输面板支持查看排队顺序、文件分配、下载速度和限流恢复进度。
 
 复制回执随任务状态更新，可直接打开已确认的目标目录或失败明细。展开复制中的任务，可以查看最近 30 秒的总速度曲线和逐文件进度。图底灰条表示该时段缺少采样，估算速度带有标记。可以取消传输、删除已结束的记录，或打开对应服务的任务页。[部署配置](docs/webdav-download-verification.md#云端文件)
 

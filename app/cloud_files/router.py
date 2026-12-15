@@ -16,6 +16,7 @@ from app.download_verification.webdav import WebDAVError, relative_parts, segmen
 
 from .configuration import public_configuration, read_configuration
 from .openlist import OpenListError, OpenListProvider
+from .pikpak_auth import PikPakError
 from .pikpak_routes import require_pikpak
 from .rclone import RcloneProvider
 from .transfers import parse_task_id, transfer_view
@@ -306,8 +307,12 @@ def start_transfer(request: Request, payload: NewTransfer):
 def list_transfers(request: Request):
     settings, config = _context(request)
     items, errors = [], {}
+    extra = {}
     if settings.pikpak_cli_binary and config.local_root:
-        items.extend(request.app.state.pikpak_jobs.list(config))
+        try:
+            items, extra["pikpak"] = request.app.state.pikpak_jobs.snapshot(config)
+        except (OSError, PikPakError):
+            errors["pikpak"] = "暂时无法读取 PikPak 传输任务。"
     for provider, enabled in (("openlist", config.openlist_source is not None), ("rclone", config.rclone_enabled)):
         if not enabled or not config.local_root:
             continue
@@ -318,7 +323,7 @@ def list_transfers(request: Request):
         except _UPSTREAM_ERRORS:
             errors[provider] = "暂时无法读取原生任务列表。"
     items.sort(key=lambda item: (not item["can_delete"], item["created_at"]), reverse=True)
-    return {"items": items, "errors": errors}
+    return {"items": items, "errors": errors, **extra}
 
 
 def _pikpak_id(request, transfer_id):
@@ -348,10 +353,12 @@ def transfer_status(request: Request, transfer_id: str):
 
 
 @router.post("/transfers/{transfer_id}/cancel")
-def cancel_transfer(request: Request, transfer_id: str):
+def cancel_transfer(request: Request, transfer_id: str, waiting_only: bool = False):
     settings, config = _context(request)
     if key := _pikpak_id(request, transfer_id):
-        return request.app.state.pikpak_jobs.change(config, key)
+        return request.app.state.pikpak_jobs.change(config, key, waiting_only=waiting_only)
+    if waiting_only:
+        raise HTTPException(409, "此来源不支持移出排队任务。")
     adapter, provider, native_id, instance, _, view = _task(transfer_id, config, settings)
     if not view["can_cancel"]:
         raise HTTPException(409, "这笔原生任务已结束或正在取消。")

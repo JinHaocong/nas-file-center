@@ -9,22 +9,24 @@ import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ProgressMotionTrack } from '../../components/ui/ProgressMotionTrack';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { TransferSpeedChart } from './TransferSpeedChart';
+import { ParallelLedger } from './ParallelLedger';
 
 import { cloudFilesApi, type CloudFileProvider, type CloudFilesConfiguration, type CloudTransfer,
   type CloudTransferFile, type CloudTransfers } from '../../api/cloudFiles';
 import { getStructuredApiError } from '../../api/errors';
 
 import { formatDateTime } from '../../utils/format';
-import { describeCloudFile, displayBytes, displaySpeed, estimateOpenListSpeed, isLiveTransfer, latestTransferSnapshot,
+import { describeCloudFile, displayBytes, displaySpeed, estimateOpenListSpeed, isLiveTransfer, latestTransferSnapshot, isPikWaiting,
   nativeTransferPage, providerLabel, statusLabel, transferName, verificationPage } from './presentation';
-import { observeTransferDetailSpeed, observeTransferSpeeds, transferPollMs, type TransferSpeedHistory } from './transferSpeedHistory';
+import { observePikSpeed, type SpeedSample, observeTransferDetailSpeed, observeTransferSpeeds, transferPollMs, type TransferSpeedHistory } from './transferSpeedHistory';
 
 export const cloudTransfersKey = ['cloud-files', 'transfers'] as const;
 const discoveryInterval = 10_000;
 const filePageSize = 30;
 const emptyTransfers: CloudTransfer[] = [];
 
-interface PendingAction {
+export interface PendingAction {
+  waiting?: boolean;
   kind: 'cancel' | 'delete';
   id: string;
 }
@@ -34,7 +36,8 @@ export interface RecentTransfer {
   expires: number;
 }
 
-interface Props {
+export interface LedgerProps {
+  showParallel?: boolean;
   configuration: CloudFilesConfiguration;
   openId: string | null;
   onOpen: (id: string | null) => void;
@@ -122,7 +125,7 @@ function TransferDetails({ transfer, configuration, histories, speeds }: {
   const [skippedPage, setSkippedPage] = useState(1);
   const webUrl = nativeTransferPage(transfer.provider, configuration[transfer.provider]?.web_url);
   const pikpak = transfer.provider === 'pikpak';
-  const preparing = pikpak && transfer.status === 'queued';
+  const preparing = pikpak && transfer.status === 'queued' && !isPikWaiting(transfer);
   const skipped = transfer.skipped_names ?? [];
   const statistics = transfer.completion_statistics;
   const runningFiles = transfer.files.filter(file => file.status === 'running').length;
@@ -149,7 +152,7 @@ function TransferDetails({ transfer, configuration, histories, speeds }: {
         </ConsoleButton>}
     </details>}
     {transfer.files.length === 0
-      ? !preparing && <p className="nfc-cloud-files-muted">服务暂未提供单文件进度。</p>
+      ? !preparing && !isPikWaiting(transfer) && <p className="nfc-cloud-files-muted">服务暂未提供单文件进度。</p>
       : <>
         <header className="nfc-cloud-files-measure-header"><h3 className="nfc-cloud-files-measure-title">逐文件进度</h3>
           {runningFiles > 0 && <small>{runningFiles} 个文件复制中</small>}</header>
@@ -184,6 +187,7 @@ function TransferDetails({ transfer, configuration, histories, speeds }: {
 
 /** Keep discovery and provider observations active while the transfer pane is folded. */
 export function useCloudTransferList(enabled: boolean, recent: RecentTransfer[]) {
+  const [pikSamples, setPikSamples] = useState<SpeedSample[]>([]);
   const [histories, setHistories] = useState<TransferSpeedHistory>(() => new Map());
   const previous = useRef<{ at: number; rows: Map<string, CloudTransfer> } | null>(null);
   const list = useQuery({
@@ -203,6 +207,7 @@ export function useCloudTransferList(enabled: boolean, recent: RecentTransfer[])
         previous.current = { at, rows: new Map(response.items.filter(item => item.provider === 'openlist' &&
           item.status === 'running').map(item => [item.id, item])) };
         const snapshot = { ...response, items };
+        setPikSamples(history => observePikSpeed(history, snapshot, at));
         setHistories(history => observeTransferSpeeds(history, snapshot, at));
         return snapshot;
       } catch (error) {
@@ -210,6 +215,7 @@ export function useCloudTransferList(enabled: boolean, recent: RecentTransfer[])
         const at = Date.now();
         previous.current = null;
         setHistories(history => observeTransferSpeeds(history, null, at));
+          setPikSamples(history => observePikSpeed(history, null, at));
         throw error;
       }
     },
@@ -221,7 +227,7 @@ export function useCloudTransferList(enabled: boolean, recent: RecentTransfer[])
   const listedIds = new Set(liveTransfers.map(transfer => transfer.id));
   const waiting = recent.filter(item => item.expires > Date.now() && !listedIds.has(item.receipt.id));
   const transfers = [...waiting.map(item => item.receipt), ...liveTransfers];
-  return { list, waiting, transfers, histories };
+  return { list, waiting, transfers, histories, pikSamples };
 }
 
 /** Share the expanded task response with the receipt, and record successful network observations only. */
@@ -245,8 +251,13 @@ export function useCloudTransferDetail(taskId: string | null, summary?: CloudTra
 }
 
 /** Show live transfer details and guard mutations against stale permissions. */
-export function TransferLedger({ configuration, openId, onOpen, focusRequest, activity, taskDetail, onInteract,
-  onCollapse, onDismissReceipt, onRetry, retryingId, retryError }: Props) {
+export function TransferLedger(props: LedgerProps) {
+  const { configuration, openId, onOpen, focusRequest, activity, taskDetail, onInteract,
+    onCollapse, onDismissReceipt, onRetry, retryingId, retryError, showParallel } = props;
+  const [allSources, selectAll] = useState(false);
+  useEffect(() => {
+    if (focusRequest?.id?.startsWith('pikpak.')) selectAll(false);
+  }, [focusRequest]);
   const client = useQueryClient();
   const idPrefix = useId();
   const [action, setAction] = useState<PendingAction | null>(null);
@@ -280,14 +291,17 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
   if (!openSummary && observed && observed.id === openId && list.data?.errors?.[observed.provider]) visible.push(observed);
   const awaitingNative = waiting.some(item => item.receipt.id === openId) &&
     detail.isError && getStructuredApiError(detail.error).status === 404;
-  const actionTransfer = detail.data?.id === action?.id
-    ? detail.data : list.data?.items.find(transfer => transfer.id === action?.id);
+  const actionSummary = transfers.find(item => item.id === action?.id);
+  const actionDetail = detail.data?.id === action?.id ? detail.data : undefined;
+  const actionTransfer = actionSummary
+    ? latestTransferSnapshot(actionSummary, actionDetail, list.dataUpdatedAt, detail.dataUpdatedAt) : actionDetail;
+  const changedQueue = Boolean(action?.waiting && actionTransfer && !isPikWaiting(actionTransfer));
   const canAct = action?.kind === 'cancel'
-    ? actionTransfer?.can_cancel === true : actionTransfer?.can_delete === true;
+    ? !changedQueue && actionTransfer?.can_cancel === true : actionTransfer?.can_delete === true;
   const mutate = useMutation({
     mutationFn: async (item: PendingAction) => {
       if (item.kind === 'cancel') {
-        const receipt = await cloudFilesApi.cancel(item.id);
+        const receipt = item.waiting ? await cloudFilesApi.cancel(item.id, true) : await cloudFilesApi.cancel(item.id);
         client.setQueryData([...cloudTransfersKey, item.id], receipt);
         client.setQueryData<CloudTransfers>(cloudTransfersKey, old => old && { ...old,
           items: old.items.map(transfer => transfer.id === item.id ? receipt : transfer),
@@ -333,6 +347,31 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
   const liveCount = transfers.filter(transfer => isLiveTransfer(transfer.status)).length;
   const cancelling = action?.kind === 'cancel';
   const providerErrors = Object.entries(list.data?.errors || {}) as [CloudFileProvider, string][];
+  const parallel = showParallel ? list.data?.pikpak : undefined;
+  const showPik = parallel && !allSources && (!openId || openId.startsWith('pikpak.'));
+  const alternate = transfers.some(item => item.provider !== 'pikpak') ||
+    providerErrors.some(([provider]) => provider !== 'pikpak');
+  const ask = (next: PendingAction) => { setError(''); setAction(next); };
+  const name = actionTransfer ? transferName(actionTransfer) : '此任务';
+  const queueCancel = cancelling && action?.waiting;
+  const confirmation = <ConsoleConfirmDialog open={action !== null}
+    onOpenChange={visible => { if (!visible) setAction(null); }}
+    title={queueCancel ? '取消排队？' : cancelling ? '取消复制任务' : '删除传输记录'}
+    description={<>
+      <p>{changedQueue ? '排队状态已变化。请关闭窗口，重新核对任务。' :
+        queueCancel ? '「' + name + '」还未开始下载。移出队列后，其他任务将继续。' :
+        cancelling ? '向原服务提交停止请求，保留已写入 NAS 的文件。' : '清除这条传输记录，保留已复制的 NAS 文件。'}</p>
+      {error && <p className="nfc-cloud-files-error" role="alert">{error}</p>}
+    </>}
+    cancelText={queueCancel && !changedQueue ? '保留排队' : undefined}
+    confirmText={queueCancel ? '移出队列' : cancelling ? '停止传输' : '删除记录'} busy={mutate.isPending} disabled={!canAct}
+    onConfirm={() => { void confirmAction(); }} />;
+
+  if (showPik && parallel) return <>
+    <ParallelLedger {...props} state={parallel} acting={mutate.isPending} requestAction={ask}
+      allSources={alternate ? () => { onOpen(null); selectAll(true); } : undefined}/>
+    {confirmation}
+  </>;
   return <section ref={pane} id="nfc-cloud-files-transfers" className="nfc-cloud-files-ledger" aria-labelledby="nfc-cloud-transfer-title"
     onFocusCapture={onInteract}>
     <header className="nfc-cloud-ledger-header">
@@ -341,6 +380,7 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
         <h2 id="nfc-cloud-transfer-title">传输任务</h2>
       </div>
       <div className="nfc-cloud-ledger-controls">
+        {parallel && <ConsoleButton size="sm" variant="ghost" onClick={() => { onOpen(null); selectAll(false); }}>PikPak 下载</ConsoleButton>}
         {liveCount > 0 && <span className="nfc-cloud-ledger-count">{liveCount} 个进行中</span>}
         <ConsoleButton size="sm" variant="ghost" disabled={list.isFetching} loading={refreshing} aria-label="刷新传输任务"
           leadingIcon={<ConsoleIcon name="refresh" size={16} />}
@@ -369,7 +409,7 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
             observed.status === snapshot.status && !snapshot.files.length ? { ...snapshot, files: observed.files } : snapshot;
           const speedExpanded = expanded && updated.status === 'running';
           const pikpak = updated.provider === 'pikpak';
-          const preparing = pikpak && updated.status === 'queued';
+          const preparing = pikpak && updated.status === 'queued' && !isPikWaiting(updated);
           const title = transferName(updated);
           const detailId = idPrefix + '-' + transfer.id;
           const source = [providerLabel[updated.provider], pikpak ? updated.proxy : updated.remote].filter(Boolean).join(' · ');
@@ -410,7 +450,7 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
                   leadingIcon={<ConsoleIcon className="nfc-cloud-transfer-chevron" name="chevron-right" size={14} />}
                   onClick={() => onOpen(expanded ? null : transfer.id)}>{expanded ? '收起详情' : '查看详情'}</ConsoleButton>
                 {updated.can_cancel && <ConsoleButton size="sm" variant="ghost"
-                  onClick={() => { setError(''); setAction({ kind: 'cancel', id: transfer.id }); }}>取消复制</ConsoleButton>}
+                  onClick={() => { setError(''); setAction({ kind: 'cancel', id: transfer.id, waiting: isPikWaiting(updated) }); }}>{isPikWaiting(updated) ? '取消排队' : '取消复制'}</ConsoleButton>}
                 {pikpak && updated.can_retry && <ConsoleButton size="sm" variant="primary"
                   disabled={!onRetry || mutate.isPending} loading={retryingId === updated.id}
                   leadingIcon={<ConsoleIcon name="refresh" size={13} />}
@@ -437,14 +477,6 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
         </ConsoleButton>
       </div>}
     </div>
-    <ConsoleConfirmDialog open={action !== null}
-      onOpenChange={visible => { if (!visible) setAction(null); }}
-      title={cancelling ? '取消复制任务' : '删除传输记录'}
-      description={<>
-        <p>{cancelling ? '向原服务提交停止请求，保留已写入 NAS 的文件。' : '清除这条原生传输的记录，保留已复制的 NAS 文件。'}</p>
-        {error && <p className="nfc-cloud-files-error" role="alert">{error}</p>}
-      </>}
-      confirmText={cancelling ? '停止传输' : '删除记录'} busy={mutate.isPending} disabled={!canAct}
-      onConfirm={() => { void confirmAction(); }} />
+    {confirmation}
   </section>;
 }

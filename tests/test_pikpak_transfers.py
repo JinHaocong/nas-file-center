@@ -172,6 +172,17 @@ def test_authorization_control_and_expired_connection(setup):
 
 def test_submission_visible_before_bytes_and_no_duplicate_writes(service):
     cli, dest, state = service
+    # Explicitly keep the second task waiting while we test queue cancellation.
+    assert cli.put(
+        BASE + "/pikpak/limits",
+        json={
+            "tasks": 1,
+            "files": 4,
+            "streams": 2,
+            "auto": True,
+            "revision": 0,
+        },
+    ).is_success
     state["block"] = "a"
     first = cli.post(JOBS, json=payload(dest, "a.jpg"))
     assert first.status_code == 202
@@ -235,7 +246,8 @@ def test_retry_downloads_only_incomplete_original_ids(service):
         "bytes": 4,
     }
     assert cli.post(endpoint).status_code == 409
-    assert state["downloads"] == ["900719925474099399", "clip", "clip"]
+    assert sorted(state["downloads"][:2]) == ["900719925474099399", "clip"]
+    assert state["downloads"][2:] == ["clip"]
     assert not (dest / "素材" / "new.jpg").exists()
 
 
@@ -274,3 +286,187 @@ def test_interrupted_run_is_not_silently_restarted(setup):
         login(cli)
         row = wait(cli, "pikpak." + "a" * 32, "failed")
         assert row["can_retry"] and not state["downloads"]
+
+
+def eventually(condition):
+    deadline = time.monotonic() + 7
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.025)
+    pytest.fail("did not reach the expected transfer state")
+
+
+def controlled_files(monkeypatch, state, names):
+    """Hold individual files until the test releases them, irrespective of completion order."""
+    gates = {key: Event() for key in names}
+    streams = {}
+    state["root"][:] = [file(key, key) for key in names]
+
+    def download(self, key, destination, *, cancelled, progress):
+        assert self._bound == SESSION
+        streams[key] = self._settings.pikpak_parallel
+        state["downloads"].append(key)
+        progress(1)
+        while not gates[key].wait(0.015):
+            if cancelled():
+                raise PikPakError("PIKPAK_CANCELLED", "已取消复制。")
+        if state.get("fail") == key:
+            raise PikPakError(state.get("code", "PIKPAK_NETWORK"), "服务异常")
+        destination.write_bytes(b"data")
+        progress(4)
+
+    monkeypatch.setattr(PikPakCLI, "download", download)
+    return gates, streams
+
+
+def submit_files(cli, dest, *names):
+    result = cli.post(JOBS, json=payload(dest, *names))
+    assert result.status_code == 202, result.text
+    return result.json()["id"]
+
+
+def test_parallel_budget_two_tasks_and_queued_promotion(service, monkeypatch):
+    cli, dest, state = service
+    gates, streams = controlled_files(monkeypatch, state, "abcdef")
+    left = submit_files(cli, dest, "a", "b")
+    right = submit_files(cli, dest, "c", "d", "e")
+    queued = submit_files(cli, dest, "f")
+    eventually(lambda: len(streams) == 4)
+    assert streams == dict.fromkeys("abcd", 2)
+    assert wait(cli, queued, "queued")["queue_position"] == 1
+    view = cli.get(JOBS).json()
+    assert view["pikpak"]["active_tasks"] == 2 and view["pikpak"]["active_files"] == 4
+    assert sorted(len(row["running_files"]) for row in view["items"]) == [0, 2, 2]
+    assert wait(cli, left, "running")["total_files"] == 2
+    gates["a"].set()
+    eventually(lambda: "e" in streams)
+    assert "f" not in streams
+    gates["b"].set()
+    wait(cli, left)
+    eventually(lambda: "f" in streams)
+    assert wait(cli, queued, "running")["queue_position"] is None
+    assert cli.post(JOBS + "/" + queued + "/cancel?waiting_only=true").status_code == 409
+    assert cli.get(JOBS).json()["pikpak"]["active_files"] == 4
+    for gate in gates.values():
+        gate.set()
+    wait(cli, right)
+    wait(cli, queued)
+    assert not list(dest.glob(".nfc-pikpak-*"))
+
+
+def test_hot_limit_reduces_without_killing_active_downloads(service, monkeypatch):
+    cli, dest, state = service
+    gates, streams = controlled_files(monkeypatch, state, "abcdef")
+    key = submit_files(cli, dest, *"abcdef")
+    eventually(lambda: len(streams) == 4)
+    assert streams == dict.fromkeys("abcd", 2)
+    assert cli.put(
+        BASE + "/pikpak/limits", json={"tasks": 2, "files": 2, "streams": 3, "auto": True, "revision": 0}
+    ).is_success
+    gates["d"].set()
+    gates["b"].set()
+    eventually(lambda: cli.get(JOBS + "/" + key).json()["completed_files"] == 2)
+    assert set(streams) == set("abcd")
+    assert cli.get(JOBS).json()["pikpak"]["active_files"] == 2
+    gates["a"].set()
+    eventually(lambda: "e" in streams)
+    assert streams["e"] == 3 and "f" not in streams
+    assert cli.post(JOBS + "/" + key + "/cancel").is_success
+    wait(cli, key, "cancelled")
+    assert sorted(f.name for f in dest.iterdir()) == list("abd")
+
+
+def test_failed_out_of_order_files_only_retry_missing_ids_after_restart(setup, monkeypatch):
+    settings, dest, state = setup
+    gates, streams = controlled_files(monkeypatch, state, "abcd")
+    state["fail"] = "a"
+    with TestClient(create_app(settings)) as cli:
+        login(cli)
+        key = submit_files(cli, dest, *"abcd")
+        eventually(lambda: len(streams) == 4)
+        for k in "bcd":
+            gates[k].set()
+        eventually(lambda: cli.get(JOBS + "/" + key).json()["completed_files"] == 3)
+        current = cli.get(JOBS + "/" + key).json()
+        assert current["files"][0]["status"] == "running" and current["bytes"] == 13
+        gates["a"].set()
+        row = wait(cli, key, "failed")
+        assert row["bytes"] == 12
+        assert [f["status"] for f in row["files"]] == ["failed", "completed", "completed", "completed"]
+    state["fail"] = None
+    with TestClient(create_app(settings)) as cli:
+        login(cli)
+        new = cli.post(JOBS + "/" + key + "/retry").json()["id"]
+        assert wait(cli, new)["completion_statistics"] == {"files": 1, "bytes": 4}
+        assert sorted(state["downloads"]) == list("aabcd")
+        assert cli.delete(JOBS + "/" + key).is_success
+        assert sorted(p.name for p in dest.iterdir()) == list("abcd")
+
+
+def test_rate_limit_stops_replenishment_then_uses_two_slots(service, monkeypatch):
+    cli, dest, state = service
+    monkeypatch.setattr("app.cloud_files.pikpak_scheduler._RETRY_DELAY", 0.15)
+    gates, streams = controlled_files(monkeypatch, state, "abcdef")
+    state.update(fail="a", code="PIKPAK_LIMIT")
+    key = submit_files(cli, dest, *"abcdef")
+    eventually(lambda: len(streams) == 4)
+    gates["a"].set()
+    eventually(lambda: cli.get(JOBS).json()["pikpak"]["stage"] == "draining")
+    state["fail"] = None
+    gates["a"].clear()
+    gates["b"].set()
+    eventually(lambda: cli.get(JOBS).json()["pikpak"]["stage"] == "limited")
+    assert set(state["downloads"]) == set("abcd")
+    gates["c"].set()
+    eventually(lambda: state["downloads"].count("a") == 2)
+    info = cli.get(JOBS).json()["pikpak"]
+    assert info["effective_files"] == info["active_files"] == 2
+    assert "e" not in streams
+    for item in gates.values():
+        item.set()
+    assert wait(cli, key)["completed_files"] == 6
+    assert sorted(state["downloads"]) == list("aabcdef")
+
+
+def test_legacy_serial_receipt_and_retry_survive_additive_upgrade(setup):
+    """An interrupted 2.0.32 download has a cursor but no per-file progress table."""
+    from sqlalchemy import text
+
+    settings, dest, state = setup
+    app = create_app(settings)
+    source = state["root"][:2]
+    previous = "d" * 32
+    (dest / "a.jpg").write_bytes(b"keep")
+    with app.state.service.SessionLocal.begin() as db:
+        db.add(
+            PikPakTransfer(
+                id=previous,
+                connection_id=SESSION,
+                created_at=datetime.now(UTC).isoformat(),
+                destination=str(dest),
+                names=[f["name"] for f in source],
+                selected=source,
+                path="",
+                status="running",
+                claimed=True,
+                proxy="WARP",
+                manifest={"dirs": [], "files": source},
+                cursor=1,
+                total=8,
+                copied=4,
+            )
+        )
+    with app.state.service.engine.begin() as db:
+        db.execute(text("DROP TABLE pikpak_parts"))
+        db.execute(text("ALTER TABLE pikpak_transfers DROP COLUMN file_count"))
+    app.state.service.engine.dispose()
+    with TestClient(create_app(settings)) as cli:
+        login(cli)
+        key = "pikpak." + previous
+        row = wait(cli, key, "failed")
+        assert [f["status"] for f in row["files"]] == ["completed", "failed"]
+        assert list(settings.backups_dir.glob("*.db"))
+        retry = cli.post(JOBS + "/" + key + "/retry").json()["id"]
+        assert wait(cli, retry)["completion_statistics"] == {"files": 1, "bytes": 4}
+        assert state["downloads"] == ["b"] and (dest / "a.jpg").read_bytes() == b"keep"

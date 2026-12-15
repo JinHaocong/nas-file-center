@@ -6,6 +6,10 @@ import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import { MemoryRouter } from 'react-router-dom';
 
 import { cloudFilesApi, type CloudEntry, type CloudTransfer } from '../src/api/cloudFiles';
+import type { PikParallel } from '../src/api/pikpak';
+import { entryTransfers, pikGroups, pikTab } from '../src/pages/CloudFiles/parallelPresentation';
+import { observePikSpeed } from '../src/pages/CloudFiles/transferSpeedHistory';
+import { cloudSubmissionRejected, presentCloudReceipt } from '../src/pages/CloudFiles/presentation';
 import { CloudCopyProjection } from '../src/pages/CloudFiles/CloudCopyProjection';
 import { cloudTransfersKey, TransferLedger, useCloudTransferDetail, useCloudTransferList } from '../src/pages/CloudFiles/TransferLedger';
 
@@ -140,4 +144,106 @@ test('PikPak keeps file details through a summary poll, identifies skipped files
   assert.deepEqual(retried, [task.id]);
   await act(async () => { client.setQueryData(cloudTransfersKey, { items: [{ ...newSummary, can_retry: false }] }); });
   await until(() => !text().includes('重试未完成项'));
+});
+
+const pik: PikParallel = {
+  stage: 'normal', reason: null, auto: true, files: 4, tasks: 2, streams: 2, revision: 1, proxy: 'WARP',
+  effective_files: 4, active_files: 4, active_tasks: 2,
+};
+function row(id: string, name: string, speed = 512): CloudTransfer {
+  return {
+    id: 'pikpak.' + id, native_ids: [id], provider: 'pikpak', remote: null, names: [name], path: '',
+    destination: '/data/下载', is_directory: true, connection_id: 'same', status: 'running', can_cancel: true,
+    can_delete: false, progress: 25, speed, speed_estimated: true, created_at: '2026-12-16T01:00:00Z',
+    error: null, proxy: 'WARP', total_files: 6, completed_files: 1, files: [], queue_position: null,
+    running_files: ['a', 'b'].map(file => ({ name: name + '/' + file + '.mov', status: 'running',
+      progress: 40, bytes: 4, total_bytes: 10, speed: speed / 2 })),
+  };
+}
+
+test('PikPak speed excludes other sources and distinguishes actual zero from missing polls', () => {
+  const one = row('1', 'one', 0);
+  const other = { ...row('2', 'other'), provider: 'rclone' as const };
+  const primary = observePikSpeed([], { items: [one, other], pikpak: pik }, 1000);
+  assert.equal(primary[0].speed, 0);
+  const two = observePikSpeed(primary, { items: [one, row('3', 'two', 700)], pikpak: pik }, 4000);
+  assert.equal(two[1].speed, 700);
+  assert.equal(observePikSpeed(two, null, 7000)[2].speed, null);
+  assert.equal(observePikSpeed(two, { items: [other], errors: { pikpak: 'offline' } }, 7000)[2].speed, null);
+  assert.equal(observePikSpeed(two, { items: [other] }, 7000).length, 0);
+});
+
+test('PikPak queue positions separate waiting from preparation and only the current connection and path have badges', () => {
+  const first = { ...row('9007199254740999', 'same'), status: 'queued' as const, queue_position: 1 };
+  const second = { ...row('2', 'same'), status: 'queued' as const, queue_position: 2, connection_id: 'old' };
+  const third = { ...row('3', 'same'), path: 'elsewhere' };
+  const preparing = { ...row('4', 'folder'), status: 'queued' as const };
+  const waiting = pikGroups([second, third, first, preparing]).queue;
+  assert.deepEqual(waiting.map(item => item.id), [first.id, second.id]);
+  assert.equal(pikTab(preparing), 'active');
+  assert.equal(entryTransfers([first, second, third], 'same', '').get('same')?.id, first.id);
+  assert.equal(entryTransfers([first, second, third], 'third', '').size, 0);
+  assert.equal(presentCloudReceipt(first, new Map(), first.destination).title, '已加入下载队列');
+  assert.equal(presentCloudReceipt(preparing, new Map(), preparing.destination).title, '正在获取下载链接');
+  assert.ok(cloudSubmissionRejected({ code: 'PIKPAK_TIMEOUT', message: 'timeout' }));
+});
+
+test('parallel pane reveals jobs and individual downloads, queue handoff, low concurrency and other providers', async t => {
+  const one = row('900719925474099399', '户外');
+  const two = row('2', '视频');
+  const wait = { ...row('3', '摄影'), status: 'queued' as const, speed: null, running_files: [], queue_position: 1 };
+  const legacy = { ...row('4', '另一来源'), provider: 'rclone' as const };
+  const config = { enabled: true, writable: true, local_root: '/data', openlist: { enabled: false },
+    rclone: { enabled: true }, pikpak: { enabled: true } };
+  const noop = () => {};
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const initial = { items: [one, two, wait, legacy], pikpak: pik };
+  client.setQueryData(cloudTransfersKey, initial);
+  t.mock.method(cloudFilesApi, 'list', async () => initial);
+  t.mock.method(cloudFilesApi, 'detail', async () => ({ ...one, files: one.running_files }));
+  function Pane() {
+    const [openId, onOpen] = React.useState<string | null>(null);
+    const activity = useCloudTransferList(true, []);
+    const taskDetail = useCloudTransferDetail(openId, activity.transfers.find(item => item.id === openId));
+    return <TransferLedger showParallel activity={activity} taskDetail={taskDetail} configuration={config}
+      openId={openId} onOpen={onOpen} onInteract={noop} onCollapse={noop} onDismissReceipt={noop} focusRequest={null} />;
+  }
+  let view!: ReactTestRenderer;
+  t.after(() => { act(() => view?.unmount()); client.clear(); });
+  await act(async () => { view = TestRenderer.create(<MemoryRouter><QueryClientProvider client={client}>
+    <Pane />
+  </QueryClientProvider></MemoryRouter>); });
+  const all = () => JSON.stringify(view.toJSON());
+  const click = (name: string) => {
+    const button = view.root.findAllByType('button').find(item => item.props['aria-label'] === name ||
+      item.children.some(c => c === name));
+    assert.ok(button, name);
+    act(() => button.props.onClick());
+  };
+  await until(() => all().includes('户外/a.mov'));
+  assert.equal(view.root.findAllByProps({ className: 'pc-file' }).length, 4);
+  assert.equal(view.root.findByProps({ title: '户外/a.mov' }).children.join(''), 'a.mov');
+  assert.match(all(), /512 B\/s/);
+  assert.ok(view.root.findAllByType('a').some(a => a.props.href === '/settings#pikpak'));
+  click('查看户外的下载详情');
+  await until(() => all().includes('任务详情'));
+  click('返回传输任务');
+  click('排队中');
+  await until(() => all().includes('取消排队'));
+  assert.match(all(), /摄影/);
+  const complete = { ...one, status: 'completed', running_files: [], can_cancel: false,
+    can_delete: true, destination_directory: '/data/下载/户外' };
+  await act(async () => {
+    client.setQueryData(cloudTransfersKey, { items: [complete, two, row('3', '摄影'), legacy], pikpak: pik });
+  });
+  await until(() => all().includes('下一项已开始下载'));
+  assert.match(all(), /摄影\/a.mov/);
+  await act(async () => { client.setQueryData(cloudTransfersKey, {
+    items: [complete, two, legacy], pikpak: { ...pik, stage: 'limited', reason: 'timeout', effective_files: 2 }
+  }); });
+  await until(() => all().includes('连续连接超时'));
+  click('已结束');
+  assert.ok(view.root.findAllByType('a').some(a => a.props.href?.startsWith('/dashboard?directory=')));
+  click('全部来源');
+  await until(() => all().includes('另一来源'));
 });
