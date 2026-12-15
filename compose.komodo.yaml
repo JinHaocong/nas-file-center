@@ -1,6 +1,6 @@
 services:
   nas-file-center-api:
-    image: kerwinjhc/nas-file-center:2.0.31
+    image: kerwinjhc/nas-file-center:2.0.32
     pull_policy: missing
     container_name: nas-file-center-api
     volumes:
@@ -13,6 +13,10 @@ services:
       - DATA_MOUNT=/data
       - ALLOWED_ROOTS=/data
       - 'DIRECTORY_MOUNT_ALIASES={"SATA":"/data"}'
+      - CLOUD_COPY_LOCAL_ROOT=/data/Download
+      - PIKPAK_CLI_BINARY=/usr/local/bin/pikpak
+      - PIKPAK_PROXY=socks5://warp:1080
+      - PIKPAK_PARALLEL=2
       - QUARANTINE_ROOT=/data/.nas-file-center-trash
       - ALLOW_MUTATION=true
       - ALLOW_DELETE=true
@@ -31,7 +35,7 @@ services:
     restart: unless-stopped
 
   nas-file-center-worker:
-    image: kerwinjhc/nas-file-center:2.0.31
+    image: kerwinjhc/nas-file-center:2.0.32
     pull_policy: missing
     container_name: nas-file-center-worker
     command:

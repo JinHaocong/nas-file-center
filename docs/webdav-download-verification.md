@@ -2,9 +2,19 @@
 
 ## 云端文件
 
-在主导航打开「云端文件」。选择 OpenList 或 rclone，勾选同一目录内的文件和子文件夹，再选择 NAS 存放位置。NAS File Center 将请求交给对应服务。rclone 会复用同名目录，只复制缺失文件，已有同名文件保留原样。文件与目录类型冲突时会给出提示。OpenList 使用原有的同名冲突提示。
+在主导航打开「云端文件」。选择 OpenList、rclone 或 PikPak，勾选同一目录内的文件和子文件夹，再选择 NAS 存放位置。rclone 和 PikPak 会复用同名目录，只复制缺失文件，已有同名文件保留原样。文件与目录类型冲突时会给出提示。OpenList 使用原有的同名冲突提示。
 
 传输列表直接读取两个服务的原生任务。OpenList 复制文件夹时，原生子任务会随文件枚举逐项出现。rclone 通过原生传输统计提供单文件速度，近期记录受 rclone 服务实例和统计保留范围限制。OpenList 单文件速度由页面根据相邻两次进度更新估算，任务历史受 OpenList 的复制任务持久化设置控制。取消和记录清除调用对应服务。删除传输记录会保留文件。
+
+### PikPak 只读授权
+
+1. 使用包含 [PikPak 官方 CLI](https://mypikpak.com/en-US/cli) 的新镜像。为 **API** 设置 `PIKPAK_CLI_BINARY=/usr/local/bin/pikpak` 和 `CLOUD_COPY_LOCAL_ROOT=/data/Download`。确认存放目录已存在，属于允许的根目录。持久化独立的 `/config`，避免把它放在浏览或下载目录下。复制还需 `ALLOW_MUTATION=true` 和数据卷写权限。
+2. 在 Komodo 中，若使用 `PIKPAK_PROXY=socks5://warp:1080`，请让 API 与 WARP 加入同一个 Docker 网络，并确认代理服务名。直连时留空。仅 PikPak CLI 使用此设置。普通 Compose 通过 `.env` 配置。未设置 CLI 路径时保留原来的两个云端来源。
+3. 管理员打开「云端文件 → PikPak → 开始授权」。在手机上点「复制短码并打开授权页」，或用手机扫描电脑上的二维码。在 `https://mypikpak.com/drive/activate` 登录并输入完整短码。核对设备为 NAS File Center，权限为读取文件（`files:read`）。无需把账号密码或个人访问令牌交给 NAS File Center。不要转发短码。
+4. 回到文件页等待自动确认。短码以页面倒计时为准，过期后重新获取。若官网停在 Please wait，使用系统浏览器并检查手机网络。若 NAS 无法连接授权服务，先检查代理。授权后可点「已连接」核对代理、权限和存放位置。
+5. 此连接由同一部署的管理员共用。登录状态保存在 `/config/pikpak` 的私有目录中，备份时应保护该目录。等传输完成或取消后可断开本机连接。需要撤销服务端权限时，请在 PikPak「账号与安全 → 已连接的应用」中移除相应设备。
+
+PikPak 的任务记录保存在应用数据库中，API 内的专用执行器按提交顺序逐个下载，不占用文件扫描 Worker。传输速度根据暂存文件写入量估算。下载完整且大小一致才发布到目标路径。遇到错误后可在同一授权下重试未完成项。已保存的文件保留，重试使用原来的文件 ID。若枚举目录时失败，将从选中的目录重新获取清单。服务被强制终止时，正在执行的任务在重启后显示失败，可能留下 `.nfc-pikpak-` 开头的私有暂存目录。删除记录只清除任务信息。
 
 ### 部署配置
 
@@ -15,6 +25,9 @@
 | 变量 | 用途 |
 | --- | --- |
 | `CLOUD_COPY_LOCAL_ROOT` | NAS File Center 容器内已存在的可写导入根，例如 `/data/Download`。 |
+| `PIKPAK_CLI_BINARY` | 官方 CLI 可执行文件路径。留空关闭 PikPak 来源。 |
+| `PIKPAK_PROXY` | 可选的代理，例如 `socks5://warp:1080`。 |
+| `PIKPAK_PARALLEL` | 每个文件的最大下载连接数，范围 1 到 8，默认 2。 |
 | `CLOUD_COPY_RCLONE_LOCAL_ROOT` | 同一个导入根在 rclone 容器里的路径。 |
 | `CLOUD_COPY_RCLONE_URL`、`CLOUD_COPY_RCLONE_USERNAME` | 内网 RC 地址与服务用户名。 |
 | `CLOUD_COPY_RCLONE_PASSWORD_FILE` | API 中私有密码文件的绝对路径。 |

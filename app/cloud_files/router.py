@@ -16,12 +16,13 @@ from app.download_verification.webdav import WebDAVError, relative_parts, segmen
 
 from .configuration import public_configuration, read_configuration
 from .openlist import OpenListError, OpenListProvider
+from .pikpak_routes import require_pikpak
 from .rclone import RcloneProvider
 from .transfers import parse_task_id, transfer_view
 
 
 router = APIRouter(prefix="/api/cloud-files", tags=["cloud-files"], dependencies=[Depends(require_admin_user)])
-Provider = Literal["openlist", "rclone"]
+Provider = Literal["openlist", "rclone", "pikpak"]
 Remote = Annotated[str | None, Query(max_length=128)]
 Relative = Annotated[str, Query(max_length=4096)]
 _UPSTREAM_ERRORS = (RcloneError, OpenListError, WebDAVError, OSError)
@@ -30,6 +31,7 @@ _UPSTREAM_ERRORS = (RcloneError, OpenListError, WebDAVError, OSError)
 class NewTransfer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider: Provider
+    connection_id: str | None = Field(default=None, max_length=64)
     remote: str | None = Field(default=None, max_length=128)
     path: str = Field(default="", max_length=4096)
     names: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(min_length=1, max_length=30)
@@ -79,6 +81,10 @@ def _entries(adapter, provider, parts, remote, config, settings):
         if not remote or remote not in _remotes(adapter, settings):
             raise HTTPException(422, "请选择现有的 rclone 远程存储。")
         values = adapter.entries(remote, parts)
+    elif provider == "pikpak":
+        if remote is not None:
+            raise HTTPException(422, "PikPak 不使用 rclone 远程存储。")
+        values = adapter.entries(parts)
     else:
         if remote is not None:
             raise HTTPException(422, "OpenList 不使用 rclone 远程存储。")
@@ -231,12 +237,15 @@ def rclone_remotes(request: Request):
 
 
 @router.get("/entries")
-def entries(request: Request, provider: Provider, remote: Remote = None, path: Relative = ""):
+def entries(request: Request, provider: Provider, remote: Remote = None, path: Relative = "",
+            connection_id: Annotated[str | None, Query(max_length=64)] = None):
     settings, config = _context(request)
     parts = _source_parts(provider, config, path)
     try:
-        adapter = _adapter(provider, config, settings)
-        return {"items": _entries(adapter, provider, parts, remote, config, settings)}
+        adapter = (require_pikpak(request).bind(connection_id) if provider == "pikpak"
+                   else _adapter(provider, config, settings))
+        rows = _entries(adapter, provider, parts, remote, config, settings)
+        return {"items": [{k: row[k] for k in ("name", "kind", "size")} for row in rows]}
     except _UPSTREAM_ERRORS:
         raise _upstream() from None
 
@@ -250,22 +259,28 @@ def start_transfer(request: Request, payload: NewTransfer):
         raise HTTPException(503, "请先配置 NAS 存放根目录。")
     parts = _source_parts(payload.provider, config, payload.path)
     names = _selection(payload.names)
-    reuse = payload.provider == "rclone"
+    reuse = payload.provider in ("rclone", "pikpak")
     destination, _ = _validate_destination(config, settings, payload.destination, names, reuse=reuse)
     try:
-        adapter = _adapter(payload.provider, config, settings)
+        adapter = (require_pikpak(request).bind(payload.connection_id) if payload.provider == "pikpak"
+                   else _adapter(payload.provider, config, settings))
         listed = {item["name"]: item for item in _entries(
             adapter, payload.provider, parts, payload.remote, config, settings,
         )}
         if any(name not in listed for name in names):
             raise HTTPException(409, "云端文件列表已变化，请刷新后重新选择。")
-        provider_root = config.rclone_root if payload.provider == "rclone" else config.openlist_root
-        target = provider_root / destination.relative_to(config.local_root)
         _, skipped = _validate_destination(config, settings, payload.destination, names, reuse=reuse,
                                             kinds={name: listed[name]["kind"] for name in names})
         pending = [name for name in names if name not in skipped]
         if not pending:
             return {"native_ids": [], "submitted_count": 0, "skipped_names": skipped}
+        if payload.provider == "pikpak":
+            result = request.app.state.pikpak_jobs.submit(
+                config, path=payload.path, destination=str(destination), connection=payload.connection_id,
+                selected=[listed[name] for name in pending], preexisting=skipped)
+            return result
+        provider_root = config.rclone_root if payload.provider == "rclone" else config.openlist_root
+        target = provider_root / destination.relative_to(config.local_root)
         _require_copy_target(adapter, payload.provider, parts, pending, target)
     except _UPSTREAM_ERRORS:
         return JSONResponse(status_code=502, content={"error": {
@@ -291,6 +306,8 @@ def start_transfer(request: Request, payload: NewTransfer):
 def list_transfers(request: Request):
     settings, config = _context(request)
     items, errors = [], {}
+    if settings.pikpak_cli_binary and config.local_root:
+        items.extend(request.app.state.pikpak_jobs.list(config))
     for provider, enabled in (("openlist", config.openlist_source is not None), ("rclone", config.rclone_enabled)):
         if not enabled or not config.local_root:
             continue
@@ -304,15 +321,37 @@ def list_transfers(request: Request):
     return {"items": items, "errors": errors}
 
 
+def _pikpak_id(request, transfer_id):
+    if not transfer_id.startswith("pikpak."):
+        return None
+    require_pikpak(request)
+    try:
+        return parse_task_id(transfer_id)[1]
+    except ValueError:
+        raise HTTPException(404, "找不到这笔 PikPak 传输。") from None
+
+
+@router.post("/transfers/{transfer_id}/retry", status_code=202)
+def retry_transfer(request: Request, transfer_id: str):
+    _, config = _context(request)
+    if key := _pikpak_id(request, transfer_id):
+        return request.app.state.pikpak_jobs.submit(config, retry=key)
+    raise HTTPException(404, "此来源不支持重试。")
+
+
 @router.get("/transfers/{transfer_id}")
 def transfer_status(request: Request, transfer_id: str):
     settings, config = _context(request)
+    if key := _pikpak_id(request, transfer_id):
+        return request.app.state.pikpak_jobs.get(config, key)
     return _task(transfer_id, config, settings)[-1]
 
 
 @router.post("/transfers/{transfer_id}/cancel")
 def cancel_transfer(request: Request, transfer_id: str):
     settings, config = _context(request)
+    if key := _pikpak_id(request, transfer_id):
+        return request.app.state.pikpak_jobs.change(config, key)
     adapter, provider, native_id, instance, _, view = _task(transfer_id, config, settings)
     if not view["can_cancel"]:
         raise HTTPException(409, "这笔原生任务已结束或正在取消。")
@@ -329,6 +368,8 @@ def cancel_transfer(request: Request, transfer_id: str):
 @router.delete("/transfers/{transfer_id}")
 def delete_transfer(request: Request, transfer_id: str):
     settings, config = _context(request)
+    if key := _pikpak_id(request, transfer_id):
+        return request.app.state.pikpak_jobs.change(config, key, delete=True)
     adapter, provider, native_id, instance, _, view = _task(transfer_id, config, settings)
     if not view["can_delete"]:
         raise HTTPException(409, "请先等待原生传输结束。")

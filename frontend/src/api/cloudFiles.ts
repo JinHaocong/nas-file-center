@@ -1,6 +1,6 @@
 import { api } from './client';
 
-export type CloudFileProvider = 'openlist' | 'rclone';
+export type CloudFileProvider = 'openlist' | 'rclone' | 'pikpak';
 export type CloudTransferStatus = 'submitting' | 'queued' | 'running' | 'cancel_requested' |
   'cancelled' | 'completed' | 'failed' | 'unknown';
 
@@ -16,6 +16,7 @@ export interface CloudFilesConfiguration {
   local_root: string | null;
   openlist: CloudFileService;
   rclone: CloudFileService;
+  pikpak?: CloudFileService;
 }
 
 export interface CloudEntry {
@@ -32,11 +33,15 @@ export interface CloudTransferFile {
   total_bytes: number | null;
   speed: number | null;
   speed_estimated?: boolean;
+  error?: string | null;
+  skipped?: boolean;
 }
 
 export interface NewCloudTransfer {
   provider: CloudFileProvider;
   remote?: string;
+  /** Bind the selected entries to the same PikPak authorization that listed them. */
+  connection_id?: string;
   path: string;
   names: string[];
   destination: string;
@@ -57,6 +62,9 @@ export interface CloudTransfer extends Omit<NewCloudTransfer, 'remote'> {
   files: CloudTransferFile[];
   can_cancel: boolean;
   can_delete: boolean;
+  can_retry?: boolean;
+  proxy?: string;
+  skipped_names?: string[];
   completion_statistics?: { files: number; bytes: number };
   /** Existing NAS directory confirmed from the native receipt and mount mapping. */
   destination_directory?: string;
@@ -72,7 +80,7 @@ export interface CloudTransfers {
   errors?: Partial<Record<CloudFileProvider, string>>;
 }
 
-export type CloudCopySubmission = (CloudTransfer & { submitted_count?: number; skipped_names?: string[] }) | {
+export type CloudCopySubmission = (CloudTransfer & { submitted_count?: number }) | {
   native_ids: [];
   submitted_count: 0;
   skipped_names: string[];
@@ -85,14 +93,16 @@ const transfers = endpoint + '/transfers';
 export const cloudFilesApi = {
   configuration: () => api.get<CloudFilesConfiguration>(endpoint + '/configuration'),
   remotes: () => api.get<{ items: { name: string }[] }>(endpoint + '/rclone/remotes'),
-  entries: (provider: CloudFileProvider, remote: string | undefined, path: string) => {
+  entries: (provider: CloudFileProvider, remote: string | undefined, path: string, connectionId?: string) => {
     const query = new URLSearchParams({ provider, path });
     if (remote !== undefined) query.set('remote', remote);
+    if (provider === 'pikpak' && connectionId) query.set('connection_id', connectionId);
     return api.get<{ items: CloudEntry[] }>(endpoint + '/entries?' + query);
   },
   start: (request: NewCloudTransfer) => api.post<CloudCopySubmission>(transfers, request),
   list: () => api.get<CloudTransfers>(transfers),
   detail: (id: string) => api.get<CloudTransfer>(transfers + '/' + encodeURIComponent(id)),
+  retry: (id: string) => api.post<CloudCopySubmission>(transfers + '/' + encodeURIComponent(id) + '/retry'),
   cancel: (id: string) => api.post<CloudTransfer>(transfers + '/' + encodeURIComponent(id) + '/cancel'),
   remove: (id: string) => api.delete<{ deleted: true }>(transfers + '/' + encodeURIComponent(id)),
 };

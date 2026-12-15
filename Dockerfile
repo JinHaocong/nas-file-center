@@ -11,7 +11,15 @@ FROM rust:1-bookworm AS fclones-builder
 ARG FCLONES_VERSION=0.35.0
 RUN cargo install fclones --version "${FCLONES_VERSION}" --locked
 
-# Stage 3: Python Runtime
+# Fetch only the official CLI for the target CPU. Check the release digest
+# before copying the binary into the runtime. No installer or user profile.
+FROM scratch AS pikpak-amd64
+ADD --checksum=sha256:5f6af6c9d0823392071558115e4a00d6e90867a109b90fb166484e5b69bb593d https://download.mypikpak.com/cli/release/v0.7.0/pikpak_linux_amd64 /pikpak
+FROM scratch AS pikpak-arm64
+ADD --checksum=sha256:be5b91c945e870de955abba1d0cc3a60adaad75ea806730440560d68a1fdc67f https://download.mypikpak.com/cli/release/v0.7.0/pikpak_linux_arm64 /pikpak
+FROM pikpak-${TARGETARCH} AS pikpak-binary
+
+# Python runtime
 FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -23,6 +31,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg libarchive13 libimage-exiftool-perl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=fclones-builder /usr/local/cargo/bin/fclones /usr/local/bin/fclones
+COPY --from=pikpak-binary --chmod=0755 /pikpak /usr/local/bin/pikpak
 COPY --from=frontend-builder /build/dist /app/frontend/dist
 COPY pyproject.toml /app/pyproject.toml
 COPY app /app/app

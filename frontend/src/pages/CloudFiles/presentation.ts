@@ -1,9 +1,15 @@
-import type { CloudCopySubmission, CloudFileProvider, CloudTransfer, CloudTransferFile, CloudTransferStatus } from '../../api/cloudFiles';
+import type { CloudCopySubmission, CloudFileProvider, CloudFilesConfiguration, CloudTransfer, CloudTransferFile, CloudTransferStatus } from '../../api/cloudFiles';
 import type { StructuredApiError } from '../../api/errors';
 
 import { formatBytes } from '../../utils/format';
 
-export const providerLabel: Record<CloudFileProvider, string> = { openlist: 'OpenList', rclone: 'rclone' };
+export const providerLabel: Record<CloudFileProvider, string> = { openlist: 'OpenList', rclone: 'rclone', pikpak: 'PikPak' };
+
+/** Honor the tab preference only when its source is still available. */
+export function chooseCloudProvider(config: CloudFilesConfiguration, preferred: string | null): CloudFileProvider | undefined {
+  const available = (['pikpak', 'openlist', 'rclone'] as const).filter(key => config[key]?.enabled);
+  return available.find(key => key === preferred) ?? available[0];
+}
 
 export const statusLabel: Record<CloudTransferStatus, string> = {
   submitting: '正在提交', queued: '排队中', running: '复制中', cancel_requested: '取消中',
@@ -17,7 +23,9 @@ const transferStage: Record<CloudTransferStatus, number> = {
 
 /** Only errors known to occur before the first native write can be retried immediately. */
 export function cloudSubmissionRejected({ code, status }: StructuredApiError): boolean {
-  return code === 'CLOUD_COPY_NOT_SUBMITTED' || status === 403 || status === 409 || status === 422;
+  return code === 'CLOUD_COPY_NOT_SUBMITTED' || code === 'PIKPAK_NETWORK' ||
+    code === 'PIKPAK_INVALID_RESPONSE' || code === 'PIKPAK_NOT_FOUND' ||
+    status === 403 || status === 409 || status === 422;
 }
 
 /** Use server-provided counts without treating unacknowledged objects as submitted. */
@@ -136,7 +144,9 @@ export function presentCloudReceipt(receipt: CloudCopySubmission, observations: 
   if (receipt.error) return { title: formatCloudSubmission(receipt), tone: 'warning', description: `NAS 目标 ${destination}` };
 
   const transfer = observations.get(receipt.id)?.transfer ?? receipt;
-  const skipped = receipt.skipped_names?.length ? `已跳过 ${receipt.skipped_names.length} 个已有文件` : undefined;
+  // A directory can yield more skipped paths after the top-level preflight has returned.
+  const skippedCount = new Set([...(receipt.skipped_names ?? []), ...(transfer.skipped_names ?? [])]).size;
+  const skipped = skippedCount ? `已跳过 ${skippedCount} 个已有文件` : undefined;
   const expected = Math.max(1, receipt.native_ids.length, receipt.submitted_count ?? 0);
   if (expected > 1) {
     const tasks = [...receiptTaskIds(receipt)].flatMap(id => {
@@ -157,7 +167,7 @@ export function presentCloudReceipt(receipt: CloudCopySubmission, observations: 
         target: transfer.destination_directory || `NAS 目标 ${destination}`, directory: transfer.destination_directory, skipped };
     }
     case 'failed': {
-      const completedFile = transfer.files.some(file => file.status === 'completed');
+      const completedFile = transfer.files.some(file => file.status === 'completed' && !file.skipped);
       const description = `${transfer.error || '请查看失败明细。'}${completedFile ? ' · 已复制的文件仍在 NAS' : ''}`;
       return { title: '复制未完成', tone: 'error', description, skipped };
     }
@@ -170,7 +180,7 @@ export function presentCloudReceipt(receipt: CloudCopySubmission, observations: 
     case 'submitting':
       return { title: '等待提交确认', tone: 'neutral', description: `NAS 目标 ${destination}`, skipped };
     case 'queued':
-      return { title: '已提交，等待开始', tone: 'neutral',
+      return { title: transfer.provider === 'pikpak' ? '正在获取下载链接' : '已提交，等待开始', tone: 'neutral',
         description: `${providerLabel[transfer.provider]} 已接收任务 · NAS 目标 ${destination}`, skipped };
   }
 }
@@ -231,7 +241,7 @@ export function estimateOpenListSpeed(previous: CloudTransfer, current: CloudTra
 
 /** Construct the installed provider's transfer page beneath its configured base URL. */
 export function nativeTransferPage(provider: CloudFileProvider, address?: string | null): string | undefined {
-  if (!address) return undefined;
+  if (!address || provider === 'pikpak') return undefined;
   try {
     const url = new URL(address);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return undefined;

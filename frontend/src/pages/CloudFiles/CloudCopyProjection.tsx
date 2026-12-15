@@ -4,7 +4,33 @@ import { useQueries } from '@tanstack/react-query';
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { cloudFilesApi, type CloudEntry, type CloudFileProvider } from '../../api/cloudFiles';
+import { getStructuredApiError } from '../../api/errors';
 import { cloudChildPath, describeCloudFile, displayBytes } from './presentation';
+
+export interface PikBrowserAccess {
+  linkKey: string;
+  refresh: () => void;
+}
+
+/** The copy preview must use the same binding and expiry checks as the file browser. */
+export function cloudDirectoryQuery(provider: CloudFileProvider, remote: string | undefined, path: string,
+  pik?: PikBrowserAccess) {
+  return {
+    queryKey: ['cloud-files', 'entries', provider, provider === 'pikpak' ? pik?.linkKey : remote, path],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      if (provider !== 'pikpak') return cloudFilesApi.entries(provider, remote, path);
+      if (!pik?.linkKey) throw Error('请先连接 PikPak。');
+      try {
+        return await cloudFilesApi.entries(provider, undefined, path, pik.linkKey);
+      } catch (error) {
+        if (!signal.aborted && getStructuredApiError(error).code === 'PIKPAK_REVOKED') pik.refresh();
+        throw error;
+      }
+    },
+    staleTime: 5_000, retry: false,
+    ...(provider === 'pikpak' && { gcTime: 0 }),
+  };
+}
 
 interface Props {
   entries: CloudEntry[];
@@ -14,6 +40,7 @@ interface Props {
   destination: string;
   previousDestination?: string;
   enabled?: boolean;
+  pik?: PikBrowserAccess;
 }
 
 const pageSize = 30;
@@ -46,12 +73,11 @@ function projectionCount(entries: CloudEntry[], children?: CloudEntry[]) {
 }
 
 /** Display the native copy layout from read-only source listings, expanding deeper folders only on demand. */
-export function CloudCopyProjection({ entries, provider, remote, path, destination, previousDestination, enabled = true }: Props) {
+export function CloudCopyProjection({ entries, provider, remote, path, destination, previousDestination, enabled = true, pik }: Props) {
   const [open, setOpen] = useState<string[]>(() => entries.length === 1 && entries[0].kind === 'directory' ? [cloudChildPath(path, entries[0].name)] : []);
   const [limits, setLimits] = useState(() => new Map<string, number>());
   const listings = useQueries({ queries: open.map(dir => ({
-    queryKey: ['cloud-files', 'entries', provider, remote, dir], queryFn: () => cloudFilesApi.entries(provider, remote, dir),
-    enabled, staleTime: 5000, retry: false,
+    ...cloudDirectoryQuery(provider, remote, dir, pik), enabled,
   })) });
   const byPath = new Map(open.map((dir, i) => [dir, listings[i]]));
   const selectedRoot = entries.length === 1 && entries[0].kind === 'directory' ? byPath.get(cloudChildPath(path, entries[0].name)) : undefined;

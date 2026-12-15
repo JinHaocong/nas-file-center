@@ -15,6 +15,7 @@ from app.maintenance.database import WAL_RETAINED_LIMIT_BYTES
 from app.models import Base, FilterPolicy, IndexRoot, IndexedPath, MediaAsset, OrganizerProfile, User, Workflow, WorkflowRevision, WorkJob
 from app.download_verification.models import DownloadVerificationRun, DownloadVerificationItem, DownloadVerificationSource  # Register additive tables before create_all
 from app.media_dedupe import models as media_dedupe_models  # Register the media review tables.
+from app.cloud_files import pikpak_models  # Register the CLI transfer ledger before create_all.
 
 
 @contextmanager

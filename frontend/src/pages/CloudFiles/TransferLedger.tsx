@@ -44,6 +44,9 @@ interface Props {
   onInteract: () => void;
   onCollapse: () => void;
   onDismissReceipt: (id: string) => void;
+  onRetry?: (transfer: CloudTransfer) => void;
+  retryingId?: string;
+  retryError?: { id: string; message: string };
 }
 
 /** Keep the last OpenList observation in memory for the currently expanded task only. */
@@ -83,11 +86,12 @@ function TransferProgress({ value, label }: { value: number | null; label: strin
 }
 
 /** Keep the filename and its parent readable when a transfer spans several levels. */
-function TransferFileRow({ file }: { file: CloudTransferFile }) {
+function TransferFileRow({ file, pikpak }: { file: CloudTransferFile; pikpak: boolean }) {
   const slash = file.name.lastIndexOf('/');
   const name = file.name.slice(slash + 1);
   const percent = displayPercent(file.progress);
   const normal = file.status === 'running' || file.status === 'completed';
+  const skipped = pikpak && file.skipped;
   return <li>
     <div className="nfc-cloud-transfer-file-heading">
       <div className="nfc-cloud-transfer-file-name">
@@ -97,12 +101,14 @@ function TransferFileRow({ file }: { file: CloudTransferFile }) {
           {slash > 0 && <small>{file.name.slice(0, slash)}</small>}
         </div>
       </div>
-      {normal && percent !== null ? <span className="nfc-cloud-file-percent">{percent}%</span>
-        : <StatusBadge status={file.status} label={statusLabel[file.status]} />}
+      {skipped ? <StatusBadge status="skipped" label="已跳过" />
+        : normal && percent !== null ? <span className="nfc-cloud-file-percent">{percent}%</span>
+        : <StatusBadge status={file.status} label={pikpak && file.status === 'cancelled' ? '未复制' : statusLabel[file.status]} />}
     </div>
-    <TransferProgress value={percent} label={file.name + '复制进度'} />
+    {!skipped && (!pikpak || percent !== null) && <TransferProgress value={percent} label={file.name + '复制进度'} />}
+    {pikpak && file.error && <small className="nfc-cloud-files-error">{file.error}</small>}
     <div className="nfc-cloud-transfer-file-metrics">
-      <span>{displayBytes(file.bytes)} / {displayBytes(file.total_bytes)}</span>
+      <span>{skipped ? 'NAS 已有同名文件' : displayBytes(file.bytes) + ' / ' + displayBytes(file.total_bytes)}</span>
       {file.speed !== null && <span className="nfc-cloud-transfer-file-speed">{displaySpeed(file.speed, file.speed_estimated)}</span>}
     </div>
   </li>;
@@ -113,25 +119,43 @@ function TransferDetails({ transfer, configuration, histories, speeds }: {
   transfer: CloudTransfer; configuration: CloudFilesConfiguration; histories: TransferSpeedHistory; speeds: TransferSpeedHistory;
 }) {
   const [page, setPage] = useState(1);
-  const webUrl = nativeTransferPage(transfer.provider, configuration[transfer.provider].web_url);
+  const [skippedPage, setSkippedPage] = useState(1);
+  const webUrl = nativeTransferPage(transfer.provider, configuration[transfer.provider]?.web_url);
+  const pikpak = transfer.provider === 'pikpak';
+  const preparing = pikpak && transfer.status === 'queued';
+  const skipped = transfer.skipped_names ?? [];
   const statistics = transfer.completion_statistics;
   const runningFiles = transfer.files.filter(file => file.status === 'running').length;
   const detailHistory = speeds.get(transfer.id);
   const detailSamples = detailHistory?.provider === transfer.provider ? detailHistory.samples : undefined;
   return <div className="nfc-cloud-transfer-details">
     {transfer.status === 'running' && <TransferSpeedChart taskId={transfer.id} histories={histories} detailSamples={detailSamples} />}
+    {preparing && <div className="pp-preparing" role="status">
+      <ConsoleIcon name="cloud" size={15} />
+      <div><strong>正在获取下载链接</strong><span>已接收任务，请勿重复提交。</span></div>
+    </div>}
     {statistics && <p className="nfc-cloud-files-muted">
-      rclone 分组统计确认已传完 {statistics.files.toLocaleString()} 个文件（{displayBytes(statistics.bytes)}）。
+      {pikpak ? '已复制' : 'rclone 分组统计确认已传完'} {statistics.files.toLocaleString()} 个文件（{displayBytes(statistics.bytes)}）。
       {transfer.files.length < statistics.files && `当前保留 ${transfer.files.length.toLocaleString()} 条文件明细。`}
     </p>}
+    {pikpak && skipped.length > 0 && <details className="nfc-cloud-transfer-metadata">
+      <summary>已跳过 {skipped.length} 个已有文件</summary>
+      <ul className="nfc-cloud-transfer-files">
+        {skipped.slice(0, skippedPage * filePageSize).map(name => <li key={name}><CodePath value={name} /></li>)}
+      </ul>
+      {skipped.length > skippedPage * filePageSize &&
+        <ConsoleButton variant="ghost" size="sm" onClick={() => setSkippedPage(count => count + 1)}>
+          显示更多跳过项（{skippedPage * filePageSize} / {skipped.length}）
+        </ConsoleButton>}
+    </details>}
     {transfer.files.length === 0
-      ? <p className="nfc-cloud-files-muted">服务暂未提供单文件进度。</p>
+      ? !preparing && <p className="nfc-cloud-files-muted">服务暂未提供单文件进度。</p>
       : <>
         <header className="nfc-cloud-files-measure-header"><h3 className="nfc-cloud-files-measure-title">逐文件进度</h3>
           {runningFiles > 0 && <small>{runningFiles} 个文件复制中</small>}</header>
         <ul className="nfc-cloud-transfer-files" aria-label="逐文件进度">
           {transfer.files.slice(0, page * filePageSize).map((file, index) =>
-            <TransferFileRow key={file.name + '/' + index} file={file} />)}
+            <TransferFileRow key={file.name + '/' + index} file={file} pikpak={pikpak} />)}
         </ul>
         {transfer.files.length > page * filePageSize &&
           <ConsoleButton variant="ghost" size="sm" onClick={() => setPage(count => count + 1)}>
@@ -142,7 +166,7 @@ function TransferDetails({ transfer, configuration, histories, speeds }: {
       <summary>传输信息</summary>
       <dl className="nfc-cloud-transfer-fields">
         <div><dt>NAS 目标</dt><dd><CodePath value={transfer.destination} /></dd></div>
-        <div><dt>原生任务编号</dt><dd>{transfer.native_ids.length ? transfer.native_ids.join('、') : '—'}</dd></div>
+        <div><dt>{pikpak ? '任务编号' : '原生任务编号'}</dt><dd>{transfer.native_ids.length ? transfer.native_ids.join('、') : '—'}</dd></div>
         <div><dt>创建时间</dt><dd>{formatDateTime(transfer.created_at)}</dd></div>
       </dl>
     </details>
@@ -222,7 +246,7 @@ export function useCloudTransferDetail(taskId: string | null, summary?: CloudTra
 
 /** Show live transfer details and guard mutations against stale permissions. */
 export function TransferLedger({ configuration, openId, onOpen, focusRequest, activity, taskDetail, onInteract,
-  onCollapse, onDismissReceipt }: Props) {
+  onCollapse, onDismissReceipt, onRetry, retryingId, retryError }: Props) {
   const client = useQueryClient();
   const idPrefix = useId();
   const [action, setAction] = useState<PendingAction | null>(null);
@@ -338,28 +362,33 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
       <ul className="nfc-cloud-transfer-list" aria-label="传输任务记录">
         {visible.map(transfer => {
           const expanded = transfer.id === openId;
-          const updated = expanded && !detail.isError
+          const snapshot = expanded && !detail.isError
             ? latestTransferSnapshot(transfer, observed, openSummaryAt, detail.dataUpdatedAt) : transfer;
+          // PikPak list responses intentionally omit files; a newer summary must not erase the expanded row.
+          const updated = expanded && snapshot.provider === 'pikpak' && observed?.id === snapshot.id &&
+            observed.status === snapshot.status && !snapshot.files.length ? { ...snapshot, files: observed.files } : snapshot;
           const speedExpanded = expanded && updated.status === 'running';
+          const pikpak = updated.provider === 'pikpak';
+          const preparing = pikpak && updated.status === 'queued';
           const title = transferName(updated);
           const detailId = idPrefix + '-' + transfer.id;
-          const source = updated.remote ? providerLabel[updated.provider] + ' · ' + updated.remote : providerLabel[updated.provider];
+          const source = [providerLabel[updated.provider], pikpak ? updated.proxy : updated.remote].filter(Boolean).join(' · ');
           const native = updated.native_ids[0];
           const percent = displayPercent(updated.progress);
           const directory = updated.status === 'completed' ? updated.destination_directory : undefined;
-          const removeAction = updated.can_delete && <ConsoleButton size="sm" variant="ghost"
+          const removeAction = updated.can_delete && <ConsoleButton size="sm" variant="ghost" disabled={retryingId === updated.id}
             leadingIcon={<ConsoleIcon name="trash" size={14} />}
             onClick={() => { setError(''); setAction({ kind: 'delete', id: transfer.id }); }}>删除记录</ConsoleButton>;
           return (
             <li className="nfc-cloud-transfer-row" key={transfer.id} data-transfer-id={transfer.id} data-speed-expanded={speedExpanded || undefined} tabIndex={-1}>
               <div className="nfc-cloud-transfer-heading">
-                <div><strong title={native ? '原生任务 #' + native : undefined}>{title}</strong>
+                <div><strong title={native ? (pikpak ? '任务 #' : '原生任务 #') + native : undefined}>{title}</strong>
                   <span className="nfc-cloud-files-muted">{source}{speedExpanded && updated.destination ? ` → ${updated.destination}` : ''}</span>
                 </div>
-                <StatusBadge status={updated.status} label={statusLabel[updated.status]} />
+                <StatusBadge status={updated.status} label={preparing ? '准备中' : statusLabel[updated.status]} />
               </div>
               <div className="nfc-cloud-transfer-line">
-                <TransferProgress value={percent} label={title + '整笔复制进度'} />
+                {(!pikpak || percent !== null) && <TransferProgress value={percent} label={title + '整笔复制进度'} />}
                 {percent !== null && <span>{percent}%</span>}
                 {speedExpanded && updated.bytes != null && updated.total_bytes != null &&
                   <span>{displayBytes(updated.bytes)} / {displayBytes(updated.total_bytes)}</span>}
@@ -371,6 +400,7 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
                 <code title={directory}>{directory}</code>
               </div>}
               {updated.error && <p className="nfc-cloud-files-error">{updated.error}</p>}
+              {retryError?.id === updated.id && <p className="nfc-cloud-files-error" role="alert">{retryError.message}</p>}
               <div className="nfc-cloud-transfer-actions">
                 {directory && <Link className="nfc-console-button nfc-console-button-primary nfc-console-button-sm nfc-cloud-open-destination"
                   to={'/dashboard?' + new URLSearchParams({ directory })}>
@@ -381,6 +411,10 @@ export function TransferLedger({ configuration, openId, onOpen, focusRequest, ac
                   onClick={() => onOpen(expanded ? null : transfer.id)}>{expanded ? '收起详情' : '查看详情'}</ConsoleButton>
                 {updated.can_cancel && <ConsoleButton size="sm" variant="ghost"
                   onClick={() => { setError(''); setAction({ kind: 'cancel', id: transfer.id }); }}>取消复制</ConsoleButton>}
+                {pikpak && updated.can_retry && <ConsoleButton size="sm" variant="primary"
+                  disabled={!onRetry || mutate.isPending} loading={retryingId === updated.id}
+                  leadingIcon={<ConsoleIcon name="refresh" size={13} />}
+                  onClick={() => onRetry?.(updated)}>重试未完成项</ConsoleButton>}
                 {!directory && removeAction}
               </div>
               <div id={detailId} hidden={!expanded}>

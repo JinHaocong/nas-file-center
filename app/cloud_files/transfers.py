@@ -24,6 +24,8 @@ def parse_task_id(task_id: str) -> tuple[str, str, str | None]:
     provider, _, tail = task_id.partition(".")
     if provider == "openlist" and _OL_ID.fullmatch(tail):
         return provider, tail, None
+    if provider == "pikpak" and re.fullmatch(r"[0-9a-f]{32}", tail):
+        return provider, tail, None
     if provider == "rclone":
         instance, _, native_id = tail.partition(".")
         if _INSTANCE.fullmatch(instance) and _RC_ID.fullmatch(native_id):

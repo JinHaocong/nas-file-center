@@ -27,6 +27,8 @@ from app.auth.router import router as auth_router
 from app.batch.zspace_authorization import ZSpaceAuthorization
 from app.cloud_copy.router import router as cloud_copy_router
 from app.cloud_files.router import router as cloud_files_router
+from app.cloud_files.pikpak_jobs import PikPakJobs
+from app.cloud_files.pikpak_routes import PikPakError, pikpak_error, router as pikpak_router
 from app.config import Settings, get_settings
 from app.exceptions import PlanStaleError
 from app.quarantine.service_adapter import Gate6A2FileCenterService
@@ -57,15 +59,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        jobs = PikPakJobs(settings, service.SessionLocal)
+        _app.state.pikpak_jobs = jobs
+        if settings.pikpak_cli_binary:
+            jobs.start()
         try:
             yield
         finally:
+            jobs.close()
             zspace_authorization.close()
 
     # Disable default public docs/openapi URLs
     app = FastAPI(
         title="NAS File Center",
-        version="2.0.31",
+        version="2.0.32",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -73,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.service = service
     app.state.zspace_authorization = zspace_authorization
+    app.add_exception_handler(PikPakError, pikpak_error)
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):
@@ -161,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(download_verification_router)
     app.include_router(cloud_copy_router)
     app.include_router(cloud_files_router)
+    app.include_router(pikpak_router)
     app.include_router(api_router)
     app.include_router(database_maintenance_router)
     app.include_router(media_organizer_router)

@@ -57,7 +57,8 @@ def read_configuration(session, settings: Settings) -> CloudConfiguration:
 def public_configuration(config: CloudConfiguration, settings: Settings) -> dict:
     source = config.openlist_source
     return {
-        "enabled": bool(config.local_root and (source or config.rclone_enabled)),
+        "enabled": bool(config.local_root and (source or config.rclone_enabled or settings.pikpak_cli_binary)),
+        "pikpak": {"enabled": bool(settings.pikpak_cli_binary), "name": "PikPak", "web_url": None},
         "writable": bool(settings.allow_mutation and config.local_root),
         "local_root": str(config.local_root) if config.local_root else None,
         "openlist": {"enabled": bool(source), "name": source.name if source else None,

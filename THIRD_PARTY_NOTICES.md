@@ -11,6 +11,8 @@ NAS File Center bundles the following libraries locally in the frontend package 
 - **Apache ECharts / echarts-for-react** — Apache License 2.0 / MIT — https://echarts.apache.org/
 - **Day.js** — MIT License — https://day.js.org/
 - **Motion** — MIT License — https://motion.dev/
+- **qrcode.react / Project Nayuki QR Code Generator** — ISC / MIT — [Licenses](frontend/public/licenses/qrcode.react.txt)
+- **PikPak CLI** — [Official Linux distribution](https://mypikpak.com/en-US/cli), v0.7.0, used for read-only device access and downloads.
 - **Three.js** — MIT License — https://threejs.org/
 - **Argon2 / argon2-cffi** — MIT / Apache 2.0 — https://github.com/hynek/argon2-cffi
 - **fclones** — MIT License — https://github.com/pkolaczk/fclones

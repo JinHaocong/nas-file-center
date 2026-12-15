@@ -9,13 +9,14 @@ import { ConsoleCheckbox } from '../../components/ui/ConsoleCheckbox';
 import { ConsoleEmpty } from '../../components/ui/ConsoleEmpty';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConsoleSelect } from '../../components/ui/ConsoleSelect';
-import { CloudCopyProjection } from './CloudCopyProjection';
+import { CloudCopyProjection, cloudDirectoryQuery, type PikBrowserAccess } from './CloudCopyProjection';
 import { CloudCopyNotice } from './CloudCopyNotice';
 
 import { cloudFilesApi, type CloudCopySubmission, type CloudEntry, type CloudFileProvider } from '../../api/cloudFiles';
 import { getStructuredApiError } from '../../api/errors';
 
-import { cloudChildPath, cloudSubmissionRejected, describeCloudFile, displayBytes } from './presentation';
+import { useResponsive } from '../../hooks/useResponsive';
+import { cloudChildPath, cloudSubmissionRejected, describeCloudFile, displayBytes, providerLabel } from './presentation';
 
 const selectionLimit = 30;
 const pageSize = 60;
@@ -32,6 +33,7 @@ interface Props {
   provider: CloudFileProvider;
   name: string;
   localRoot: string;
+  pik?: PikBrowserAccess;
   writable: boolean;
   sourceTabs: ReactNode;
   transferToggle: ReactNode;
@@ -43,8 +45,9 @@ interface Props {
 }
 
 /** Browse one provider and submit the visible selection to an allowed NAS directory. */
-export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, transferToggle, receiptNotice,
+export function CloudBrowser({ provider, name, localRoot, pik, writable, sourceTabs, transferToggle, receiptNotice,
   onSubmitted, onSubmitStart, onSubmitFinish, onViewTransfers }: Props) {
+  const { isMobile } = useResponsive();
   const [remoteChoice, setRemoteChoice] = useState('');
   const [path, setPath] = useState('');
   const [search, setSearch] = useState('');
@@ -61,6 +64,7 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
   const listRef = useRef<HTMLDivElement>(null);
   const selectionFocus = useRef<HTMLInputElement | null>(null);
   const copyTrigger = useRef<HTMLButtonElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
   const targetButton = useRef<HTMLButtonElement>(null);
   const targetHeading = useRef<HTMLHeadingElement>(null);
   const failureAction = useRef<HTMLButtonElement>(null);
@@ -77,12 +81,8 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
   const remote = provider === 'rclone'
     ? remoteChoice ? availableRemotes?.find(item => item.name === remoteChoice)?.name : availableRemotes?.[0]?.name
     : undefined;
-  const canBrowse = provider === 'openlist' || Boolean(remote);
-  const browse = useQuery({
-    queryKey: ['cloud-files', 'entries', provider, remote, path],
-    queryFn: () => cloudFilesApi.entries(provider, remote, path),
-    enabled: canBrowse, staleTime: 5_000, retry: false,
-  });
+  const canBrowse = provider === 'pikpak' ? Boolean(pik?.linkKey) : provider === 'openlist' || Boolean(remote);
+  const browse = useQuery({ ...cloudDirectoryQuery(provider, remote, path, pik), enabled: canBrowse });
   const entries = useMemo(() => (browse.data?.items || []).slice().sort((left, right) => {
     if (left.kind !== right.kind) return left.kind === 'directory' ? -1 : 1;
     return sortNames.compare(left.name, right.name);
@@ -109,7 +109,8 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
   const reviewEntries = copyOpen ? selectedEntries : lastReview.current;
   const parts = path === '' ? [] : path.split('/');
   const label = provider === 'rclone' ? '根目录' : name;
-  const reviewSource = [provider === 'rclone' ? 'rclone' : 'OpenList', provider === 'rclone' ? remote : name === 'OpenList' ? undefined : name, path].filter(Boolean).join(' / ');
+  const sourceName = provider === 'rclone' ? remote : name !== providerLabel[provider] ? name : undefined;
+  const reviewSource = [providerLabel[provider], sourceName, path].filter(Boolean).join(' / ');
   const firstReviewed = reviewEntries[0];
 
   useLayoutEffect(() => {
@@ -169,7 +170,8 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
     inFlight.current = true;
     onSubmitStart();
     try {
-      const receipt = await start.mutateAsync({ provider, remote, path, names: selected, destination });
+      const receipt = await start.mutateAsync({ provider, remote, path, names: selected, destination,
+        connection_id: provider === 'pikpak' ? pik?.linkKey : undefined });
       setCopyOpen(false);
       if ('id' in receipt && receipt.error) {
         setFailure(null);
@@ -181,6 +183,7 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
       onSubmitted(receipt, destination, singleFolder && cloudChildPath(destination, singleFolder.name));
     } catch (error) {
       const response = getStructuredApiError(error);
+      if (response.code === 'PIKPAK_REVOKED') pik?.refresh();
       const retryable = cloudSubmissionRejected(response);
       setCopyOpen(false);
       setUnconfirmed(!retryable);
@@ -259,7 +262,7 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
                 <label className="nfc-cloud-files-search">
                   <ConsoleIcon name="search" size={16} />
                   <input type="search" aria-label="筛选当前云端目录" value={search}
-                    placeholder="筛选目录" onChange={event => filterDirectory(event.target.value)}
+                    placeholder={isMobile && provider === 'pikpak' ? '筛选' : '筛选目录'} onChange={event => filterDirectory(event.target.value)}
                     onKeyDown={event => {
                       if (event.key === 'Escape' && search) {
                         event.preventDefault();
@@ -355,6 +358,11 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
           <Dialog.Overlay className="nfc-v2-dialog-overlay nfc-cloud-copy-overlay" />
           <Dialog.Content className="nfc-v2-dialog nfc-cloud-copy-dialog" data-copy-step={copyStep}
             aria-busy={dialogBusy || undefined}
+            onOpenAutoFocus={event => {
+              if (provider !== 'pikpak' || !reviewHeading.current) return;
+              event.preventDefault();
+              reviewHeading.current.focus({ preventScroll: true });
+            }}
             onEscapeKeyDown={event => {
               if (dialogBusy || copyStep === 'target') event.preventDefault();
               if (!dialogBusy && copyStep === 'target') showCopyStep('review');
@@ -374,7 +382,7 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
               <div className="nfc-cloud-copy-title">
                 <span aria-hidden="true"><ConsoleIcon name="arrow-down" size={19} /></span>
                 <div>
-                  <Dialog.Title>复制到 NAS</Dialog.Title>
+                  <Dialog.Title ref={reviewHeading} tabIndex={-1}>复制到 NAS</Dialog.Title>
                   <Dialog.Description>{reviewSource}</Dialog.Description>
                 </div>
               </div>
@@ -404,6 +412,9 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
                   <span>{firstReviewed.name}{firstReviewed.kind === 'directory' ? '/' : ''}</span>
                   {reviewEntries.length > 1 && <small>等 {reviewEntries.length} 项</small>}</strong>}
               </div>
+              {provider === 'pikpak' && <div className="pp-projection">
+                <ConsoleIcon name="check" size={14} />仅下载到 NAS，云端原件保持不变。同名文件将跳过。
+              </div>}
               <section role="group" aria-label="NAS 存放位置" className="nfc-cloud-copy-location">
                 <div><small>NAS 目标目录</small><code id="nfc-cloud-copy-destination">{destination}</code></div>
                 <ConsoleButton ref={targetButton} size="sm" className="nfc-cloud-copy-target" disabled={start.isPending}
@@ -412,7 +423,7 @@ export function CloudBrowser({ provider, name, localRoot, writable, sourceTabs, 
               </section>
               {destination && !insideRoot ? <p role="alert" className="nfc-cloud-files-error">请选择 {localRoot} 内的目录。</p> :
                 <CloudCopyProjection key={JSON.stringify([provider, remote, path, reviewEntries.map(entry => [entry.kind, entry.name])])}
-                  provider={provider} remote={remote} path={path} entries={reviewEntries} destination={destination}
+                  provider={provider} remote={remote} pik={pik} path={path} entries={reviewEntries} destination={destination}
                   enabled={copyOpen && canBrowse && copyStep === 'review'} previousDestination={previousDestination} />}
             </div>
             <footer className="nfc-cloud-copy-actions" hidden={copyStep !== 'review'}>

@@ -3,18 +3,99 @@ import test from 'node:test';
 
 import { cloudFilesApi, type CloudTransfer, type CloudTransferFile } from '../src/api/cloudFiles';
 import { getStructuredApiError } from '../src/api/errors';
-import { cloudSubmissionRejected, displaySpeed, estimateOpenListSpeed, formatCloudSubmission, latestTransferSnapshot,
-  nativeTransferPage, observeCloudReceipt, presentCloudReceipt } from '../src/pages/CloudFiles/presentation';
+import { activationUrl, pikpakApi } from '../src/api/pikpak';
+import { chooseCloudProvider, cloudSubmissionRejected, displaySpeed, estimateOpenListSpeed, formatCloudSubmission, latestTransferSnapshot,
+  nativeTransferPage, observeCloudReceipt, presentCloudReceipt, providerLabel } from '../src/pages/CloudFiles/presentation';
 
 import { observeTransferDetailSpeed, observeTransferSpeeds, transferSpeedWindow } from '../src/pages/CloudFiles/transferSpeedHistory';
 
 const jobId = 'rclone.example-instance.90071992547409933';
+
+test('QR and same-device authorization accept only the official read-only activation page', () => {
+  const valid = 'https://mypikpak.com/drive/activate?client_id=example&scope=files%3Aread';
+  assert.equal(activationUrl(valid), valid);
+  for (const url of [valid.replace('https:', 'http:'), valid.replace('read', 'manage'),
+    valid.replace('mypikpak.com', 'mypikpak.com.example.invalid'), valid + '&scope=files:read',
+    valid + '&redirect=https://example.invalid', valid + '#personal', 'javascript:void(0)']) {
+    assert.equal(activationUrl(url), '');
+  }
+});
+
+test('authorization uses private POST bodies for flow and connection references', async t => {
+  const calls: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push([url, init.method, init.body && JSON.parse(String(init.body))]);
+    return Response.json({ status: 'start', proxy: 'WARP' });
+  });
+  await pikpakApi.status();
+  await pikpakApi.begin();
+  await pikpakApi.poll('flow');
+  await pikpakApi.cancel('flow');
+  await pikpakApi.disconnect('connection');
+  const base = '/api/cloud-files/pikpak/authorization';
+  assert.deepEqual(calls, [
+    [base, 'GET', undefined], [base + '/start', 'POST', undefined],
+    [base + '/poll', 'POST', { flow_id: 'flow' }], [base + '/cancel', 'POST', { flow_id: 'flow' }],
+    [base + '/disconnect', 'POST', { connection_id: 'connection' }],
+  ]);
+});
 const cloudTransfer: CloudTransfer = {
   id: jobId, provider: 'rclone', remote: 'PikPak', path: '相册', destination: '/data/Download',
   names: ['片段 01.mp4', '片段 02.mp4'], status: 'queued', progress: null, speed: null,
   error: null, created_at: '', native_ids: ['90071992547409933', '90071992547409934'], files: [],
   can_cancel: true, can_delete: false,
 };
+
+test('PikPak is a separate enabled source and a removed preference falls back to a configured source', () => {
+  const configured = { openlist: { enabled: true }, rclone: { enabled: true }, enabled: true, writable: true, local_root: '/data' };
+  assert.equal(chooseCloudProvider(configured, 'pikpak'), 'openlist');
+  const all = { ...configured, pikpak: { enabled: true } };
+  assert.equal(chooseCloudProvider(all, null), 'pikpak');
+  assert.equal(chooseCloudProvider(all, 'rclone'), 'rclone');
+  assert.equal(chooseCloudProvider({ ...all, pikpak: { enabled: false } }, 'pikpak'), 'openlist');
+  assert.equal(chooseCloudProvider({ ...all, openlist: { enabled: false } }, 'openlist'), 'pikpak');
+  assert.equal(providerLabel.pikpak, 'PikPak');
+  assert.equal(nativeTransferPage('pikpak', 'https://nas.invalid/'), undefined);
+});
+
+test('PikPak binds listing and copying to the current connection and retry only addresses a transfer', async t => {
+  const calls: { url: URL; method?: string; body?: unknown }[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    calls.push({ url: new URL(input, 'https://nas.invalid'), method: init?.method,
+      body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    return Response.json({ id: 'pikpak.90071992547409939' });
+  });
+  const batch = { provider: 'pikpak' as const, path: '相册/影像 + 备份', connection_id: '90071992547409935',
+    names: ['第一集.mp4', '第二集.mp4'], destination: '/data/下载' };
+  await cloudFilesApi.entries('pikpak', undefined, batch.path, batch.connection_id);
+  await cloudFilesApi.start(batch);
+  await cloudFilesApi.retry('pikpak.90071992547409937');
+  assert.equal(calls[0].url.searchParams.get('provider'), 'pikpak');
+  assert.equal(calls[0].url.searchParams.get('path'), batch.path);
+  assert.equal(calls[0].url.searchParams.get('connection_id'), batch.connection_id);
+  assert.equal(calls[0].url.searchParams.has('remote'), false);
+  assert.deepEqual(calls[1].body, batch);
+  assert.equal(calls[2].url.pathname, '/api/cloud-files/transfers/pikpak.90071992547409937/retry');
+  assert.equal(calls[2].body, undefined);
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'POST', 'POST']);
+});
+
+test('PikPak preparation, failure and skips remain visible even when file rows arrive later', () => {
+  const receipt = { ...cloudTransfer, provider: 'pikpak' as const, remote: null, id: 'pikpak.304',
+    native_ids: ['304'], submitted_count: 1, skipped_names: ['同名.txt'] };
+  const queued = presentCloudReceipt(receipt, new Map(), receipt.destination);
+  assert.equal(queued.title, '正在获取下载链接');
+  assert.match(queued.description!, /PikPak/);
+  assert.equal(queued.skipped, '已跳过 1 个已有文件');
+  const completed = { ...receipt, status: 'completed' as const, skipped_names: ['同名.txt', '相册/同名.jpg'],
+    completion_statistics: { files: 3, bytes: 4096 }, destination_directory: receipt.destination };
+  const current = (transfer: CloudTransfer) => presentCloudReceipt(receipt,
+    observeCloudReceipt(receipt, new Map(), [{ transfer, at: 1000 }]), receipt.destination);
+  assert.equal(current(completed).skipped, '已跳过 2 个已有文件');
+  assert.equal(current(completed).description, '已复制 3 个文件 · 4.00 KB');
+  const failed = { ...receipt, status: 'failed' as const, error: '获取下载链接超时', can_retry: true };
+  assert.equal(current(failed).description, '获取下载链接超时');
+});
 
 test('the native file API preserves a multi-select with provider names and task IDs intact', async context => {
   const calls: { url: URL; method: string | undefined; body: unknown }[] = [];
@@ -129,6 +210,7 @@ test('only a known pre-submit copy failure permits the same selection to be retr
   }, { status: 502 }));
   await assert.rejects(cloudFilesApi.start(cloudTransfer), error => cloudSubmissionRejected(getStructuredApiError(error)));
   assert.equal(cloudSubmissionRejected({ status: 409, message: '目标冲突' }), true);
+  assert.equal(cloudSubmissionRejected({ status: 502, code: 'PIKPAK_NETWORK', message: '读取来源失败' }), true);
   assert.equal(cloudSubmissionRejected({ status: 502, message: '无法确认' }), false);
   assert.equal(cloudSubmissionRejected({ status: 503, message: '反向代理暂不可用' }), false);
   assert.equal(cloudSubmissionRejected({ status: 0, message: '网络断开' }), false);

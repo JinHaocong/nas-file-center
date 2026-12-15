@@ -1,0 +1,872 @@
+.nfc-cloud-files-page .nfc-cloud-files-layout:where([data-pik]) .nfc-cloud-provider-control {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.nfc-cloud-provider-control[data-provider='pikpak'] {
+  --cloud-provider-index: 2;
+}
+.nfc-cloud-files-layout[data-pik] {
+  --pp-soft: color-mix(in srgb, var(--nfc-tint-soft) 62%, var(--studio-paper));
+  --pp-dim: var(--tool-muted);
+  --pp-line: var(--tool-border);
+}
+[data-pikpak-active] .pp-account .nfc-console-button-label,
+.pp-passive,
+.pp-lock,
+.pp-main .nfc-console-button-label,
+.pp-qr > span,
+.pp-clock,
+.pp-faq button,
+.pp-buttons > span,
+.pp-modal-inner dd,
+.pp-projection,
+.pp-preparing {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+[data-pikpak-active] .pp-account {
+  color: var(--nfc-tint);
+  padding-inline: 9px;
+}
+.pp-account span span {
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  color: var(--pp-dim);
+  border-left: 1px solid var(--pp-line);
+  padding-left: 8px;
+}
+.pp-account i,
+.pp-passive i,
+.pp-modal-inner i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 100%;
+  background: #2e9466;
+}
+.pp-passive {
+  font-size: 12px;
+  color: var(--pp-dim);
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+.pp-passive i {
+  background: currentColor;
+  opacity: 0.7;
+}
+.pp-passive,
+.pp-account {
+  position: relative;
+  margin-right: 4px;
+}
+.pp-passive::after,
+.pp-account::after {
+  content: '';
+  position: absolute;
+  right: -6px;
+  width: 1px;
+  height: 15px;
+  top: calc(50% - 7px);
+  background: var(--pp-line);
+}
+.pp-center {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+  align-items: flex-start;
+  padding: 26px 26px 48px;
+  container-type: inline-size;
+}
+.pp-welcome,
+.pp-guide {
+  margin: auto;
+  color: var(--studio-ink);
+}
+.pp-welcome {
+  width: min(100%, 416px);
+  text-align: center;
+  padding-bottom: 32px;
+}
+.pp-center :is(h2, h3, ol, p) {
+  margin: 0;
+  padding: 0;
+}
+.pp-center h2 {
+  font-size: 23px;
+  letter-spacing: -0.035em;
+  line-height: 1.35;
+  font-weight: 710;
+  outline: none;
+}
+.pp-center p,
+.pp-modal-inner p {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--pp-dim, var(--tool-muted, var(--nfc-text-muted)));
+}
+.pp-welcome p,
+.pp-heading p {
+  margin-top: 8px;
+  font-size: 14px;
+}
+.pp-art {
+  width: min(260px, 84%);
+  color: var(--nfc-tint);
+  display: block;
+  margin: 0 auto 20px;
+}
+.pp-center .pp-main {
+  margin-top: 24px;
+  min-width: 146px;
+  min-height: 40px;
+}
+.pp-main .nfc-console-button-label {
+  gap: 10px;
+}
+.pp-lock {
+  justify-content: center;
+  font-size: 12px;
+  color: var(--pp-dim);
+  margin-top: 20px;
+}
+.pp-lock svg,
+.pp-faq button > svg:first-child {
+  color: var(--nfc-tint);
+}
+.pp-guide {
+  width: min(700px, 100%);
+}
+.pp-heading,
+.pp-buttons,
+.pp-inline,
+.pp-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pp-heading {
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 24px;
+}
+.pp-clock {
+  font:
+    600 13px/1.4 ui-monospace,
+    monospace;
+  color: var(--nfc-tint);
+  padding: 6px 10px;
+  background: var(--pp-soft);
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.pp-clock[data-warn='true'] {
+  background: var(--studio-warn-soft);
+  color: var(--studio-warn-ink);
+}
+.pp-instructions {
+  display: grid;
+  grid-template-columns: 222px 1fr;
+  gap: 34px;
+  align-items: stretch;
+}
+.pp-qr {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 13px;
+  background: var(--cloud-section-tint);
+  border: 1px solid var(--pp-line);
+  border-radius: 14px;
+  padding: 22px 10px;
+}
+.pp-qr > div {
+  background: white;
+  border: 1px solid #e1e6de;
+  border-radius: 10px;
+  padding: 10px;
+  display: grid;
+  place-items: center;
+}
+.pp-qr span {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--nfc-tint);
+}
+.pp-qr small {
+  font-size: 12px;
+  color: var(--pp-dim);
+  margin-top: -9px;
+}
+.pp-instructions ol {
+  counter-reset: steps;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 22px;
+  padding-block: 6px;
+}
+.pp-instructions li {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 12px;
+  position: relative;
+  counter-increment: steps;
+}
+.pp-instructions li:before {
+  content: counter(steps);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--nfc-tint);
+  background: var(--nfc-tint-soft);
+  font-size: 13px;
+  font-weight: 700;
+}
+.pp-instructions li:not(:last-child):after {
+  position: absolute;
+  content: '';
+  top: 32px;
+  bottom: -16px;
+  left: 12px;
+  border-left: 1px dashed var(--nfc-tint-line);
+}
+.pp-instructions h3 {
+  font-size: 15px;
+  font-weight: 670;
+  line-height: 26px;
+  color: var(--studio-ink);
+}
+.pp-instructions p {
+  margin-top: 2px;
+}
+.pp-instructions b {
+  color: var(--studio-ink);
+  font-weight: 590;
+}
+.pp-code {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--nfc-tint-line);
+  border-radius: 9px;
+  background: var(--pp-soft);
+  margin-top: 12px;
+  padding: 6px 5px 6px 14px;
+  justify-content: space-between;
+}
+.pp-code code {
+  flex-wrap: wrap;
+  min-width: 0;
+  letter-spacing: 0.05em;
+  font:
+    650 16px/1.4 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  display: flex;
+  gap: 10px;
+  color: var(--nfc-tint);
+  user-select: all;
+}
+.pp-code .nfc-console-button {
+  padding-inline: 7px;
+  gap: 5px;
+}
+.pp-buttons {
+  padding: 19px 0 16px;
+  margin-top: 24px;
+  border-top: 1px solid var(--pp-line);
+}
+.pp-buttons > span {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--pp-dim);
+}
+.pp-buttons > span svg {
+  color: var(--nfc-tint);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pp-buttons > span svg {
+    animation: pp-turn 1.7s linear infinite;
+  }
+}
+@keyframes pp-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.pp-faq button {
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--pp-dim);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.pp-faq button:hover,
+.pp-faq button[aria-expanded='true'] {
+  color: var(--nfc-tint);
+}
+.pp-faq button[aria-expanded='true'] svg:last-child {
+  transform: rotate(180deg);
+}
+.pp-faq > div {
+  margin-top: 9px;
+  background: var(--cloud-section-tint);
+  padding: 10px 14px;
+  border-radius: 8px;
+  color: var(--pp-dim);
+  line-height: 1.7;
+  font-size: 12px;
+}
+.pp-faq > div button {
+  display: inline-flex;
+  color: var(--nfc-tint);
+  font-weight: 600;
+}
+.pp-inline {
+  justify-content: center;
+  margin-top: 22px;
+}
+.pp-alert {
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  margin: 0 auto 18px;
+  background: var(--studio-warn-soft);
+  color: var(--studio-warn-ink);
+}
+.pp-modal-inner {
+  overflow: auto;
+  padding: 8px 22px 19px;
+  color: var(--studio-ink);
+}
+.pp-modal-inner dl {
+  padding: 0;
+  margin: 0;
+}
+.pp-modal-inner dl div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  font-size: 13px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--studio-line);
+}
+.pp-modal-inner dl div:last-child {
+  border-bottom: 0;
+}
+.pp-modal-inner dt {
+  flex: none;
+}
+.pp-modal-inner dt,
+.pp-modal-inner p {
+  color: var(--studio-muted, var(--nfc-text-muted));
+}
+.pp-modal-inner dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+  min-width: 0;
+  font-weight: 600;
+}
+.pp-modal-inner p {
+  margin: 12px 0 0;
+  background: var(--studio-soft);
+  padding: 11px 13px;
+  border-radius: 8px;
+  line-height: 1.7;
+  font-size: 12px;
+}
+.pp-modal-actions {
+  flex: none;
+  justify-content: flex-end;
+  padding: 14px 20px;
+  border-top: 1px solid var(--studio-line);
+}
+.pp-modal-actions .pp-red {
+  margin-right: auto;
+  color: var(--studio-danger-ink);
+}
+.pp-projection {
+  font-size: 12px;
+  color: var(--nfc-tint);
+}
+.pp-projection svg {
+  flex: none;
+}
+.pp-preparing {
+  gap: 10px;
+  background: var(--studio-soft);
+  padding: 14px;
+  color: var(--nfc-tint);
+  border-radius: 9px;
+  margin: 6px 0;
+}
+.pp-preparing :is(strong, span) {
+  display: block;
+  font-size: 12px;
+}
+.pp-preparing span {
+  color: var(--tool-muted);
+  margin-top: 4px;
+}
+.pp-narrow {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pp-welcome,
+  .pp-guide {
+    animation: pp-fade 0.16s ease-out both;
+  }
+}
+@keyframes pp-fade {
+  from {
+    opacity: 0.1;
+    transform: translateY(4px);
+  }
+}
+@media (max-width: 860px) {
+  .nfc-cloud-files-layout[data-pik='connect'] .pp-center {
+    min-height: calc(100dvh - 288px);
+    padding: 20px 17px 24px;
+  }
+  [data-pikpak-active]
+    .nfc-cloud-files-layout[data-pik][data-transfers-open='true']
+    .nfc-cloud-files-sources {
+    display: none;
+  }
+  [data-pikpak-active]
+    .nfc-cloud-files-layout[data-pik][data-transfers-open='true']
+    .nfc-cloud-transfer-scroll {
+    max-height: calc(100dvh - 295px);
+  }
+  [data-pikpak-active]
+    .nfc-cloud-files-layout[data-pik][data-transfers-open='true']
+    .nfc-cloud-files-ledger {
+    border-top: 0;
+    border-radius: inherit;
+  }
+  [data-pikpak-active] .nfc-cloud-files-layout .nfc-cloud-files-list-area {
+    max-height: calc(100dvh - 396px);
+  }
+}
+@media (max-width: 620px) {
+  [data-pikpak-active] .nfc-cloud-provider-switch {
+    gap: 6px;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    padding-inline: 9px;
+  }
+  [data-pikpak-active] .nfc-cloud-provider-control .nfc-console-button {
+    padding: 4px 6px;
+    min-width: 0;
+    min-height: 30px;
+    font-size: 12px;
+  }
+  .pp-account::after,
+  .pp-passive::after,
+  .pp-passive,
+  .pp-account span span,
+  [data-pikpak-active] .pp-account .nfc-console-button-label svg {
+    display: none;
+  }
+  [data-pikpak-active] .nfc-cloud-source-actions {
+    flex-wrap: nowrap;
+    gap: 0;
+  }
+  [data-pikpak-active] .pp-account {
+    margin: 0;
+    padding: 0 3px;
+    min-width: auto;
+    font-size: 11px;
+  }
+  [data-pikpak-active] .pp-account .nfc-console-button-label {
+    gap: 4px;
+  }
+  [data-pikpak-active] .nfc-cloud-transfer-trigger {
+    padding-inline: 6px;
+    min-width: 30px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-header .nfc-page-actions a {
+    font-size: 11px;
+  }
+  .pp-modal-inner {
+    padding: 8px 16px 16px;
+  }
+  .pp-welcome p {
+    font-size: 13px;
+  }
+  .pp-lock {
+    font-size: 11.5px;
+    gap: 4px;
+  }
+}
+@container (max-width:640px) {
+  .pp-center .pp-qr,
+  .pp-wide {
+    display: none;
+  }
+  .pp-narrow {
+    display: inline;
+  }
+  .pp-instructions {
+    display: block;
+  }
+  .pp-guide .pp-heading {
+    position: relative;
+    display: block;
+    margin: 0 0 12px;
+  }
+  .pp-guide .pp-heading h2 {
+    font-size: 20px;
+  }
+  .pp-heading p {
+    font-size: 12px;
+    max-width: 100%;
+    margin-top: 8px;
+  }
+  .pp-guide .pp-clock {
+    position: absolute;
+    right: 0;
+    top: 0;
+    font-size: 12px;
+    padding: 4px 7px;
+    gap: 4px;
+  }
+  .pp-instructions ol {
+    gap: 13px;
+  }
+  .pp-instructions li {
+    grid-template-columns: 22px 1fr;
+    gap: 9px;
+  }
+  .pp-instructions li:before {
+    width: 22px;
+    height: 22px;
+    font-size: 12px;
+  }
+  .pp-instructions li:not(:last-child):after {
+    left: 10px;
+    top: 26px;
+    bottom: -9px;
+  }
+  .pp-instructions p {
+    font-size: 12px;
+  }
+  .pp-instructions h3 {
+    font-size: 14px;
+    line-height: 22px;
+  }
+  .pp-code {
+    padding: 5px 4px 5px 8px;
+    margin: 8px 0 0 -31px;
+    gap: 0;
+  }
+  .pp-code code {
+    font-size: clamp(12px, 3.45vw, 15px);
+    gap: 6px;
+  }
+  .pp-code .nfc-console-button {
+    min-width: 30px;
+    padding-inline: 6px;
+  }
+  .pp-code .nfc-console-button-label {
+    font-size: 12px;
+  }
+  .pp-buttons {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 7px;
+    padding: 12px 0 5px;
+    margin-top: 12px;
+  }
+  .pp-buttons .nfc-console-button-primary {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    min-height: 42px;
+  }
+  .pp-buttons > span {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .pp-buttons .nfc-console-button-ghost {
+    grid-column: 2;
+    grid-row: 2;
+    min-height: 32px;
+  }
+  .pp-faq button {
+    font-size: 11.5px;
+  }
+}
+.nfc-cloud-files-page .nfc-cloud-files-layout:where([data-pik]) .nfc-cloud-provider-control[data-provider]::before {
+  inline-size: calc((100% - 4px) / 3);
+}
+
+[data-pikpak-active] .pp-guide-trigger {
+  font-size: 13px;
+}
+.pp-manual h3 {
+  font-size: 14px;
+  margin: 14px 0 4px;
+  color: var(--studio-ink);
+}
+.pp-manual p {
+  padding: 0 0 0 23px;
+  margin: 0;
+  background: none;
+  font-size: 13px;
+}
+.pp-manual > div {
+  padding: 12px;
+  margin: 18px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--nfc-tint);
+  border-radius: 9px;
+  background: var(--nfc-tint-soft);
+}
+.pp-code {
+  isolation: isolate;
+}
+@media (min-width: 861px) {
+  [data-pikpak-active] .nfc-cloud-files-layout[data-browser-ready='true'] {
+    height: clamp(430px, calc(100dvh - 172px), 850px);
+  }
+}
+@media (max-width: 767px) {
+  .nfc-studio .nfc-app-main [data-pikpak-active] > .nfc-cloud-files-header {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    min-height: 36px;
+  }
+  .nfc-studio
+    .nfc-app-main
+    [data-pikpak-active]
+    > .nfc-cloud-files-header
+    .nfc-page-header-copy {
+    width: auto;
+    flex: 1;
+    text-align: left;
+    display: block;
+  }
+  [data-pikpak-active] .nfc-cloud-files-header .nfc-page-title {
+    text-align: left;
+    font-size: 22px;
+  }
+  [data-pikpak-active] > .nfc-cloud-files-header .nfc-page-actions {
+    width: auto;
+    flex: none;
+    justify-content: flex-end;
+  }
+  [data-pikpak-active] .pp-guide-trigger {
+    font-size: 12px;
+    padding-inline: 6px;
+    min-height: 40px;
+  }
+  .nfc-studio .nfc-app-main .nfc-tool-workspace[data-pikpak-active] {
+    --tool-space: 12px;
+    gap: 12px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-layout[data-browser-ready='true'] {
+    height: calc(100dvh - 220px);
+    min-height: 360px;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  [data-pikpak-active] .nfc-cloud-files-layout .nfc-cloud-files-list-area,
+  [data-pikpak-active]
+    .nfc-cloud-files-layout[data-pik][data-transfers-open='true']
+    .nfc-cloud-transfer-scroll {
+    max-height: none;
+    min-height: 0;
+  }
+  .nfc-cloud-files-layout[data-pik='connect'] .pp-center {
+    min-height: 0;
+    padding: 15px 15px 19px;
+  }
+  [data-pikpak-active] .nfc-cloud-transfer-trigger .nfc-console-button-label {
+    display: none;
+  }
+  [data-pikpak-active] .pp-account span span {
+    display: none;
+  }
+  [data-pik] .nfc-cloud-provider-switch .nfc-cloud-transfer-trigger .nfc-console-button-icon {
+    display: inline-flex;
+  }
+  [data-pikpak-active] .nfc-cloud-provider-switch {
+    gap: 4px;
+    min-height: 54px;
+  }
+  [data-pikpak-active] .nfc-cloud-provider-control .nfc-console-button {
+    font-size: 12px;
+    padding-inline: 5px;
+    min-height: 34px;
+  }
+  [data-pikpak-active] .nfc-cloud-provider-switch .nfc-cloud-transfer-trigger {
+    min-height: 38px;
+    min-width: 32px;
+    padding-inline: 5px;
+  }
+  [data-pikpak-active] .nfc-cloud-source-actions {
+    gap: 3px;
+    min-width: 0;
+  }
+  [data-pikpak-active] .nfc-cloud-files-search {
+    gap: 5px;
+    padding-inline: 7px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-search input {
+    font-size: 13px;
+  }
+  [data-pikpak-active] .nfc-cloud-transfer-scroll {
+    flex: 1;
+  }
+  [data-pikpak-active] .nfc-cloud-files-ledger {
+    overflow: hidden;
+  }
+  [data-pikpak-active] .nfc-cloud-copy-notice {
+    margin: 8px;
+    padding: 7px 9px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-toolbar {
+    gap: 2px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-crumb :is(button, strong) {
+    font-size: 12px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-tools-actions {
+    flex: 0 1 137px;
+  }
+  .pp-center .pp-guide {
+    margin-block: auto;
+  }
+}
+@media (max-width: 370px) {
+  [data-pikpak-active] .nfc-cloud-provider-control .nfc-console-button {
+    font-size: 11px;
+    padding-inline: 4px;
+  }
+  [data-pikpak-active] .pp-account .nfc-console-button-label i {
+    display: none;
+  }
+  .pp-code .nfc-console-button .nfc-console-button-label {
+    display: none;
+  }
+}
+[data-pikpak-active] .nfc-cloud-transfer-row > .nfc-cloud-files-error,
+[data-pikpak-active] .nfc-cloud-transfer-details > p {
+  font-size: 12px;
+  line-height: 1.6;
+}
+[data-pikpak-active] .nfc-cloud-transfer-actions {
+  gap: 5px;
+}
+[data-pikpak-active]
+  .nfc-cloud-transfer-actions
+  > .nfc-console-button:not(.nfc-console-button-primary) {
+  padding-inline: 6px;
+}
+[data-pikpak-active] .nfc-cloud-files-ledger {
+  overflow: hidden;
+}
+[data-pikpak-active] .nfc-cloud-transfer-files small.nfc-cloud-files-error {
+  font-size: 12px;
+}
+[data-pikpak-active] .nfc-cloud-speed-graph {
+  grid-template-columns: 43px 1fr;
+}
+@media (max-width: 760px) {
+  [data-pikpak-active] .nfc-cloud-transfer-details {
+    gap: 6px;
+  }
+  [data-pikpak-active] .nfc-cloud-transfer-files > li {
+    padding: 6px 0;
+  }
+  [data-pikpak-active] .nfc-cloud-speed-graph {
+    grid-template-rows: 58px auto;
+    margin-top: 6px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-search {
+    min-width: 0;
+  }
+  [data-pikpak-active] .nfc-cloud-files-tools-actions {
+    flex-basis: 151px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-tools-actions > .nfc-console-button {
+    min-width: 36px;
+    max-width: 36px;
+    padding: 0;
+  }
+  [data-pikpak-active] .nfc-cloud-files-search input {
+    width: 100%;
+    font-size: 13px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-crumb {
+    flex-basis: 110px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-crumb :is(button, strong) {
+    padding: 2px;
+    gap: 3px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-tools-actions {
+    gap: 2px;
+  }
+  [data-pikpak-active] .nfc-cloud-transfer-actions .nfc-console-button {
+    padding-inline: 6px;
+  }
+}
+@container (max-width:640px) {
+  .pp-instructions li:first-child:after {
+    display: none;
+  }
+}
+@media (max-width: 370px) {
+  [data-pikpak-active] .nfc-cloud-files-tools-actions {
+    flex-basis: 116px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-search svg {
+    display: none;
+  }
+  [data-pikpak-active] .nfc-cloud-files-crumb {
+    flex-basis: 92px;
+  }
+  [data-pikpak-active] .nfc-cloud-files-crumb button svg {
+    display: none;
+  }
+  [data-pikpak-active] .nfc-cloud-provider-switch {
+    padding-inline: 6px;
+  }
+  [data-pikpak-active] .nfc-cloud-provider-control .nfc-console-button {
+    min-width: 0;
+    padding-inline: 3px;
+  }
+}
+
+.nfc-cloud-copy-dialog .nfc-cloud-copy-title h2[tabindex='-1']:focus {
+  outline: none;
+}
+
+.pp-preparing > svg {
+  flex: none;
+}
+.pp-code .nfc-console-button {
+  flex: none;
+}
+.pp-modal .nfc-v2-dialog-close {
+  flex: none;
+}
