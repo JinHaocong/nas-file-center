@@ -74,8 +74,8 @@ describe('Stage 5E-L terminal-history modal native control and single-flight saf
     for (const token of [
       'tasksApi.clearTaskHistory(statuses)',
       'selectedStatuses.length === 0',
-      'Task Logs', 'Audit 审计记录', '可安全回收的智能整理报告会排队清理',
-      '包括其他分页和任务类型',
+      '删除结果、复核选择、计划及日志', '审计记录会保留', '可回收的整理报告会排队清理',
+      '清理所有分页中符合所选状态的任务',
       'queryClient.invalidateQueries',
     ]) assert.ok(tasks.includes(token), token);
     for (const token of [

@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { MediaCleanupFeedback, OrganizerReportCleanupFeedback, TaskStatus } from '../../types/task';
+import type { MediaCleanupFeedback, MediaCleanupOptions, OrganizerReportCleanupFeedback, TaskStatus } from '../../types/task';
 
 export interface TaskDeleteAvailability {
   enabled: boolean;
@@ -20,11 +20,18 @@ export function isMediaDedupeTask(kind: string) {
 }
 
 /** The job count already includes both the scan and its executions. */
-export function formatMediaCleanupFeedback(result?: MediaCleanupFeedback): string {
+export function formatMediaCleanupFeedback(result?: MediaCleanupFeedback, options?: MediaCleanupOptions): string {
   if (!result) return '';
   const messages: string[] = [];
   if (result.scan_count) messages.push(`已清理 ${result.scan_count} 次媒体去重的 ${result.job_count} 个任务`);
   if (result.fingerprint_count) messages.push(`移除 ${result.fingerprint_count.toLocaleString()} 条指纹`);
+  if (result.ignore_count) messages.push(`移除 ${result.ignore_count.toLocaleString()} 条忽略记录`);
+  if (options && result.scan_count) {
+    const retained = [];
+    if (!options.clear_media_cache && !result.fingerprint_count) retained.push('扫描缓存');
+    if (!options.clear_media_ignores && !result.ignore_count) retained.push('忽略记录');
+    if (retained.length) messages.push('已保留' + retained.join('和'));
+  }
   if (result.skipped_count) messages.push(`跳过 ${result.skipped_count} 次状态不符或待核对的媒体去重`);
   return messages.join('，');
 }

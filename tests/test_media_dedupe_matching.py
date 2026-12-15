@@ -128,7 +128,7 @@ def test_animation_uses_later_frames_and_timing(tmp_path):
     assert compare_pair(a, _item(tmp_path / "cover.png")) is None
 
 
-def test_direct_matches_only_and_weakest_group_level(monkeypatch):
+def test_group_includes_secondary_matches_without_inheriting_unmatched_pairs(monkeypatch):
     items = [{"id": str(i), "kind": "image", "side": "incoming", "fp": {}} for i in range(4)]
 
     def pair(a, b):
@@ -139,7 +139,10 @@ def test_direct_matches_only_and_weakest_group_level(monkeypatch):
 
     monkeypatch.setattr(matching, "compare_pair", pair)
     group, = find_groups(items, compare=False, checkpoint=_check)
-    assert [i["id"] for i in group["members"]] == ["0", "1", "3"]
+    assert [i["id"] for i in group["members"]] == ["0", "1", "2", "3"]
+    edges = {(pair["left_id"], pair["right_id"]) for pair in group["pairs"]}
+    assert ("0", "2") not in edges
+    assert ("1", "2") in edges and ("2", "3") in edges
     assert group["level"] == "possible"
 
 

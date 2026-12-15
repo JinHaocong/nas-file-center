@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -140,18 +141,23 @@ def create_draft(request: Request, scan_id: ScanId):
         return plans.draft_plan(service.SessionLocal, service.settings, scan_id)
 
 
-@router.post("/{scan_id}/plan/freeze")
-def freeze_draft(request: Request, scan_id: ScanId, payload: FrozenPlan):
+def _freeze(request: Request, scan_id: ScanId, payload: FrozenPlan, *, recheck: bool):
     service = request.app.state.service
     with _errors():
-        return plans.freeze_plan(service.SessionLocal, service.settings, scan_id, payload.plan_id)
+        try:
+            return plans.freeze_plan(service.SessionLocal, service.settings, scan_id, payload.plan_id, recheck=recheck)
+        except plans.StaleMediaError as exc:
+            return JSONResponse(status_code=409, content={"error": {"code": "MEDIA_DEDUPE_STALE", "message": str(exc)}})
+
+
+@router.post("/{scan_id}/plan/freeze")
+def freeze_draft(request: Request, scan_id: ScanId, payload: FrozenPlan):
+    return _freeze(request, scan_id, payload, recheck=False)
 
 
 @router.post("/{scan_id}/plan/recheck")
 def recheck_frozen(request: Request, scan_id: ScanId, payload: FrozenPlan):
-    service = request.app.state.service
-    with _errors():
-        return plans.freeze_plan(service.SessionLocal, service.settings, scan_id, payload.plan_id, recheck=True)
+    return _freeze(request, scan_id, payload, recheck=True)
 
 
 @router.post("/{scan_id}/plan/execute")

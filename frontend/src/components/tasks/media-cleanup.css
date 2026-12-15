@@ -1,0 +1,107 @@
+.nfc-media-cleanup-scope {
+  display: grid;
+  gap: 5px;
+  padding-block-end: 15px;
+  margin-block-end: 15px;
+  border-block-end: 1px solid var(--studio-line);
+}
+
+.nfc-media-cleanup-scope strong { color: var(--studio-ink); }
+
+.nfc-media-cleanup {
+  display: grid;
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  gap: 7px;
+  text-align: start;
+}
+
+.nfc-media-cleanup legend {
+  padding: 0;
+  margin-block-end: 9px;
+  color: var(--studio-ink);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 680;
+}
+
+.nfc-media-cleanup label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--studio-line);
+  border-radius: 9px;
+  background: var(--studio-paper);
+  color: var(--studio-ink);
+  font-size: 13px;
+  font-weight: 620;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.nfc-media-cleanup input[type=checkbox] {
+  flex: none;
+  margin-block-start: 2px;
+  margin-inline: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--studio-danger-ink);
+}
+
+.nfc-task-history-cleanup-modal .nfc-v2-history-statuses input[type=checkbox] {
+  accent-color: var(--nfc-tint);
+}
+
+.nfc-media-cleanup label small {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--studio-muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.nfc-media-cleanup label:has(input:checked) {
+  border-color: color-mix(in srgb, var(--studio-danger-ink) 30%, var(--studio-line));
+  background: var(--studio-danger-soft);
+  color: var(--studio-danger-ink);
+}
+
+.nfc-media-cleanup label:has(input:checked) small { color: inherit; }
+
+.nfc-media-cleanup label:has(input:focus-visible) {
+  outline: 2px solid var(--nfc-tint);
+  outline-offset: 2px;
+}
+
+.nfc-media-cleanup:disabled label { opacity: .6; cursor: default; }
+
+@media (hover: hover) {
+  .nfc-media-cleanup label:hover:has(input:not(:disabled):not(:checked)) {
+    border-color: var(--nfc-tint-line);
+    background: var(--studio-soft);
+  }
+}
+
+@media (min-width: 768px) {
+  .nfc-task-history-cleanup-modal.nfc-maintenance-dialog .nfc-v2-history-statuses {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .nfc-task-history-cleanup-modal .nfc-v2-history-statuses label { justify-content: center; }
+}
+
+@media (max-width: 767px) {
+  .nfc-media-cleanup-scope {
+    padding-block-end: 10px;
+    margin-block-end: 10px;
+    gap: 3px;
+  }
+  .nfc-media-cleanup { gap: 5px; }
+  .nfc-media-cleanup label { padding: 8px; gap: 8px; font-size: 12px; }
+  .nfc-media-cleanup legend { margin-block-end: 5px; }
+  .nfc-media-cleanup label small { font-size: 11.5px; }
+}

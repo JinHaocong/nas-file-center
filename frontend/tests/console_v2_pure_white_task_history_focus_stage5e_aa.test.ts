@@ -39,7 +39,8 @@ describe('Pure White Stage 5E-AA Task History controlled dialog focus return', (
       "value: 'completed'", "value: 'failed'", "value: 'cancelled'",
       'onPointerDownOutside={event => event.preventDefault()}',
       'cleanupMutation.isPending || submitting.current) event.preventDefault()',
-      'NAS 媒体文件、Audit 审计记录和活动任务会保留',
+      '媒体文件、隔离区、回收站和还原资料会保留',
+      '审计记录会保留', '关联任务须全部符合所选状态', '待核对的回收任务会跳过',
     ]) assert.ok(modal.includes(token), token);
     assert.ok(modal.indexOf('target.focus({ preventScroll: true });') >
       modal.indexOf("if (target?.isConnected && !target.matches(':disabled')) {"));

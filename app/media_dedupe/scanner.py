@@ -4,14 +4,16 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from functools import lru_cache
+from hashlib import sha256
 from itertools import batched
 from time import monotonic
 
-from sqlalchemy import delete, insert, select, text
+from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.media_dedupe import SCAN_KIND
-from app.media_dedupe.fingerprints import fingerprint
+from app.media_dedupe import SCAN_KIND, matching
+from app.media_dedupe.fingerprint_jobs import FingerprintJobs
+from app.media_dedupe.fingerprints import FINGERPRINT_VERSION, fingerprint
 from app.media_dedupe.inventory import (
     digest,
     discover,
@@ -24,6 +26,7 @@ from app.media_dedupe.models import (
     MediaDedupeFingerprintUse,
     MediaDedupeGroup,
     MediaDedupeIgnore,
+    MediaDedupePairCache,
     MediaDedupeScan,
 )
 from app.media_dedupe.report import report_rows
@@ -52,6 +55,9 @@ class _Progress:
         self.phase = "inventory"
         self.message = "正在检查扫描范围"
         self.current = self.cached = self.skipped = 0
+        self.unreadable = self.shared_decodes = 0
+        self.unpaired = 0
+        self.pair_current = self.pair_total = self.pair_cached = 0
         self.total = job.progress_total or 0
 
     def update(self, phase: str, message: str) -> None:
@@ -65,8 +71,11 @@ class _Progress:
             return
         self.context.checkpoint(
             progress_current=self.current, progress_total=self.total, progress_message=self.message,
-            checkpoint_data={"schema_version": 1, "phase": self.phase,
-                             "cached": self.cached, "skipped": self.skipped},
+            checkpoint_data={
+                "schema_version": 1, "phase": self.phase, "cached": self.cached, "skipped": self.skipped,
+                "pair_current": self.pair_current, "pair_total": self.pair_total, "pair_cached": self.pair_cached,
+                "shared_decodes": self.shared_decodes, "unpaired": self.unpaired, "unreadable": self.unreadable,
+            },
         )
         self.last = now
 
@@ -144,16 +153,14 @@ def _claim_cached(progress, sources):
 def _write_cached(progress, records):
     if not records:
         return
-    stmt = sqlite_insert(MediaDedupeFingerprint)
     with _writer(progress.context) as session:
         keys = [row["path_key"] for row in records]
         # A cache miss at a known path replaces a different revision. Older
         # reports still have snapshots, but cannot use the replacement bytes.
-        session.execute(delete(MediaDedupeFingerprintUse).where(MediaDedupeFingerprintUse.path_key.in_(keys)))
-        session.execute(stmt.on_conflict_do_update(
-            index_elements=[MediaDedupeFingerprint.path_key],
-            set_={"identity": stmt.excluded.identity, "body_json": stmt.excluded.body_json},
-        ), records)
+        # Cascades invalidate every cached pair that used this revision,
+        # including a Live Photo whose motion clip alone was replaced.
+        session.execute(delete(MediaDedupeFingerprint).where(MediaDedupeFingerprint.path_key.in_(keys)))
+        session.execute(insert(MediaDedupeFingerprint), records)
         _link_cached(session, progress, keys)
 
 
@@ -162,11 +169,18 @@ def _markers(sources, progress):
     markers = {}
     for batch in batched(sources, 32):
         progress.checkpoint()
-        missing = {s.path: s for s in batch}
+        missing = {s.path_key: s for s in batch}
         with progress.context.SessionLocal() as session:
-            for source, record in _read_cached(session, batch):
-                markers[source.path] = record["marker"]
-                missing.pop(source.path)
+            # Avoid fetching and deserializing whole audio/video samples twice.
+            table = MediaDedupeFingerprint
+            query = select(table.path_key, table.identity, func.json_extract(table.body_json, "$.marker")).where(
+                table.path_key.in_(missing.keys())
+            )
+            for key, identity, marker in session.execute(query):
+                source = missing[key]
+                if source.identity == identity:
+                    markers[source.path] = marker
+                    missing.pop(key)
         if missing:
             markers.update(live_markers(list(missing.values()), progress.checkpoint))
     return markers
@@ -184,23 +198,23 @@ def _fingerprints(assets, markers, progress):
             return json.loads(row.body_json)["fp"]
 
     items = []
-    for batch in batched(assets, 24):
-        cached = _claim_cached(progress, [s for asset in batch for s in asset])
-        records = []
-        for asset in batch:
-            progress.checkpoint()
-            features = []
-            snapshots = []
-            for source in asset:
-                try:
+    with FingerprintJobs(fingerprint, load, progress.checkpoint) as jobs:
+        for batch in batched(assets, 24):
+            cached = _claim_cached(progress, [s for asset in batch for s in asset])
+            records = []
+            for asset, computed in jobs.results(batch, cached):
+                progress.current += len(asset)
+                if computed is None:
+                    progress.skipped += len(asset)
+                    progress.unreadable += len(asset)
+                    continue
+                features = []
+                snapshots = []
+                for source, (fp, shared) in zip(asset, computed):
                     if source.path in cached:
-                        fp = cached[source.path]
                         progress.cached += 1
                     else:
-                        fp = fingerprint(source.path, source.kind, checkpoint=progress.checkpoint)
-                    if not source.unchanged():
-                        raise ValueError("媒体已变更")
-                    if source.path not in cached:
+                        progress.shared_decodes += int(shared)
                         records.append({
                             "path_key": source.path_key, "identity": source.identity,
                             "body_json": json.dumps({"tracked": True, "marker": markers.get(source.path), "fp": fp},
@@ -208,26 +222,57 @@ def _fingerprints(assets, markers, progress):
                         })
                     features.append(_Features(fp, load, source))
                     snapshots.append(source.snapshot(fp))
-                except (OSError, ValueError, OverflowError):
-                    progress.skipped += len(asset)
-                    break
-            # Flush expensive video samples before starting the next decode. For
-            # still images keep the writes batched to limit SQLite contention.
-            if records and asset[-1].kind == "video":
-                _write_cached(progress, records)
-                records.clear()
-            progress.current += len(asset)
-            if len(features) != len(asset):
-                continue
-            first = asset[0]
-            items.append({
-                "id": digest(snapshots), "path": str(first.path), "side": first.side,
-                "size": sum(s.info.st_size for s in asset), "files": snapshots, "fp": features[0],
-                "kind": "live" if len(asset) == 2 else first.kind,
-                "motion": features[1] if len(asset) == 2 else None,
-            })
-        _write_cached(progress, records)
+                # Save costly video work before polling for the next asset.
+                if records and asset[-1].kind == "video":
+                    _write_cached(progress, records)
+                    records.clear()
+                first = asset[0]
+                items.append({
+                    "id": digest(snapshots), "path": str(first.path), "side": first.side,
+                    "size": sum(s.info.st_size for s in asset), "files": snapshots, "fp": features[0],
+                    "kind": "live" if len(asset) == 2 else first.kind,
+                    "motion": features[1] if len(asset) == 2 else None,
+                })
+            _write_cached(progress, records)
     return items
+
+
+def _pair_key(left: dict, right: dict) -> str:
+    # The two asset IDs cover the complete snapshots, including motion and SHA-256.
+    # Keep direction: a timeline offset is relative to the left version.
+    key = f"{FINGERPRINT_VERSION}/{matching.MATCH_VERSION}/{left['id']}/{right['id']}"
+    return sha256(key.encode("ascii")).hexdigest()
+
+
+def _compare_cached(progress: _Progress, pairs, total: int):
+    """Reuse both positive and negative verdicts. Never hold SQLite while comparing pixels."""
+    progress.pair_total = total
+    progress.checkpoint(force=True)
+    cache = MediaDedupePairCache
+    for batch in batched(pairs, 256):
+        progress.checkpoint()
+        keys = [_pair_key(left, right) for left, right in batch]
+        with progress.context.SessionLocal() as session:
+            hits = dict(session.execute(select(cache.key, cache.result_json).where(cache.key.in_(keys))).all())
+        records = []
+        for key, (left, right) in zip(keys, batch, strict=True):
+            progress.checkpoint()
+            if key in hits:
+                match = json.loads(hits[key]) if hits[key] else None
+                progress.pair_cached += 1
+            else:
+                match = matching.compare_pair(left, right)
+                records.append({
+                    "key": key, "left_path_key": left["fp"].key, "right_path_key": right["fp"].key,
+                    "left_motion_key": left["motion"].key if left.get("motion") else None,
+                    "right_motion_key": right["motion"].key if right.get("motion") else None,
+                    "result_json": json.dumps(match, ensure_ascii=False, separators=(",", ":")) if match else None,
+                })
+            progress.pair_current += 1
+            yield left, right, match
+        if records:
+            with _writer(progress.context) as session:
+                session.execute(sqlite_insert(cache).on_conflict_do_nothing(), records)
 
 
 def _store_rows(progress, rows):
@@ -265,11 +310,13 @@ def scan_media(job: WorkJob, context: JobContext, settings) -> None:
     progress.update("pairing", "正在核对实况照片配对")
     markers = _markers(sources, progress)
     assets, progress.skipped = pair_sources(sources, markers, options["kind"])
+    progress.unpaired = progress.skipped
     progress.total = max(progress.total, sum(len(asset) for asset in assets))
     progress.update("fingerprints", "正在计算图片和视频指纹")
     items = _fingerprints(assets, markers, progress)
     progress.update("matching", "正在比对画面、时间轴和音频")
-    rows = report_rows(job.id, options, items, progress.checkpoint)
+    rows = report_rows(job.id, options, items, progress.checkpoint,
+                       resolve_pairs=lambda pairs, total: _compare_cached(progress, pairs, total))
     _store_rows(progress, rows)
     progress.current = progress.total
     progress.update("completed", "媒体扫描完成")

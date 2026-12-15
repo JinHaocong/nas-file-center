@@ -13,7 +13,7 @@ import time
 import zlib
 from base64 import b64encode
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
@@ -45,6 +45,7 @@ VIDEO_EDGE = 12
 TICKS_PER_SECOND = 10
 AUDIO_BANDS = 24
 _Check = Callable[[], None]
+_ReuseMovie = Callable[[str, Callable[[], dict]], dict]
 
 
 def _identity(info: os.stat_result) -> tuple[int, ...]:
@@ -53,7 +54,21 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def fingerprint(path: Path, kind: str, *, checkpoint: _Check) -> dict:
+def _digest(fd: int, size: int, checkpoint: _Check) -> str:
+    """Only a complete digest can certify identity, including container metadata."""
+    result = sha256()
+    os.lseek(fd, 0, os.SEEK_SET)
+    while size:
+        checkpoint()
+        block = os.read(fd, min(size, 8 * 1024**2))
+        if not block:
+            raise ValueError("媒体文件读取不完整")
+        result.update(block)
+        size -= len(block)
+    return result.hexdigest()
+
+
+def fingerprint(path: Path, kind: str, *, checkpoint: _Check, reuse_movie: _ReuseMovie | None = None) -> dict:
     """Return JSON-safe features after verifying that the source stayed unchanged."""
     suffix = path.suffix.lower()
     if not path.is_absolute() or ".." in path.parts or suffix not in {
@@ -72,20 +87,19 @@ def fingerprint(path: Path, kind: str, *, checkpoint: _Check) -> dict:
                 if identity[2] > _MAX_IMAGE_BYTES:
                     raise ValueError("图片超过解码大小限制")
                 data = _photo(fd, suffix, checkpoint)
+                digest = _digest(fd, identity[2], checkpoint)
             else:
-                data = _movie(fd, suffix, checkpoint)
-            # Sampled features may match after transcoding. Only a full digest
-            # is allowed to certify byte identity, including video containers.
-            digest = sha256()
-            os.lseek(fd, 0, os.SEEK_SET)
-            remaining = identity[2]
-            while remaining:
-                checkpoint()
-                block = os.read(fd, min(remaining, 8 * 1024**2))
-                if not block:
-                    raise ValueError("媒体文件读取不完整")
-                digest.update(block)
-                remaining -= len(block)
+                digest = _digest(fd, identity[2], checkpoint)
+
+                def decode() -> dict:
+                    result = _movie(fd, suffix, checkpoint)
+                    # A racing write must not publish its samples under the pre-write digest.
+                    if _identity(os.fstat(fd)) != identity:
+                        raise ValueError("计算指纹期间文件已变化")
+                    return result
+
+                data = reuse_movie(digest, decode) if reuse_movie else decode()
+                data = {**data, "format": suffix[1:].upper()}
             current = _open_directory_nofollow(path.parent)
             try:
                 if (_identity(os.fstat(fd)) != identity
@@ -93,7 +107,7 @@ def fingerprint(path: Path, kind: str, *, checkpoint: _Check) -> dict:
                     raise ValueError("计算指纹期间文件已变化")
             finally:
                 os.close(current)
-            return {"version": FINGERPRINT_VERSION, "sha256": digest.hexdigest(), **data}
+            return {**data, "version": FINGERPRINT_VERSION, "sha256": digest}
         finally:
             os.close(fd)
     finally:
@@ -236,16 +250,35 @@ def _photo_features(image: Image.Image, checkpoint: _Check) -> dict:
 
 
 def _run(command: list[str], fd: int, checkpoint: _Check, *, limit: int, timeout: float) -> bytes:
-    """Poll and drain a bounded pipe, reaping the process even on cancellation."""
+    output, _ = _run_outputs(command, fd, checkpoint, limit=limit, timeout=timeout)
+    return output
+
+
+def _run_outputs(command: list[str], fd: int, checkpoint: _Check, *, limit: int, timeout: float,
+                 audio: list[str] | None = None, audio_limit: int = 0) -> tuple[bytes, bytes]:
+    """Drain both bounded outputs concurrently so one full pipe cannot stall the other."""
     checkpoint()
     os.lseek(fd, 0, os.SEEK_SET)
     deadline = time.monotonic() + timeout
-    data = bytearray()
-    with subprocess.Popen(command, pass_fds=(fd,), stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+    output, sound = bytearray(), bytearray()
+    with ExitStack() as stack:
+        passed = [fd]
+        if audio:
+            read_fd, write_fd = os.pipe()
+            stack.callback(os.close, read_fd)
+            writer = stack.enter_context(os.fdopen(write_fd, "wb"))
+            passed.append(write_fd)
+            command = [*command, *audio, f"pipe:{write_fd}"]
+        proc = stack.enter_context(subprocess.Popen(
+            command, pass_fds=passed, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ))
         try:
+            if audio:
+                writer.close()
             with selectors.DefaultSelector() as selector:
-                selector.register(proc.stdout, selectors.EVENT_READ)
+                selector.register(proc.stdout, selectors.EVENT_READ, (output, limit))
+                if audio:
+                    selector.register(read_fd, selectors.EVENT_READ, (sound, audio_limit))
                 next_check = time.monotonic() + 0.2
                 while selector.get_map() or proc.poll() is None:
                     now = time.monotonic()
@@ -259,16 +292,18 @@ def _run(command: list[str], fd: int, checkpoint: _Check, *, limit: int, timeout
                             proc.wait(timeout=0.1)
                         except subprocess.TimeoutExpired:
                             pass
-                    elif selector.select(timeout=0.1):
-                        chunk = os.read(proc.stdout.fileno(), min(65536, limit + 1 - len(data)))
+                        continue
+                    for key, _ in selector.select(timeout=0.1):
+                        data, bound = key.data
+                        chunk = os.read(key.fd, min(65536, bound + 1 - len(data)))
                         if not chunk:
-                            selector.unregister(proc.stdout)
+                            selector.unregister(key.fd)
                         data.extend(chunk)
-                        if len(data) > limit:
+                        if len(data) > bound:
                             raise ValueError("媒体解码输出过大")
             if proc.returncode:
                 raise ValueError("无法解析媒体流")
-            return bytes(data)
+            return bytes(output), bytes(sound)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -318,8 +353,12 @@ def _windows(ticks: int) -> list[tuple[int, int]]:
     return [(round((ticks - 24) * i / 4), 24) for i in range(5)]
 
 
-def _video_samples(fd: int, source: list[str], index: int, duration: float, checkpoint: _Check):
+def _movie_samples(fd: int, source: list[str], index: int, audio_index: int | None,
+                   duration: float, checkpoint: _Check):
     frames, times = [], []
+    audio_bins, audio_times = [], []
+    rate = 8000
+    width = rate // TICKS_PER_SECOND
     pixels = VIDEO_EDGE**2 * 3
     for start, count in _windows(math.ceil(duration * TICKS_PER_SECOND)):
         command = [
@@ -328,39 +367,39 @@ def _video_samples(fd: int, source: list[str], index: int, duration: float, chec
             "-vf", f"fps={TICKS_PER_SECOND},scale={VIDEO_EDGE}:{VIDEO_EDGE}:flags=area",
             "-filter_threads", "1", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
         ]
-        raw = _run(command, fd, checkpoint, limit=count * pixels, timeout=15)
+        # Keep the original stream-specific output bounds. A short audio track
+        # must not truncate video samples, or vice versa.
+        audio_args = [
+            "-map", f"0:{audio_index}", "-vn", "-sn", "-dn", "-t", str(count / TICKS_PER_SECOND),
+            "-ac", "1", "-ar", str(rate), "-f", "s16le",
+        ] if audio_index is not None else None
+        raw, sound = _run_outputs(command, fd, checkpoint, limit=count * pixels, timeout=15,
+                                  audio=audio_args, audio_limit=(count + 1) * width * 2)
         if not raw or len(raw) % pixels:
             raise ValueError("视频采样不完整")
         frames.append(np.frombuffer(raw, dtype=np.uint8).reshape(-1, VIDEO_EDGE, VIDEO_EDGE, 3))
         times.extend(range(start, start + len(raw) // pixels))
-    return np.concatenate(frames), times
+        if audio_index is not None:
+            pcm = np.frombuffer(sound, dtype="<i2").astype(np.float32)
+            audio_bins.append(pcm[:len(pcm) // width * width].reshape(-1, width))
+            audio_times.extend(range(start, start + len(audio_bins[-1])))
+    spectrum = _audio_spectrum(np.concatenate(audio_bins)) if audio_bins else None
+    return np.concatenate(frames), times, spectrum, audio_times if spectrum else []
 
 
-def _audio_samples(fd: int, source: list[str], index: int, duration: float, checkpoint: _Check):
+def _audio_spectrum(bins: np.ndarray) -> str | None:
     """Encode spectral shape in 100 ms bins. Silence supplies no positive evidence."""
-    rate = 8000
-    width = rate // TICKS_PER_SECOND
-    windows, times = [], []
-    for start, count in _windows(math.ceil(duration * TICKS_PER_SECOND)):
-        raw = _run([
-            "ffmpeg", "-nostdin", "-ss", str(start / TICKS_PER_SECOND), *source,
-            "-map", f"0:{index}", "-vn", "-sn", "-dn", "-t", str(count / TICKS_PER_SECOND),
-            "-ac", "1", "-ar", str(rate), "-f", "s16le", "pipe:1",
-        ], fd, checkpoint, limit=(count + 1) * width * 2, timeout=12)
-        pcm = np.frombuffer(raw, dtype="<i2").astype(np.float32)
-        windows.append(pcm[:len(pcm) // width * width].reshape(-1, width))
-        times.extend(range(start, start + len(windows[-1])))
-    bins = np.concatenate(windows)
+    width = bins.shape[1]
     active = np.mean(bins**2, axis=1) >= 32**2
     if np.count_nonzero(active) < 3:
-        return None, []
+        return None
     spectrum = np.abs(np.fft.rfft(bins * np.hanning(width)))[:, 1:]
     edges = np.geomspace(1, width // 2, AUDIO_BANDS + 1)
     edges = np.maximum(np.arange(AUDIO_BANDS + 1), np.rint(edges).astype(int) - 1)
     power = np.add.reduceat(spectrum**2, edges[:-1], axis=1)
     normalized = np.sqrt(power / np.maximum(power.sum(axis=1, keepdims=True), 1.0))
     normalized[~active] = 0
-    return b64encode(np.rint(normalized * 255).astype(np.uint8).tobytes()).decode("ascii"), times
+    return b64encode(np.rint(normalized * 255).astype(np.uint8).tobytes()).decode("ascii")
 
 
 def _movie(fd: int, suffix: str, checkpoint: _Check) -> dict:
@@ -373,8 +412,9 @@ def _movie(fd: int, suffix: str, checkpoint: _Check) -> dict:
     if (width <= 0 or height <= 0 or max(width, height) > _MAX_EDGE
             or width * height > _MAX_PIXELS or not 0 < duration <= 72 * 3600):
         raise ValueError("视频尺寸或时长异常")
-    frames, times = _video_samples(fd, source, video["index"], duration, checkpoint)
-    spectrum, audio_times = _audio_samples(fd, source, audio["index"], duration, checkpoint) if audio else (None, [])
+    frames, times, spectrum, audio_times = _movie_samples(
+        fd, source, video["index"], audio.get("index"), duration, checkpoint,
+    )
     bitrate = int(_number(video.get("bit_rate")) or _number(container.get("bit_rate")))
     fps = _number(video.get("avg_frame_rate"))
     quality = (0.55 * _resolution(width, height) + 0.26 * min(1.0, math.log1p(bitrate / 100_000) / 7)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.media_dedupe.inventory import digest
 from app.media_dedupe.matching import find_groups
+from app.media_dedupe.relations import RANK, components, letter
 
 
 def _video_info(fp: dict) -> tuple[str, str]:
@@ -79,11 +80,21 @@ def _make_row(scan_id: int, scope: str, items: dict[str, dict], result: dict, co
     group_id = digest([scope, sorted(item["id"] for item in members)])
     recommended = items[result["recommended_id"]]
     level, advice = _advice(result["level"], recommended, members, compare)
-    versions = [_entry(scan_id, group_id, items[m["id"]], m) for m in result["members"]]
+    versions = []
+    for index, member in enumerate(result["members"]):
+        entry = _entry(scan_id, group_id, items[member["id"]], member)
+        entry["letter"] = letter(index)
+        if member.get("match_id"):
+            entry["match_id"] = member["match_id"]
+        if member.get("byte_id"):
+            entry["byte_id"] = member["byte_id"]
+        if item_hash := items[member["id"]]["fp"].get("pixel_sha256"):
+            entry["_pixel_sha256"] = item_hash
+        versions.append(entry)
     body = {
         "id": group_id, "label": Path(recommended["path"]).stem, "level": level,
         "kind": recommended["kind"], "evidence": result["evidence"], "recommendation": advice,
-        "recommended_id": recommended["id"], "versions": versions,
+        "recommended_id": recommended["id"], "versions": versions, "pairs": result.get("pairs", []),
     }
     return {
         "scan_id": scan_id, "id": group_id, "kind": body["kind"], "level": level,
@@ -93,11 +104,12 @@ def _make_row(scan_id: int, scope: str, items: dict[str, dict], result: dict, co
     }
 
 
-def report_rows(scan_id: int, options: dict, items: list[dict], checkpoint: Callable[[], None]) -> Iterator[dict]:
+def report_rows(scan_id: int, options: dict, items: list[dict], checkpoint: Callable[[], None],
+                *, resolve_pairs: Callable | None = None) -> Iterator[dict]:
     compare = options["mode"] == "compare"
     scope = digest([options["mode"], options["incoming"], options["library"]])
     by_id = {item["id"]: item for item in items}
-    matches = find_groups(items, compare=compare, checkpoint=checkpoint)
+    matches = find_groups(items, compare=compare, checkpoint=checkpoint, resolve_pairs=resolve_pairs)
     seen = set()
     for match in matches:
         checkpoint()
@@ -112,3 +124,70 @@ def report_rows(scan_id: int, options: dict, items: list[dict], checkpoint: Call
                     "level": "new", "evidence": "未匹配到已有版本。", "recommended_id": item["id"],
                     "members": [{"id": item["id"]}],
                 }, compare)
+
+
+def remaining_reviews(scan_id: int, scope: str, body: dict, removed: set[str], keep_id: str) -> Iterator[dict]:
+    """Rebuild unresolved direct relationships without rescanning or changing the original receipt."""
+    if "pairs" not in body:
+        return
+    versions = [v for v in body["versions"] if v["id"] not in removed]
+    if len(versions) < 2:
+        return
+    # If the first identical copy was recycled, rebind its edges to a surviving
+    # byte-identical version. No similarity is inferred through a third version.
+    representatives = {}
+    byte_ids = {}
+    for version in versions:
+        key = version.pop("match_id", version["id"])
+        version.pop("byte_id", None)
+        current = representatives.setdefault(key, version["id"])
+        file_hash = version["_files"][0]["sha256"]
+        digest_owner = byte_ids.setdefault((key, file_hash), version["id"])
+        if current != version["id"]:
+            version["match_id"] = current
+            if body["kind"] == "image" and digest_owner != current:
+                version["byte_id"] = digest_owner
+    pairs = [
+        {**edge, "left_id": representatives[edge["left_id"]], "right_id": representatives[edge["right_id"]]}
+        for edge in body["pairs"]
+        if edge["left_id"] in representatives and edge["right_id"] in representatives
+    ]
+    for group, edges in components(versions, pairs):
+        keys = {v["id"] for v in group}
+        group_id = digest([scope, sorted(keys)])
+        weakest = min(edges, key=lambda p: (RANK[p["level"]], p["visual"]), default=None)
+        same_pixels = any(v.get("byte_id") for v in group)
+        fallback_level = "high" if same_pixels else "exact"
+        fallback_evidence = "还原后像素一致，文件字节不同。" if same_pixels else "文件完整 SHA-256 一致。"
+        level = weakest["level"] if weakest else fallback_level
+        for version in group:
+            url = f"/api/media-dedupe/scans/{scan_id}/groups/{group_id}/versions/{version['id']}"
+            version.update(preview_url=url + "/preview", thumbnail_url=url + "/thumbnail",
+                           motion_url=url + "/motion" if version.get("motion_url") else None)
+            # The original group anchor may no longer exist. Supply the
+            # surviving pair's actual offset, not its old offset against A.
+            version.update(offset=0.0, audio=None, visual=None, evidence=None)
+        first = group[0].get("match_id", group[0]["id"])
+        by_ref = {}
+        for edge in edges:
+            if edge["left_id"] == first:
+                by_ref[edge["right_id"]] = edge
+            elif edge["right_id"] == first:
+                by_ref[edge["left_id"]] = {**edge, "offset": -edge["offset"]}
+        for version in group[1:]:
+            match = by_ref.get(version.get("match_id", version["id"]))
+            if match:
+                version.update({k: match[k] for k in ("offset", "audio", "visual", "evidence")})
+        recommended = next((v for v in group if v["id"] == keep_id), group[0])
+        receipt = {
+            **body, "id": group_id, "level": level, "pairs": edges, "versions": group,
+            "recommended_id": recommended["id"], "label": Path(recommended["path"]).stem,
+            "evidence": weakest["evidence"] if weakest else fallback_evidence,
+            "recommendation": "其余版本在本次扫描中已完成比对，可继续复核。",
+        }
+        yield {
+            "id": group_id, "scan_id": scan_id, "level": level, "kind": body["kind"],
+            "review": "check", "entry_count": len(group),
+            "search_text": "\n".join(file["path"].casefold() for v in group for file in v["_files"]),
+            "body_json": json.dumps(receipt, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+        }

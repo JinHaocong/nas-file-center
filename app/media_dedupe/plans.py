@@ -12,7 +12,10 @@ from sqlalchemy import select, text
 from app.execution import native_recycle
 from app.media_dedupe import EXECUTE_KIND, SCAN_KIND
 from app.media_dedupe.execution import MediaRecycle, identity, verify_file
-from app.media_dedupe.models import MediaDedupeGroup, MediaDedupeScan
+from app.media_dedupe.inventory import digest
+from app.media_dedupe.models import MediaDedupeGroup, MediaDedupeIgnore, MediaDedupeScan
+from app.media_dedupe.relations import validate_links
+from app.media_dedupe.report import remaining_reviews
 from app.models import OperationJournal, WorkJob
 from app.tasks.handlers_base import TaskHandler, register_handler
 from app.tasks.logging import log_task_event
@@ -21,6 +24,10 @@ from app.tasks.state_machine import JobLeaseLost
 _BUSY = {"queued", "running", "uncertain"}
 _EMPTY = {"id": "", "status": "none", "count": 0, "bytes": 0,
           "job_id": None, "destination": None, "error": None}
+
+
+class StaleMediaError(ValueError):
+    """The file no longer satisfies the user's reviewed snapshot."""
 
 
 def _dump(data) -> str:
@@ -97,6 +104,7 @@ def _group(row, incoming, library):
             or not isinstance(ids, list) or not chosen or len(chosen) != len(ids)
             or keeper not in versions or keeper in chosen or not chosen <= versions.keys()):
         raise ValueError("每组至少保留一个有效版本，且不能同时选中它")
+    validate_links(body, keeper, chosen)
     keep = []
     selected = []
     for key, version in versions.items():
@@ -109,7 +117,10 @@ def _group(row, incoming, library):
     if (not keep or len(candidates) != row.selected_count
             or sum(file["size"] for file in candidates) != row.selected_bytes):
         raise ValueError("已选媒体数量或大小已变化，请重新核对选择")
-    return {"id": row.id, "kind": row.kind, "keep_id": keeper, "keep": keep, "selected": selected}
+    group = {"id": row.id, "kind": row.kind, "keep_id": keeper, "keep": keep, "selected": selected}
+    if "pairs" in body:
+        group["evidence_digest"] = digest([body["pairs"], [v.get("match_id") for v in versions.values()]])
+    return group
 
 
 def _manifest(session, scan_id, plan=None):
@@ -164,7 +175,11 @@ def _preflight(sessions, settings, groups, mover=None):
                 raise ValueError("文件有待核对的回收任务，请先核对结果")
             if checkpoint:
                 checkpoint()
-            verify_file(file, settings, checkpoint=checkpoint, verified=verified)
+            try:
+                verify_file(file, settings, checkpoint=checkpoint, verified=verified)
+            except (ValueError, OSError) as exc:
+                role = "保留版本" if file in group["keep"] else "待回收文件"
+                raise StaleMediaError(f"{role} {Path(file['path']).name} 已变化或无法读取，请重新扫描并核对。") from exc
 
 
 def _failed(plan, job, reason):
@@ -310,6 +325,18 @@ def _record(mover, group, candidate, receipts, state):
         row.decision_json = _dump(receipt_data)
         row.review = "done"
         row.selected_count = row.selected_bytes = 0
+        # Only a fully acknowledged group may return its surviving matches to
+        # the review queue. Partial or uncertain moves stay on the receipt.
+        if not remaining and row.entry_count - len(processed) > 1:
+            scan_job = session.get(WorkJob, row.scan_id)
+            config = json.loads(scan_job.state_json)
+            scope = digest([config["mode"], config["incoming"], config["library"]])
+            for pending in remaining_reviews(row.scan_id, scope, json.loads(row.body_json),
+                                             set(processed), group["keep_id"]):
+                ignored = session.get(MediaDedupeIgnore, pending["id"])
+                if ignored:
+                    pending.update(review="ignore", decision_json=ignored.decision_json)
+                session.add(MediaDedupeGroup(position=row.position, **pending))
         for file, receipt in zip(files, receipts, strict=True):
             mover.activate(session, receipt)
             mover.progress["count"] += 1

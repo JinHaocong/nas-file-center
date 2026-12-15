@@ -3,7 +3,7 @@ import { Check, Pause, Play } from 'lucide-react';
 
 import { useReviewCover } from '../../components/ui/MediaThumbnail';
 import type { Entry, Group } from '../../api/mediaDedupe';
-import { letter } from './reviewModel';
+import { versionLetter } from './reviewModel';
 import { onPreviewVisibility, useVideoSource } from './videoSource';
 
 export function stamp(seconds: number) {
@@ -85,7 +85,7 @@ export function SingleVideo({ url, entry }: { url: string; entry: Entry }) {
 interface VideoProps {
   group: Group;
   focus: number;
-  setFocus: (index: number) => void;
+  setFocus?: (index: number) => void;
 }
 
 export function VideoPreview(props: VideoProps) {
@@ -245,10 +245,10 @@ function VideoPair({ group, focus, setFocus, align, setAlign }: VideoProps & {
 
   return <div className="md-preview md-video">
     <div className="md-photo-bar">
-      <div className="md-options" role="group" aria-label="视频对比版本">
+      {setFocus ? <div className="md-options" role="group" aria-label="视频对比版本">
         {group.versions.slice(1).map((entry, i) => <button key={entry.id} aria-pressed={focus === i + 1}
-          onClick={() => setFocus(i + 1)}>A 对比 {letter(i + 1)}</button>)}
-      </div>
+          onClick={() => setFocus(i + 1)}>{versionLetter(group, 0)} 对比 {versionLetter(group, i + 1)}</button>)}
+      </div> : <span className="md-video-pair-caption">同步对比</span>}
       <button className="md-align" aria-pressed={align} onClick={toggleAlign}>
         <span className="md-tick">{align && <Check size={12} />}</span>
         {offset ? '已对齐 ' + Math.abs(offset).toFixed(2) + ' 秒' : '自动对齐'}
@@ -278,7 +278,7 @@ function VideoPair({ group, focus, setFocus, align, setAlign }: VideoProps & {
             if (tracks[i].current(currentTarget)) stop('无法读取 ' + entry.name + '，文件可能已变化或浏览器不支持此格式。');
           }} />
         {!tracks[i].hasFrame && <VideoCover cover={covers[i]} />}
-        <span className="md-frame-tag">{letter(i ? focus : 0)}</span>
+        <span className="md-frame-tag">{versionLetter(group, i ? focus : 0)}</span>
       </div>)}
     </div>
     <div className="md-playbar">

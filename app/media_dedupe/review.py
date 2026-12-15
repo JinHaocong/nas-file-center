@@ -14,6 +14,7 @@ from app.media_dedupe.models import (
 )
 from app.media_dedupe.models import MediaDedupeGroup as Group
 from app.media_dedupe.posters import scan_time
+from app.media_dedupe.relations import validate_links
 from app.models import WorkJob
 from app.tasks.logging import log_task_event
 
@@ -31,6 +32,9 @@ def _scan(job: WorkJob, report: MediaDedupeScan, settings) -> dict:
         "progress": {
             "current": job.progress_current, "total": job.progress_total, "message": job.progress_message or "",
             "phase": state.get("phase", job.status), "cached": state.get("cached", report.cached),
+            **{key: state[key] for key in (
+                "pair_current", "pair_total", "pair_cached", "unpaired", "unreadable", "shared_decodes",
+            ) if key in state},
         },
     }
 
@@ -80,6 +84,7 @@ def _public(row: Group) -> dict:
     data = json.loads(row.body_json)
     for version in data["versions"]:
         version.pop("_files", None)
+        version.pop("_pixel_sha256", None)
     data["decision"] = json.loads(row.decision_json) if row.decision_json else None
     return data
 
@@ -108,7 +113,7 @@ def results(service, scan_id: int, *, tab: str, kind: str, level: str,
         if search.strip():
             query = query.where(func.instr(Group.search_text, search.strip().casefold()) > 0)
         total = session.scalar(select(func.count()).select_from(query.subquery()))
-        items = session.scalars(query.order_by(Group.position).offset((page-1)*page_size).limit(page_size))
+        items = session.scalars(query.order_by(Group.position, Group.id).offset((page-1)*page_size).limit(page_size))
         count, size = _selection_totals(session, scan_id)
         return {"items": [_public(row) for row in items], "total": total, "page": page, "page_size": page_size,
                 "counts": counts, "plan_count": count, "plan_bytes": size}
@@ -149,7 +154,8 @@ def preview_file(service, scan_id: int, group_id: str, version_id: str, *, motio
 def _validate_decision(group: Group, payload: dict) -> list[dict]:
     if group.level == "new" or group.review == "done":
         raise ValueError("此组没有可操作的重复版本")
-    versions = {item["id"]: item for item in json.loads(group.body_json)["versions"]}
+    body = json.loads(group.body_json)
+    versions = {item["id"]: item for item in body["versions"]}
     if payload["type"] == "reset":
         return []
     selected = payload["selected_ids"]
@@ -163,6 +169,7 @@ def _validate_decision(group: Group, payload: dict) -> list[dict]:
         raise ValueError("请保留一个版本并单独选择待回收文件")
     if any(versions[key]["protected"] for key in selected):
         raise ValueError("已有库受保护，不能回收其中的媒体")
+    validate_links(body, payload["keep_id"], set(selected))
     return [file for key in selected for file in versions[key]["_files"]]
 
 

@@ -5,15 +5,16 @@ import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
-import type { Decision, Entry, Group, Plan, ScanJob } from '../src/api/mediaDedupe';
+import type { Decision, Entry, Group, MediaPair, Plan, ScanJob } from '../src/api/mediaDedupe';
 import { taskSourceLink } from '../src/components/tasks/taskRecordLinks';
 import * as toast from '../src/components/ui/ConsoleToast';
 import * as responsive from '../src/hooks/useResponsive';
 import * as dialogs from '../src/pages/MediaDedupe/MediaDialog';
 import { Compare } from '../src/pages/MediaDedupe/Compare';
+import { PlanDialog, useCurrentPlan } from '../src/pages/MediaDedupe/PlanDialog';
 import { ResultsWorkspace } from '../src/pages/MediaDedupe/ResultsWorkspace';
 import { difference, projection } from '../src/pages/MediaDedupe/difference';
-import { chooseKeeper, initialChoice, planSummary, validChoice } from '../src/pages/MediaDedupe/reviewModel';
+import { chooseKeeper, directMatches, initialChoice, planSummary, validChoice } from '../src/pages/MediaDedupe/reviewModel';
 import { SingleVideo, VideoPreview, stamp, timeline } from '../src/pages/MediaDedupe/VideoPreview';
 
 const scanId = '9223372036854775806';
@@ -57,9 +58,172 @@ test('a protected version is never selected, even when it is not first or a diff
   assert.equal(validChoice(g, { keep_id: 'missing', selected_ids: [b.id] }), false);
   a.protected = false;
   assert.deepEqual(chooseKeeper(g, choice, b), { keep_id: b.id, selected_ids: [a.id] });
-  for (const level of ['possible', 'similar', 'upgrade'] as const) {
+  for (const level of ['high', 'possible', 'similar', 'upgrade'] as const) {
     assert.deepEqual(initialChoice({ ...g, level }).selected_ids, []);
   }
+});
+
+function directGroup(): Group {
+  const versions = [file('9007199254740992'), file('9007199254740993'), file('other')];
+  const [a, b, c] = versions;
+  const pair = (left: Entry, right: Entry, visual: number, offset: number): MediaPair => ({
+    left_id: left.id, right_id: right.id, level: 'similar', visual, audio: null, offset, evidence: left.name + right.name,
+  });
+  return { ...group(), level: 'similar', versions, recommended_id: b.id, pairs: [
+    pair(a, b, .786, 0), pair(c, b, .854, -.3),
+  ] };
+}
+
+test('review and plan decisions use the keeper’s own direct evidence and stable IDs', () => {
+  const g = directGroup();
+  const [a, b, c] = g.versions;
+  const indirect = { keep_id: a.id, selected_ids: [c.id] };
+  assert.equal(validChoice(g, indirect), false);
+  assert.equal(validChoice(g, { keep_id: b.id, selected_ids: [a.id, c.id] }), true);
+  g.decision = { ...indirect, type: 'plan' };
+  assert.equal(planSummary({ items: [g], count: 1, bytes: c.size }).valid, false);
+  const copy = { ...file('copy'), match_id: b.id };
+  g.versions.push(copy);
+  assert.equal(validChoice(g, { keep_id: copy.id, selected_ids: [a.id, b.id, c.id] }), true);
+  assert.equal(directMatches(g)(b, c)?.offset, .3);
+  assert.equal(directMatches(g)(b, copy)?.level, 'exact');
+  copy.byte_id = copy.id;
+  assert.equal(directMatches(g)(b, copy)?.level, 'high');
+  const sameImage = { ...g, versions: [b, copy], level: 'high' as const };
+  assert.deepEqual(initialChoice(sameImage).selected_ids, []);
+  delete g.pairs;
+  assert.equal(validChoice(g, { keep_id: b.id, selected_ids: [c.id] }), false);
+  assert.equal(validChoice(g, { keep_id: a.id, selected_ids: [c.id] }), true);
+});
+
+test('a non-transitive trio offers manual review, never selects an unmatched pair and resets on keeper change', t => {
+  const g = directGroup();
+  const [a, b, c] = g.versions;
+  const changes: unknown[] = [];
+  let view!: ReactTestRenderer;
+  act(() => {
+    view = TestRenderer.create(<Compare group={g} busy={false} onChange={next => changes.push(next)}
+      onReview={() => assert.fail('Unexpected submission')} />);
+  });
+  t.after(() => act(() => view.unmount()));
+  const click = (name: string) => act(() => view.root.findByProps({ 'aria-label': name }).props.onClick());
+  const submitBlocked = () => view.root.findByProps({ 'data-action': 'add' }).props.disabled;
+  assert.equal(submitBlocked(), true);
+  click('A 对比 C');
+  assert.equal(view.root.findAllByProps({ role: 'checkbox' }).length, 0);
+  assert.equal(submitBlocked(), true);
+  click('B 对比 C');
+  assert.deepEqual(view.root.findAllByProps({ className: 'md-frame-tag' }).map(node => node.children[0]), ['B', 'C']);
+  click('选择回收 ' + c.name);
+  assert.deepEqual(changes.at(-1), { keep_id: b.id, selected_ids: [c.id] });
+  assert.equal(submitBlocked(), false);
+  click('设为保留 A');
+  assert.deepEqual(changes.at(-1), { keep_id: a.id, selected_ids: [] });
+  assert.equal(submitBlocked(), true);
+  assert.equal(view.root.findAllByProps({ 'aria-label': '选择回收 ' + c.name }).length, 0);
+});
+
+test('stable letters and signed video alignment survive a smaller review group', t => {
+  const g = directGroup();
+  g.kind = 'video';
+  const [a, b, c] = g.versions;
+  for (const entry of g.versions) entry.duration = 5;
+  let view!: ReactTestRenderer;
+  act(() => {
+    view = TestRenderer.create(<Compare group={g} busy={false} onChange={() => {}} onReview={() => {}} />);
+  });
+  t.after(() => act(() => view.unmount()));
+  act(() => view.root.findByProps({ 'aria-label': 'B 对比 C' }).props.onClick());
+  assert.equal(view.root.findByProps({ className: 'md-playbar' }).findByType('input').props.min, .3);
+  const left = { ...b, letter: 'B' };
+  const right = { ...c, letter: 'C', offset: .3, evidence: '幸存版本比对' };
+  const rest: Group = { ...g, id: 'remaining', versions: [left, right], pairs: g.pairs!.slice(1) };
+  act(() => view.update(<Compare key={rest.id} group={rest} busy={false} onChange={() => {}} onReview={() => {}} />));
+  assert.deepEqual(view.root.findAllByProps({ className: 'md-frame-tag' }).map(node => node.children[0]), ['B', 'C']);
+  assert.equal(view.root.findAllByProps({ 'aria-label': '选择回收 ' + a.name }).length, 0);
+  assert.ok(view.root.findByProps({ className: 'md-explain' }).findAllByType('span')[0].children.join('').includes('B / C'));
+});
+
+test('unmatched aliases and library-only evidence cannot authorize a new direct selection', () => {
+  const g = directGroup();
+  const [a, b, c] = g.versions;
+  a.protected = true;
+  g.pairs![1] = { ...g.pairs![1], left_id: a.id, right_id: c.id };
+  assert.equal(validChoice(g, { keep_id: b.id, selected_ids: [c.id] }), false);
+  assert.equal(validChoice(g, { keep_id: c.id, selected_ids: [a.id] }), false);
+  assert.equal(validChoice(g, { keep_id: a.id, selected_ids: [b.id, c.id] }), true);
+  b.match_id = c.match_id = 'missing';
+  assert.equal(validChoice(g, { keep_id: b.id, selected_ids: [c.id] }), false);
+});
+
+test('large groups use two bounded selectors and preserve the chosen version ID exactly', t => {
+  const g = directGroup();
+  const [a, b] = g.versions;
+  for (let index = 0; index < 64; index++) g.versions.push({ ...file('alias-' + index), match_id: a.id });
+  let view!: ReactTestRenderer;
+  act(() => {
+    view = TestRenderer.create(<Compare group={g} busy={false} onChange={() => {}} onReview={() => {}} />);
+  });
+  t.after(() => act(() => view.unmount()));
+  const selectors = view.root.findAllByType('select');
+  assert.equal(selectors.length, 2);
+  assert.equal(view.root.findAllByProps({ className: 'pair-item' }).length, 0);
+  assert.equal(selectors[1].props.value, b.id);
+  act(() => selectors[0].props.onChange({ target: { value: 'alias-63' } }));
+  assert.equal(selectors[0].props.value, 'alias-63');
+  assert.equal(view.root.findByProps({ 'aria-label': '选择回收 alias-63.jpg' }).props['aria-checked'], false);
+});
+
+test('a changed keeper blocks the frozen action and offers a rescan of the current scope', async t => {
+  const g = directGroup();
+  const [a, b] = g.versions;
+  g.decision = { type: 'plan', keep_id: b.id, selected_ids: [a.id] };
+  const plan: Plan = { id: 'plan', status: 'draft', count: 1, bytes: a.size, zspace_available: true,
+    destination: null, error: null, job_id: null };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  let rescans = 0;
+  let closed = false;
+  const posts: string[] = [];
+  t.mock.method(dialogs, 'MediaDialog', (props: React.ComponentProps<typeof dialogs.MediaDialog>) =>
+    props.open ? <section aria-label={props.title}>{props.children}</section> : null);
+  t.mock.method(globalThis, 'fetch', async (path: string, init?: RequestInit) => {
+    if (init?.method === 'GET') {
+      if (path.endsWith('/selection')) return Response.json({ items: [g], count: 1, bytes: a.size });
+      return Response.json(plan);
+    }
+    posts.push(path);
+    return Response.json({ error: { code: 'MEDIA_DEDUPE_STALE', message: '保留版本已变化' } }, { status: 409 });
+  });
+  function PlanReview() {
+    const state = useCurrentPlan(scan.id, true);
+    return <PlanDialog scan={scan} state={state} open resetting={false} reopen={() => {}}
+      onClose={() => { closed = true; }} onRescan={() => { rescans++; }} />;
+  }
+  let view!: ReactTestRenderer;
+  await act(async () => {
+    view = TestRenderer.create(<QueryClientProvider client={client}><PlanReview /></QueryClientProvider>);
+  });
+  t.after(() => {
+    act(() => view.unmount());
+    client.clear();
+  });
+  function button(label: string) {
+    return view.root.findAllByType('button').find(node =>
+      node.findAllByType('span').some(span => span.children.includes(label)));
+  }
+  async function click(label: string) {
+    for (let i = 0; i < 80 && (!button(label) || button(label)!.props.disabled); i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    }
+    assert.ok(button(label) && !button(label)!.props.disabled, label);
+    await act(async () => button(label)!.props.onClick());
+  }
+  await click('冻结并校验');
+  await click('重新扫描');
+  assert.equal(closed, true);
+  assert.equal(rescans, 1);
+  assert.deepEqual(posts, [base + '/plan/freeze']);
+  assert.equal(button('确认执行'), undefined);
 });
 
 test('a Live Photo is selected as one pair, counted as two files and checked against the recorded bytes', () => {

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Images, ScanSearch, Video } from 'lucide-react';
+import { Images, ScanSearch, ScanLine, Video } from 'lucide-react';
 
 import { DirectoryPickerModal } from '../../components/DirectoryPicker';
 import { isWithinDirectoryRoots } from '../../components/DirectoryPicker/selection_model';
@@ -166,8 +166,9 @@ function ScanForm({ onStart, busy, previous, error }: Omit<Props, 'open' | 'onCl
           </div>
         </div>
         <div className="mds-notes">
-          <p><ConsoleIcon name="database" size={15} />增量扫描复用缓存，只分析新增或变更的文件。</p>
-          <p><ConsoleIcon name="shield-check" size={15} />Live Photo 的照片和视频成对保护。</p>
+          <p><ConsoleIcon name="database" size={15} />自动复用缓存，文件或规则变化后重新分析。</p>
+          <p><ScanLine size={15} />每对候选单独判断，相似关系由你逐对复核。</p>
+          <p><ConsoleIcon name="shield-check" size={15} />实况照片与配对视频一起保留或回收。</p>
         </div>
         {error && <div ref={feedback} role="alert" className="mds-error">{error}</div>}
       </fieldset>

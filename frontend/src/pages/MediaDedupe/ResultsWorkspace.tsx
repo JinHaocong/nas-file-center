@@ -113,7 +113,7 @@ function Resolved({ group, busy, reopen, openPlan }: {
   </div>;
 }
 
-export function ResultsWorkspace({ scan }: { scan: ScanJob }) {
+export function ResultsWorkspace({ scan, onRescan }: { scan: ScanJob; onRescan?: () => void }) {
   const { user } = useAuth();
   const { isMobile } = useResponsive();
   const toast = useConsoleToast();
@@ -269,7 +269,11 @@ export function ResultsWorkspace({ scan }: { scan: ScanJob }) {
         <span className="md-item-title"><strong title={item.label}>{item.label}</strong>
           <small><span data-level={severity(item)}>{item.decision?.unconfirmed_ids?.length ? '部分已回收' :
             item.decision ? decisions[item.decision.type] : groupLabel(item)}</span>
-            <i /> {item.versions.length} 个版本</small></span>
+            <i /> {item.versions.length} 个版本
+            {item.versions.length > 2 && item.level !== 'exact' && Boolean(item.pairs?.length) &&
+              !item.versions.some(version => version.match_id && version.match_id !== version.id) &&
+              ' · ' + item.pairs!.length.toLocaleString() + ' 对匹配'}
+          </small></span>
         <ChevronRight size={15} />
       </button>)}
       {error || (!items.length && <div className="md-empty" role="status">
@@ -331,7 +335,7 @@ export function ResultsWorkspace({ scan }: { scan: ScanJob }) {
       <div className="md-workbench" data-mobile-detail={Boolean(detail && group)}>
         {sidebar}{(!isMobile || detail) && detailPanel}
       </div>}
-    <PlanDialog scan={scan} state={plan} open={showPlan} reopen={reopen} resetting={command.busy}
+    <PlanDialog scan={scan} state={plan} open={showPlan} reopen={reopen} resetting={command.busy} onRescan={onRescan}
       resetError={command.error} onClose={record => { setShowPlan(false); command.reset(); if (record) changeTab('record'); }} />
   </>;
 }

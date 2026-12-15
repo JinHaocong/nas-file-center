@@ -6,7 +6,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator, model_validator
 
 from app.auth.dependencies import get_current_user, require_admin_user
 from app.batch.rename import RenameRule
@@ -1090,6 +1090,8 @@ def delete_scan(request: Request, scan_job_id: int):
 
 class ClearTaskHistoryRequest(BaseModel):
     statuses: list[str] | None = None
+    clear_media_cache: StrictBool = False
+    clear_media_ignores: StrictBool = False
 
 
 class RecycleDecisionRequest(BaseModel):
@@ -1138,9 +1140,14 @@ def list_organizer_reports(request: Request, page: int = Query(1, ge=1),
 @router.post("/tasks/clear-history")
 def clear_task_history(request: Request, body: ClearTaskHistoryRequest | None = None,
                        current_user: User = Depends(get_current_user)):
+    options = body or ClearTaskHistoryRequest()
+    if (options.clear_media_cache or options.clear_media_ignores) and current_user.role != "admin":
+        raise HTTPException(403, "只有管理员可以清理媒体缓存和忽略记录")
     try:
-        statuses = body.statuses if body else None
-        return request.app.state.service.clear_task_history(statuses=statuses, reclaim_reports=current_user.role == "admin")
+        return request.app.state.service.clear_task_history(
+            statuses=options.statuses, reclaim_reports=current_user.role == "admin",
+            clear_media_cache=options.clear_media_cache, clear_media_ignores=options.clear_media_ignores,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -1240,10 +1247,15 @@ def delete_task(
     request: Request,
     task_id: int,
     current_user: User = Depends(get_current_user),
+    clear_media_cache: bool = False,
+    clear_media_ignores: bool = False,
 ):
     _require_restricted_task_admin(request, task_id, current_user)
     try:
-        return request.app.state.service.delete_task(task_id, reclaim_reports=current_user.role == "admin")
+        return request.app.state.service.delete_task(
+            task_id, reclaim_reports=current_user.role == "admin",
+            clear_media_cache=clear_media_cache, clear_media_ignores=clear_media_ignores,
+        )
     except KeyError as exc:
         raise HTTPException(404, "Task not found") from exc
     except ValueError as exc:

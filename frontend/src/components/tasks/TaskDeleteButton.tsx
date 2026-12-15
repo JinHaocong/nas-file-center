@@ -12,6 +12,7 @@ import { taskTypeLabel } from '../../utils/taskTypeLabel';
 import {
   forgetMediaTasks, formatMediaCleanupFeedback, formatReportCleanupFeedback, getTaskDeleteAvailability, isMediaDedupeTask,
 } from './task_cleanup';
+import { MediaCleanupFields, useMediaCleanupOptions } from './MediaCleanupFields';
 import { taskClockLabel } from './task_utils';
 
 import type { TaskDetail, TaskItem } from '../../types/task';
@@ -39,21 +40,23 @@ export const TaskDeleteButton: React.FC<Props> = ({
   const launcher = useRef<HTMLButtonElement>(null);
   const deleteInFlight = useRef(false);
   const media = isMediaDedupeTask(task.job_type);
+  const cleanupOptions = useMediaCleanupOptions();
   const availability = disabled ? { enabled: false, reason: '任务记录暂未更新，请重试刷新' }
     : media && user?.role !== 'admin' ? { enabled: false, reason: '仅管理员可清理智能媒体去重任务' }
     : getTaskDeleteAvailability(task);
 
   /** Keep the containing sheet out of the tab order while confirmation is open. */
   function changeConfirmation(next: boolean) {
+    if (next) cleanupOptions.reset();
     setOpen(next);
     onConfirmOpenChange?.(next);
   }
 
   const deleteMutation = useMutation({
-    mutationFn: () => tasksApi.deleteTask(task.id),
+    mutationFn: () => media ? tasksApi.deleteTask(task.id, cleanupOptions.selected) : tasksApi.deleteTask(task.id),
     onSuccess: async result => {
       if (media) forgetMediaTasks(queryClient);
-      const message = formatMediaCleanupFeedback(result.media_cleanup) || `任务 #${task.id} 已从列表移除`;
+      const message = formatMediaCleanupFeedback(result.media_cleanup, cleanupOptions.selected) || `任务 #${task.id} 已从列表移除`;
       const feedback = formatReportCleanupFeedback(result.report_cleanup);
       toast.success(feedback ? `${message}，${feedback}` : message);
       await Promise.all([
@@ -113,15 +116,18 @@ export const TaskDeleteButton: React.FC<Props> = ({
         open={open}
         onOpenChange={next => { if (!deleteMutation.isPending && !deleteInFlight.current) changeConfirmation(next); }}
         launcher={launcher}
-        title={media ? '清理整次智能媒体去重？' : record ? '删除任务记录' : '确认删除任务 #' + task.id + '？'}
+        title={media ? '清理本次媒体扫描？' : record ? '删除任务记录' : '确认删除任务 #' + task.id + '？'}
         role={record || media ? 'alertdialog' : undefined}
         className={record ? 'nfc-task-record-confirm' : undefined}
         icon={record ? <ConsoleIcon name="trash" size={17} /> : undefined}
         confirmIcon={record ? <ConsoleIcon name="trash" size={15} /> : undefined}
         description={media ? <>
-          <strong>{taskTypeLabel(task.job_type)} #{task.id}</strong>
-          <p>本次扫描和关联执行任务会一并删除。扫描结果、复核选择（含待处理项）、忽略记录、计划、日志及不再共用的指纹将永久清除。</p>
-          <p>媒体文件、隔离区、回收站和还原所需资料会保留。</p>
+          <div className="nfc-media-cleanup-scope">
+            <strong>{taskTypeLabel(task.job_type)} #{task.id}</strong>
+            <p>将删除本次扫描和关联任务的记录、结果、复核选择、计划及日志。</p>
+            <p>媒体文件、隔离区、回收站和还原资料会保留。</p>
+          </div>
+          <MediaCleanupFields options={cleanupOptions} busy={deleteMutation.isPending} />
         </> : record ? <>
           <strong>{taskTypeLabel(task.job_type)}{task.finished_at && ' · ' + taskClockLabel(task.finished_at)}</strong>
           <p>删除这条任务记录和可回收的报告。已整理的文件会保留。</p>
@@ -131,7 +137,7 @@ export const TaskDeleteButton: React.FC<Props> = ({
             <div><dt>保留内容</dt><dd>恢复所需资料、NAS 媒体文件和 Audit 审计记录会保留。</dd></div>
           </dl>
         }
-        confirmText={media ? '清理整次扫描' : record ? '删除记录' : '确认删除'}
+        confirmText={media ? '清理本次扫描' : record ? '删除记录' : '确认删除'}
         onConfirm={() => { void confirmDelete(); }}
         busy={deleteMutation.isPending}
         disabled={!availability.enabled || deleteMutation.isPending}

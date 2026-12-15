@@ -11,6 +11,7 @@ import {
   RetryTaskResponse,
   DeleteTaskResponse,
   ClearTaskHistoryResponse,
+  MediaCleanupOptions,
   OrganizerReportInventoryResponse,
   TerminalTaskStatus,
   TaskProgress,
@@ -121,12 +122,16 @@ export const tasksApi = {
     return api.post<RetryTaskResponse>(`/api/tasks/${taskId}/retry`);
   },
 
-  deleteTask: (taskId: TaskId): Promise<DeleteTaskResponse> => {
-    return api.delete<DeleteTaskResponse>(`/api/tasks/${taskId}`);
+  /** Keep the original DELETE URL unless the user selected extra media cleanup. */
+  deleteTask: (taskId: TaskId, options?: MediaCleanupOptions): Promise<DeleteTaskResponse> => {
+    const query = new URLSearchParams();
+    if (options?.clear_media_cache) query.set('clear_media_cache', 'true');
+    if (options?.clear_media_ignores) query.set('clear_media_ignores', 'true');
+    return api.delete<DeleteTaskResponse>(`/api/tasks/${taskId}${query.size ? '?' + query : ''}`);
   },
 
-  clearTaskHistory: (statuses: TerminalTaskStatus[]): Promise<ClearTaskHistoryResponse> => {
-    return api.post<ClearTaskHistoryResponse>('/api/tasks/clear-history', { statuses });
+  clearTaskHistory: (statuses: TerminalTaskStatus[], options?: MediaCleanupOptions): Promise<ClearTaskHistoryResponse> => {
+    return api.post<ClearTaskHistoryResponse>('/api/tasks/clear-history', { ...options, statuses });
   },
 };
 

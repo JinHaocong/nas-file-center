@@ -4,7 +4,7 @@
 
 <a href="https://jinhaocong.github.io/nas-file-center/"><img src="README.assets/demo-button.svg" alt="在线体验" width="104" height="37" align="absmiddle"></a>&nbsp;&nbsp; 免登录 · 可点击操作 · 使用示例文件
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.30`** · `linux/amd64`
+**已发布镜像 `kerwinjhc/nas-file-center:2.0.31`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -98,7 +98,9 @@
 
 ### 智能媒体去重
 
-管理员进入「查找与核对 → 智能媒体去重 → 新建扫描」，选择「目录内查重」或「新旧资源对比」。对比模式只检查待整理目录与已有库之间的重复项，保护已有库，并将未匹配的文件列为「新资源」。扫描只读，暂停后可继续，同一文件未变化时会复用指纹。
+管理员进入「查找与核对 → 智能媒体去重 → 新建扫描」，选择「目录内查重」或「新旧资源对比」。对比模式只检查待整理目录与已有库之间的重复项，保护已有库，并将未匹配的文件列为「新资源」。扫描只读，暂停后可继续。复扫会复用未变化文件的指纹和有效的逐对比对结果，点击「扫描详情」可查看复用量与跳过原因。
+
+目录内查重会在同一组里列出直接匹配的版本。若 A 和 B、B 和 C 分别相似，仍须单独核对 A 和 C。只有与保留版本直接匹配的文件才可加入回收计划。相似项需要手动勾选，切换保留版本后重新核对。处理后仍可在本次扫描里继续复核剩余的匹配项。
 
 只有完整 SHA-256 一致才标记为「完全重复」。图片可识别缩放、轻微裁切、旋转和镜像等变体。长视频最多抽取 120 帧，结合有效音频估计约 ±2 秒以内的时间偏移，播放取决于浏览器对源编码的支持。实况照片按同一目录中的配对标识绑定，标识缺失且疑似成对、配对不明确或无法解码的文件会跳过。
 
@@ -167,10 +169,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.30
+    image: kerwinjhc/nas-file-center:2.0.31
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.30
+    image: kerwinjhc/nas-file-center:2.0.31
     platform: linux/amd64
 ```
 
@@ -247,7 +249,7 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 
 - 从「任务中心」查看任务进度、失败原因和日志。扫描或整理在后台运行，可离开页面后再返回查看结果。
 - 在「任务中心」查看智能整理报告盘点。删除任务时，满足安全条件的报告可由 Worker 回收。失败或中断任务的恢复资料会保留。
-- 管理员删除智能媒体去重的扫描或执行任务时，整次扫描和关联执行记录、分组、复核选择、计划、日志、忽略记录及不再共用的指纹会一起清理。批量清理要求同次扫描的任务都符合所选状态。执行中或回收结果待核对的任务受保护。清理任务不会清空隔离区或极空间回收站，恢复凭据和审计记录独立保留。旧版无法归属的指纹在最后一次旧版扫描清理时移除。
+- 管理员清理智能媒体去重任务时，整次扫描的关联任务、分组、复核选择、计划和日志会一起清理，默认保留指纹、比对缓存和忽略记录。可单独勾选「清理扫描缓存」或「清理忽略记录」。批量选择全部终态时，勾选的清理范围还包括以前保留且已无扫描引用的数据。其他扫描仍引用的数据、执行中或等待核对的任务、回收站与隔离区文件、恢复凭据和审计记录会保留。
 - 遇到任务长时间停在运行中时，检查 Worker 心跳、任务日志以及 SQLite 锁等待。[Worker 与 NAS 排障](docs/worker-restart-diagnosis.md)
 
 ### 维护数据库

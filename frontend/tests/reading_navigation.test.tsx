@@ -23,6 +23,8 @@ import * as sheets from '../src/components/ui/ConsoleSheet';
 import * as responsive from '../src/hooks/useResponsive';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { TasksPage } from '../src/pages/Tasks';
+import { ScanProgress, ScanSummary } from '../src/pages/MediaDedupe/ScanProgress';
+import type { ScanJob } from '../src/api/mediaDedupe';
 import type { TaskEvent, TaskItem } from '../src/types/task';
 
 test('clipped paths disclose in place, exact copying confirms, and short paths stay selectable text', async t => {
@@ -288,10 +290,12 @@ test('media task confirmation covers the entire scan, guards role changes and ke
   query.setQueryData(['mediaDedupe', 'admin', 'history'], { items: [{ id: '90071992547409930' }] });
   const confirm = () => view.root.findByType(ConsoleConfirmDialog).props;
   act(() => view.root.findByType('button').props.onClick({ currentTarget: { focus() {} } }));
-  assert.equal(confirm().title, '清理整次智能媒体去重？');
-  assert.equal(confirm().confirmText, '清理整次扫描');
+  assert.equal(confirm().title, '清理本次媒体扫描？');
+  assert.equal(confirm().confirmText, '清理本次扫描');
   const description = renderToStaticMarkup(confirm().description);
-  assert.match(description, /关联执行任务.*待处理项.*忽略记录.*指纹/);
+  assert.match(description, /关联任务.*复核选择.*计划.*日志/);
+  assert.match(description, /清理扫描缓存.*默认保留指纹和比对结果.*清理忽略记录.*默认保留/);
+  assert.doesNotMatch(description, /checked=""/);
   assert.match(description, /隔离区.*回收站.*还原/);
   role = 'member';
   update(render());
@@ -303,9 +307,33 @@ test('media task confirmation covers the entire scan, guards role changes and ke
   await act(async () => { confirm().onConfirm(); confirm().onConfirm(); });
   assert.equal(remove.mock.callCount(), 1);
   assert.equal(remove.mock.calls[0].arguments[0], execution.id);
+  assert.deepEqual(remove.mock.calls[0].arguments.slice(1), [{}]);
   assert.equal(query.getQueryData(['mediaDedupe', 'admin', 'history']), undefined);
   assert.equal(confirm().open, false);
   assert.match(messages[0], /2 个任务.*3 条指纹/);
+});
+
+test('scan progress uses each phase’s own counters and never invents legacy matching totals', () => {
+  const scan: ScanJob = {
+    id: '90071992547409921', status: 'running', name: '旅行', incoming: '/data/旅行', library: '',
+    mode: 'within', kind: 'all', skipped: 3, error: null, execution_enabled: true, created_at: '',
+    progress: { phase: 'matching', current: 18, total: 18, cached: 15, message: '',
+      pair_current: 33, pair_total: 44, pair_cached: 27, unpaired: 2, unreadable: 1, shared_decodes: 2 },
+  };
+  const status = renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>
+    <ScanProgress scan={scan} onChange={() => {}} />
+  </QueryClientProvider>);
+  assert.match(status, /逐对比对进度" max="100" value="75"/);
+  assert.match(status, /已比对 <b>33<\/b> \/ 44 对候选/);
+  assert.match(status, /新分析 <b>2<\/b>.*跳过 <b>1<\/b>/);
+  assert.match(status, /复用 <b>27<\/b>.*新比对 <b>6<\/b>/);
+  const summary = renderToStaticMarkup(<ScanSummary scan={{ ...scan, status: 'completed' }} />);
+  assert.match(summary, /2 个文件的实况配对待确认，1 个文件无法读取或已变更/);
+  assert.match(summary, /2 个视频复用了解码结果/);
+  const legacy = { ...scan, progress: { phase: 'completed', current: 18, total: 18, cached: 11, message: '' } };
+  const older = renderToStaticMarkup(<ScanSummary scan={legacy} />);
+  assert.match(older, /候选比对.*未记录/);
+  assert.doesNotMatch(older, /NaN|个文件无法读取|新比对/);
 });
 
 test('completed organizer detail promotes the result link above the log action', async t => {

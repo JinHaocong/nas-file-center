@@ -59,6 +59,7 @@ interface PlanProps {
   resetError?: string;
   reopen: (group: Group) => void;
   onClose: (record: boolean) => void;
+  onRescan?: () => void;
 }
 
 function PlanProgress({ plan }: { plan: Plan }) {
@@ -75,7 +76,7 @@ function PlanProgress({ plan }: { plan: Plan }) {
   </div>;
 }
 
-export function PlanDialog({ state, open, scan, reopen, onClose, resetting, resetError }: PlanProps) {
+export function PlanDialog({ state, open, scan, reopen, onClose, onRescan, resetting, resetError }: PlanProps) {
   const command = useCommand();
   const [destination, setDestination] = useState<Destination>('zspace');
   const [consent, setConsent] = useState('');
@@ -95,12 +96,13 @@ export function PlanDialog({ state, open, scan, reopen, onClose, resetting, rese
   const invalid = !summary?.valid || ((draft || frozen) &&
     (!plan.id || summary.count !== plan.count || summary.bytes !== plan.bytes));
   const blocked = destination === 'zspace' && !plan?.zspace_available;
+  const stale = command.errorCode === 'MEDIA_DEDUPE_STALE' || Boolean(command.error?.includes('请重新扫描'));
   const pending = state.isFetching || selection.isFetching || state.isError || selection.isError;
   const canExecute = !blocked && frozen && Boolean(plan.id) && consent === plan.id && scan.execution_enabled;
   const close = () => { command.reset(); setConsent(''); setDestination('zspace'); onClose(Boolean(completed)); };
 
   function submit(recheck = false) {
-    if (busy || pending || report || invalid || !count || !plan) return;
+    if (busy || pending || report || invalid || stale || !count || !plan) return;
     if (recheck ? !frozen : frozen && !canExecute) return;
     setConsent('');
     command.run(async () => {
@@ -135,25 +137,32 @@ export function PlanDialog({ state, open, scan, reopen, onClose, resetting, rese
             <div className="md-plan-total">
               <span>待回收 <b>{count} 个文件</b></span><span>合计 <b>{mediaBytes(summary.bytes)}</b></span>
             </div>
-            {summary.rows.map(({ group, entry, keep }) =>
+            {summary.rows.map(({ group, entry, keep, pair }) =>
               <div className="md-confirm-row" key={group.id + ':' + entry.id}>
                 <span className="md-thumb"><ReviewThumbnail url={entry.thumbnail_url} /></span>
                 <div>
                   <strong title={entry.motion_name ?? entry.name}>{entryLabel(entry)}</strong>
                   <small>{entry.folder}</small>
                   <span title={keep.path}><ShieldCheck size={13} />保留 {entryLabel(keep)}</span>
+                  {group.pairs && pair.visual !== null && <small>
+                    {pair.level === 'exact' ? '完整 SHA-256 一致' :
+                      '直接比对 · ' + (pair.visual * 100).toFixed(1) + '% · 手动选择'}
+                  </small>}
                 </div>
                 <b>{mediaBytes(entry.size)}</b>
                 {!draft && !frozen && <button aria-label={'重新复核 ' + group.label} disabled={busy || pending}
                   onClick={() => reopen(group)}>重选</button>}
               </div>)}
-            {!draft && !frozen && <div className="md-note">
+            {summary.hasRemainingPair && !error && <p className="pair-remaining-copy">
+              执行后，其余{summary.rows.length === 1 && summary.rows[0].group.versions.length === 3 ? '两个' : '匹配的'}版本仍可在本次扫描中继续复核。
+            </p>}
+            {!draft && !frozen && !stale && <div className="md-note">
               <FileCheck2 size={17} />生成草稿后，执行前会冻结清单并校验每个文件。
             </div>}
-            {draft && <div className="md-note">
+            {draft && !stale && <div className="md-note">
               <ShieldCheck size={17} />计划草稿已生成。冻结后将逐项检查保留文件和待回收文件。
             </div>}
-            {frozen && !invalid && <>
+            {frozen && !invalid && !stale && <>
               <div className={'md-note' + (!plan.zspace_available ? ' is-warn' : '')}>
                 <ShieldCheck size={17} />{!plan.zspace_available ? <>
                   <span>极空间回收站暂不可用。请检查网络和授权后重新校验。</span>
@@ -186,7 +195,9 @@ export function PlanDialog({ state, open, scan, reopen, onClose, resetting, rese
       <ConsoleButton variant={completed ? 'primary' : 'secondary'} disabled={busy} onClick={close}>
         {completed ? '查看处理记录' : report ? '关闭' : count ? '取消' : '返回复核'}
       </ConsoleButton>
-      {count > 0 && !report && <ConsoleButton variant={frozen ? 'danger' : 'primary'}
+      {stale && onRescan && !report && <ConsoleButton variant="primary" disabled={busy}
+        onClick={() => { close(); onRescan(); }}>重新扫描</ConsoleButton>}
+      {count > 0 && !report && !stale && <ConsoleButton variant={frozen ? 'danger' : 'primary'}
         leadingIcon={frozen ? <Trash2 size={16} /> : undefined} loading={command.busy}
         disabled={busy || pending || invalid || (frozen && !canExecute)} onClick={() => submit()}>
         {draft ? '冻结并校验' : frozen ? '确认执行' : '生成计划草稿'}

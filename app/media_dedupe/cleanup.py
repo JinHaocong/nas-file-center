@@ -5,7 +5,7 @@ import json
 from collections import defaultdict
 from itertools import batched
 
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.media_dedupe import EXECUTE_KIND, MEDIA_TASKS, SCAN_KIND
@@ -47,22 +47,43 @@ def _can_clear(scan: MediaDedupeScan | None, jobs: list[WorkJob], protected: set
     return True
 
 
-def _prune_cache(session: Session, *, legacy_remaining: bool) -> int:
-    # An ignore can be shared by another scan of exactly the same sources.
-    still_ignored = select(MediaDedupeGroup.id).where(MediaDedupeGroup.review == "ignore")
-    session.execute(delete(MediaDedupeIgnore).where(MediaDedupeIgnore.group_id.not_in(still_ignored)))
-    used = select(MediaDedupeFingerprintUse.path_key)
-    orphaned = delete(MediaDedupeFingerprint).where(MediaDedupeFingerprint.path_key.not_in(used))
+def _prune_ignores(session: Session, batch: tuple[int, ...] | None) -> int:
+    """Only a deliberate all-status cleanup may include previously retained orphan records."""
+    references = select(MediaDedupeGroup.id).where(MediaDedupeGroup.review == "ignore")
+    remove = delete(MediaDedupeIgnore)
+    if batch is not None:
+        owned = references.where(MediaDedupeGroup.scan_id.in_(batch))
+        remove = remove.where(MediaDedupeIgnore.group_id.in_(owned))
+        references = references.where(MediaDedupeGroup.scan_id.not_in(batch))
+    return session.execute(remove.where(MediaDedupeIgnore.group_id.not_in(references))
+                           .execution_options(synchronize_session=False)).rowcount
+
+
+def _prune_cache(session: Session, batch: tuple[int, ...] | None, *,
+                 legacy_remaining: bool, retiring_legacy: bool) -> int:
+    """Remove only unshared fingerprints. Pair caches reference them with ON DELETE CASCADE."""
+    fingerprints = MediaDedupeFingerprint
+    uses = MediaDedupeFingerprintUse
+    references = select(uses.path_key)
+    remove = delete(fingerprints)
+    # Before 2.0.30, unmatched inputs had no ownership record. Keep that
+    # historical pool until the last possible legacy owner has been cleared.
+    body = case((func.json_valid(fingerprints.body_json), fingerprints.body_json), else_="{}")
+    tracked = func.coalesce(func.json_extract(body, "$.tracked"), 0) == 1
+    if batch is not None:
+        in_scope = fingerprints.path_key.in_(references.where(uses.scan_id.in_(batch)))
+        if retiring_legacy and not legacy_remaining:
+            in_scope = or_(in_scope, ~tracked)
+        remove = remove.where(in_scope)
+        references = references.where(uses.scan_id.not_in(batch))
     if legacy_remaining:
-        # Before 2.0.30 unmatched files had no ownership record. Retain only
-        # that legacy pool until its last possible owner is removed.
-        body = MediaDedupeFingerprint.body_json
-        valid = case((func.json_valid(body), body), else_="{}")
-        orphaned = orphaned.where(func.json_extract(valid, "$.tracked") == 1)
-    return session.execute(orphaned).rowcount
+        remove = remove.where(tracked)
+    return session.execute(remove.where(fingerprints.path_key.not_in(references))
+                           .execution_options(synchronize_session=False)).rowcount
 
 
-def clear_media_tasks(session: Session, *, target: WorkJob | None = None, statuses: set[str] | None = None) -> dict:
+def clear_media_tasks(session: Session, *, target: WorkJob | None = None, statuses: set[str] | None = None,
+                      clear_media_cache: bool = False, clear_media_ignores: bool = False) -> dict:
     """Run under the task service's IMMEDIATE transaction, including legacy hidden rows."""
     jobs = list(session.scalars(select(WorkJob).where(WorkJob.kind.in_(MEDIA_TASKS))))
     groups = defaultdict(list)
@@ -78,7 +99,8 @@ def clear_media_tasks(session: Session, *, target: WorkJob | None = None, status
         groups[scan_id].append(job)
 
     summary = {"scan_count": 0, "job_count": 0, "fingerprint_count": 0, "skipped_count": 0}
-    if not groups:
+    all_statuses = target is None and (statuses is None or statuses == TERMINAL_STATES)
+    if not groups and not (all_statuses and (clear_media_cache or clear_media_ignores)):
         return summary
     scans = {str(s.job_id): s for s in session.scalars(select(MediaDedupeScan))}
     protected = set(session.scalars(select(QuarantineEntry.task_id).where(
@@ -86,6 +108,7 @@ def clear_media_tasks(session: Session, *, target: WorkJob | None = None, status
         QuarantineEntry.state.not_in(("active", "restored", "purged", "abandoned")),
     )))
     ids = []
+    retiring_legacy = False
     for scan_id, members in groups.items():
         if target is not None and target not in members:
             continue
@@ -99,17 +122,27 @@ def clear_media_tasks(session: Session, *, target: WorkJob | None = None, status
             continue
         ids.extend(job.id for job in members)
         summary["scan_count"] += 1
+        retiring_legacy |= scan_id in legacy
         legacy.discard(scan_id)
 
-    if ids:
-        # CASCADE removes events, scan, plan, groups and ownership rows.
-        # The quarantine and its recovery journal use SET NULL and remain
-        # independently restorable even after the original job disappears.
-        for batch in batched(ids, 500):
-            summary["job_count"] += session.execute(delete(WorkJob).where(
-                WorkJob.id.in_(batch), WorkJob.kind.in_(MEDIA_TASKS),
-            ).execution_options(synchronize_session=False)).rowcount
-        summary["fingerprint_count"] = _prune_cache(session, legacy_remaining=bool(legacy))
+    def prune(batch: tuple[int, ...] | None) -> None:
+        if clear_media_cache:
+            summary["fingerprint_count"] += _prune_cache(
+                session, batch, legacy_remaining=bool(legacy), retiring_legacy=retiring_legacy,
+            )
+        if clear_media_ignores:
+            summary["ignore_count"] = summary.get("ignore_count", 0) + _prune_ignores(session, batch)
+
+    # Scoped cleanup must use the ownership links before their scan cascades.
+    # Quarantine entries and recovery journals are independent and remain restorable.
+    for batch in batched(ids, 400):
+        if not all_statuses:
+            prune(batch)
+        summary["job_count"] += session.execute(delete(WorkJob).where(
+            WorkJob.id.in_(batch), WorkJob.kind.in_(MEDIA_TASKS),
+        ).execution_options(synchronize_session=False)).rowcount
+    if all_statuses:
+        prune(None)
     return summary
 
 

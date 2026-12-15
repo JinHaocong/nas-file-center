@@ -223,7 +223,10 @@ function read(url: URL, signal?: AbortSignal | null): Response | Promise<Respons
 function write(url: URL, init: RequestInit) {
   const path = url.pathname;
   const taskId = /^\/api\/tasks\/(\d+)$/.exec(path)?.[1];
-  if (init.method === 'DELETE' && taskId) return cleanupMediaTasks(taskId) ?? unavailable();
+  if (init.method === 'DELETE' && taskId) return cleanupMediaTasks(taskId, {
+    clear_media_cache: url.searchParams.get('clear_media_cache') === 'true',
+    clear_media_ignores: url.searchParams.get('clear_media_ignores') === 'true',
+  }) ?? unavailable();
   if (init.method !== 'POST') return unavailable();
   const body: Record<string, unknown> = typeof init.body === 'string' ? JSON.parse(init.body) : {};
   if (path === '/api/tasks/clear-history') {
@@ -232,7 +235,10 @@ function write(url: URL, init: RequestInit) {
       ['completed', 'failed', 'cancelled'].includes(value))) {
       return Response.json({ detail: '请先选择要清理的任务状态。' }, { status: 400 });
     }
-    return cleanupMediaTasks(statuses) ?? unavailable();
+    return cleanupMediaTasks(statuses, {
+      clear_media_cache: body.clear_media_cache === true,
+      clear_media_ignores: body.clear_media_ignores === true,
+    }) ?? unavailable();
   }
   if (path === '/api/filesystem/recent') return read(url);
   if (path.startsWith(`${workflowPath}/`)) return workflowWrite(path, body);

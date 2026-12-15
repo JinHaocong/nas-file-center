@@ -55,6 +55,26 @@ class MediaDedupeFingerprintUse(Base):
     )
 
 
+class MediaDedupePairCache(Base):
+    """A direct verdict, including misses, bound to both full asset revisions and matching rules."""
+    __tablename__ = "media_dedupe_pair_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    left_path_key: Mapped[str] = mapped_column(
+        ForeignKey("media_dedupe_fingerprints.path_key", ondelete="CASCADE"), index=True,
+    )
+    right_path_key: Mapped[str] = mapped_column(
+        ForeignKey("media_dedupe_fingerprints.path_key", ondelete="CASCADE"), index=True,
+    )
+    left_motion_key: Mapped[str | None] = mapped_column(
+        ForeignKey("media_dedupe_fingerprints.path_key", ondelete="CASCADE"), index=True,
+    )
+    right_motion_key: Mapped[str | None] = mapped_column(
+        ForeignKey("media_dedupe_fingerprints.path_key", ondelete="CASCADE"), index=True,
+    )
+    result_json: Mapped[str | None] = mapped_column(Text)
+
+
 class MediaDedupeIgnore(Base):
     __tablename__ = "media_dedupe_ignored"
 

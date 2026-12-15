@@ -46,6 +46,8 @@ describe('Task History Cleanup: Policy Matrix & API Contract Tests', () => {
     assert.equal(formatMediaCleanupFeedback({
       scan_count: 1, job_count: 3, fingerprint_count: 787, skipped_count: 1,
     }), '已清理 1 次媒体去重的 3 个任务，移除 787 条指纹，跳过 1 次状态不符或待核对的媒体去重');
+    assert.match(formatMediaCleanupFeedback({ ...empty, scan_count: 1, job_count: 1 }, {}), /已保留扫描缓存和忽略记录/);
+    assert.equal(formatMediaCleanupFeedback({ ...empty, ignore_count: 5 }, { clear_media_ignores: true }), '移除 5 条忽略记录');
   });
 
   test('removes stale scan data and sibling execution caches without clearing restore records', () => {
@@ -117,6 +119,17 @@ describe('Task History Cleanup: Policy Matrix & API Contract Tests', () => {
   describe('API Client: deleteTask & clearTaskHistory', () => {
     const originalDelete = api.delete;
     const originalPost = api.post;
+
+    test('explicit media cleanup choices remain independent and IDs preserve their precision', async t => {
+      const deletion = t.mock.method(api, 'delete', async (_url: string) => ({}));
+      const clearing = t.mock.method(api, 'post', async (_url: string, _body: unknown) => ({}));
+      await tasksApi.deleteTask('9007199254740999', { clear_media_cache: true });
+      await tasksApi.deleteTask('9007199254740999', { clear_media_ignores: true });
+      assert.equal(deletion.mock.calls[0].arguments[0], '/api/tasks/9007199254740999?clear_media_cache=true');
+      assert.equal(deletion.mock.calls[1].arguments[0], '/api/tasks/9007199254740999?clear_media_ignores=true');
+      await tasksApi.clearTaskHistory(['failed'], { clear_media_ignores: true });
+      assert.deepEqual(clearing.mock.calls[0].arguments[1], { statuses: ['failed'], clear_media_ignores: true });
+    });
 
     test('deleteTask calls DELETE /api/tasks/{taskId} and returns response', async () => {
       let capturedUrl = '';

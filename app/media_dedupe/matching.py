@@ -1,14 +1,15 @@
-"""Rank direct media matches. A group never inherits a match through a member."""
+"""Compare every viable pair and keep only direct evidence for each decision."""
 
 from __future__ import annotations
 
 import zlib
 from base64 import b64decode
-from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from functools import lru_cache
 
 import numpy as np
 
+from .candidates import HASH_DISTANCE, ORIENTATION_DISTANCE, candidate_rows, colour_limits, comparison_key
 from .fingerprints import (
     AUDIO_BANDS,
     PHOTO_EDGE,
@@ -16,8 +17,9 @@ from .fingerprints import (
     VIDEO_EDGE,
     oriented,
 )
+from .relations import RANK, components
 
-_RANK = {"similar": 1, "possible": 2, "high": 3, "exact": 4}
+MATCH_VERSION = "direct-pairs-v2"
 
 
 def _result(level: str, evidence: str, visual: float, audio: float | None = None,
@@ -68,8 +70,9 @@ def _scores(a: np.ndarray, b: np.ndarray, pairs: tuple[np.ndarray, np.ndarray] |
     return np.clip(1 - 0.47 * rms / np.sqrt(variation + 400) - mean / 280 - rms / 500, 0, 1)
 
 
-def _aligned_stills(image: np.ndarray) -> np.ndarray:
-    """Small symmetric and one-edge crops on the reduced grid, without rereading files."""
+@lru_cache(maxsize=1)
+def _crop_grid():
+    """The interpolation coordinates are fixed by the sampling grid, not the picture."""
     edge = PHOTO_EDGE
     trims = ((1, 1, 1, 1), (2, 2, 2, 2), (3, 3, 3, 3),
              (0, 0, 2, 2), (2, 2, 0, 0), (2, 0, 0, 0), (0, 2, 0, 0),
@@ -80,6 +83,12 @@ def _aligned_stills(image: np.ndarray) -> np.ndarray:
     xi, yi = x.astype(int), y.astype(int)
     dx, dy = x - xi, y - yi
     xi2, yi2 = np.minimum(xi + 1, edge - 1), np.minimum(yi + 1, edge - 1)
+    return xi, yi, dx, dy, xi2, yi2
+
+
+def _aligned_stills(image: np.ndarray) -> np.ndarray:
+    """Small symmetric and one-edge crops on the reduced grid, without rereading files."""
+    xi, yi, dx, dy, xi2, yi2 = _crop_grid()
     source = image[0]
     return ((1 - dy) * ((1 - dx) * source[yi[..., 0], xi[..., 0]] + dx * source[yi[..., 0], xi2[..., 0]])
             + dy * ((1 - dx) * source[yi2[..., 0], xi[..., 0]] + dx * source[yi2[..., 0], xi2[..., 0]]))
@@ -243,13 +252,21 @@ def compare_pair(a: dict, b: dict) -> dict | None:
     transforms = []
     if left.get("colors") and right.get("colors") and not _equal(left, right, "sha256"):
         moving = a["kind"] == "video" or left.get("animated")
+        near, far = colour_limits(moving)
         distance = sum(abs(x - y) for x, y in zip(left["colors"], right["colors"])) / 48
         if not moving and right.get("orientations"):
             original = int(left["phashes"][0], 16)
             transforms = [i for i, value in enumerate(right["orientations"], 1)
-                          if (original ^ int(value, 16)).bit_count() <= 12]
-        direct = distance <= (24 if moving else 16) or (distance <= (60 if moving else 40) and any(
-            (int(x, 16) ^ int(y, 16)).bit_count() <= 18
+                          if (original ^ int(value, 16)).bit_count() <= ORIENTATION_DISTANCE]
+            # DCT rounding can admit a transform in one direction only. Include
+            # its inverse, then apply the same direct pixel threshold as before.
+            reverse = int(right["phashes"][0], 16)
+            for i, value in enumerate(left.get("orientations", ()), 1):
+                inverse = 4 - i if i < 4 else i
+                if inverse not in transforms and (reverse ^ int(value, 16)).bit_count() <= ORIENTATION_DISTANCE:
+                    transforms.append(inverse)
+        direct = distance <= near or (distance <= far and any(
+            (int(x, 16) ^ int(y, 16)).bit_count() <= HASH_DISTANCE
             for x in left["phashes"] for y in right["phashes"]
         ))
         if not direct and not transforms:
@@ -263,27 +280,9 @@ def compare_pair(a: dict, b: dict) -> dict | None:
     if not motion:
         level = "similar" if photo["level"] == "similar" else "possible"
         return _result(level, "静态照片相似，配对视频未能确认同源。请成对核实。", photo["visual"])
-    level = min(photo["level"], motion["level"], key=_RANK.get)
+    level = min(photo["level"], motion["level"], key=RANK.get)
     return _result(level, f"实况照片成对比对。{photo['evidence']}{motion['evidence']}",
                    min(photo["visual"], motion["visual"]), motion["audio"], motion["offset"])
-
-
-def _keys(item: dict, *, query: bool = False) -> Iterator[tuple]:
-    fp = item["fp"]
-    for field in ("sha256", "pixel_sha256"):
-        if fp.get(field):
-            yield item["kind"], field, fp[field]
-    for value in fp.get("phashes", ()):
-        bits = int(value, 16)
-        for i in range(6):
-            yield item["kind"], i, (bits >> (10 * i)) & 1023
-    # Store only the anchor's original hash. Query its 16-bit bands in the
-    # seven alternate orientations without growing the index eightfold.
-    if fp.get("orientations"):
-        for value in fp["orientations"] if query else fp["phashes"][:1]:
-            bits = int(value, 16)
-            for i in range(4):
-                yield item["kind"], "orientation", i, (bits >> (16 * i)) & 65535
 
 
 def _quality(item: dict) -> tuple:
@@ -296,52 +295,91 @@ def _quality(item: dict) -> tuple:
     return quality, length, item.get("side") == "library", item.get("size", 0)
 
 
-def find_groups(items: list[dict], *, compare: bool, checkpoint: Callable[[], None]) -> list[dict]:
-    """Prefer the strongest direct match and index only anchors, never their matches."""
-    anchors = []
-    index = defaultdict(list)
-    members = defaultdict(list)
-    # Compare mode indexes every protected library version before new media.
-    ordered = sorted(items, key=lambda i: i["side"] != "library") if compare else items
-    for item in ordered:
-        checkpoint()
-        best = None
-        if not compare or item["side"] == "incoming":
-            candidates = (range(len(anchors)) if len(items) <= 64
-                          else sorted({i for key in _keys(item, query=True) for i in index.get(key, ())}))
-            for n, i in enumerate(candidates):
-                if n and n % 32 == 0:
-                    checkpoint()
-                match = compare_pair(anchors[i], item)
-                if not match:
-                    continue
-                rank = (_RANK[match["level"]], match["visual"], _quality(anchors[i]))
-                if best is None or rank > best[0]:
-                    best = rank, i, match
-                if match["level"] == "exact":
-                    break
-        if best:
-            _, i, match = best
-            members[i].append((item, match))
-        elif not compare or item["side"] == "library":
-            for key in set(_keys(item)):
-                index[key].append(len(anchors))
-            anchors.append(item)
+def _candidates(items, compare, checkpoint):
+    """Count the proposed comparisons without materializing millions of Python pairs."""
+    # Keep at most ~16 MiB of indices. For a very dense scope regenerate the
+    # cheap numeric screen instead of growing a quadratic list in the Worker.
+    packed = []
+    total = 0
+    for right, left in candidate_rows(items, compare, checkpoint):
+        total += len(left)
+        if total <= 2_000_000:
+            packed.append((right, left))
+    if total > 2_000_000:
+        packed.clear()
+        rows = candidate_rows(items, compare, checkpoint)
+    else:
+        rows = packed
+    return total, ((items[index], items[right]) for right, left in rows for index in left)
 
-    groups = []
-    for i, matched in members.items():
+
+def _direct(pairs: Iterable[tuple[dict, dict]], checkpoint: Callable[[], None]) -> Iterator[tuple]:
+    for n, (a, b) in enumerate(pairs):
+        if not n % 32:
+            checkpoint()
+        yield a, b, compare_pair(a, b)
+
+
+def _matched_groups(ordered: list[dict], results: Iterable[tuple], compare: bool, checkpoint):
+    """Library comparison retains the strongest protected reference per incoming asset."""
+    best_library = {}
+    pairs = []
+    aliases = {}
+    for a, b, verdict in results:
+        if not verdict:
+            continue
+        edge = {"left_id": a["id"], "right_id": b["id"], **verdict}
+        if compare:
+            previous = best_library.get(b["id"])
+            rank = (RANK[verdict["level"]], verdict["visual"], _quality(a))
+            if previous is None or rank > previous[0]:
+                best_library[b["id"]] = rank, edge
+        elif verdict["level"] == "exact" or (
+            verdict["level"] == "high" and a["kind"] == "image"
+            and _equal(a["fp"], b["fp"], "pixel_sha256") and comparison_key(a) == comparison_key(b)
+        ):
+            aliases[b["id"]] = a["id"]
+        else:
+            pairs.append(edge)
+    if compare:
+        pairs = [edge for _, edge in best_library.values()]
+
+    by_id = {item["id"]: item for item in ordered}
+    members = [{"id": key, **({"match_id": aliases[key]} if key in aliases else {})} for key in by_id]
+    for group, edges in components(members, pairs):
         checkpoint()
-        anchor = anchors[i]
-        # Show the weakest evidence so an uncertain edge cannot inherit
-        # automatic recommendations from a stronger one in the same group.
-        _, weakest = min(matched, key=lambda pair: (_RANK[pair[1]["level"]], pair[1]["visual"]))
-        best = max([anchor, *(item for item, _ in matched)], key=_quality)
-        groups.append({
-            "level": weakest["level"], "evidence": weakest["evidence"], "recommended_id": best["id"],
-            "members": [
-                {"id": anchor["id"], "offset": 0.0, "visual": 1.0, "audio": None},
-                *[{"id": item["id"], "offset": match["offset"], "visual": match["visual"],
-                   "audio": match["audio"], "evidence": match["evidence"]} for item, match in matched],
-            ],
-        })
-    return groups
+        first = group[0]["id"]
+        direct = {p["right_id"]: p for p in edges if p["left_id"] == first}
+        byte_ids = {}
+        same_pixels = False
+        for member in group:
+            key = member.get("match_id", member["id"])
+            item = by_id[member["id"]]
+            if item["kind"] == "image" and key != member["id"] and not _equal(
+                item["fp"], by_id[key]["fp"], "sha256"
+            ):
+                same_pixels = True
+                member["byte_id"] = byte_ids.setdefault(item["fp"]["sha256"], member["id"])
+                member["evidence"] = "还原后像素一致，文件字节不同。"
+            if key == first:
+                member.update(offset=0.0, visual=1.0, audio=None)
+            elif match := direct.get(key):
+                member.update({field: match[field] for field in ("offset", "visual", "audio", "evidence")})
+        strongest = max(group, key=lambda m: _quality(by_id[m["id"]]))
+        weakest = min(edges, key=lambda p: (RANK[p["level"]], p["visual"]), default=None)
+        level = "high" if same_pixels else "exact"
+        evidence = "还原后像素一致，文件字节不同。" if same_pixels else "文件完整 SHA-256 一致。"
+        yield {
+            "level": weakest["level"] if weakest else level,
+            "evidence": weakest["evidence"] if weakest else evidence,
+            "recommended_id": strongest["id"], "members": group, "pairs": edges,
+        }
+
+
+def find_groups(items: list[dict], *, compare: bool, checkpoint: Callable[[], None],
+                resolve_pairs: Callable | None = None) -> list[dict]:
+    """The comparison set is independent of which versions matched earlier in the scan."""
+    ordered = sorted(items, key=lambda item: item["side"] != "library") if compare else items
+    total, pairs = _candidates(ordered, compare, checkpoint)
+    results = resolve_pairs(pairs, total) if resolve_pairs else _direct(pairs, checkpoint)
+    return list(_matched_groups(ordered, results, compare, checkpoint))

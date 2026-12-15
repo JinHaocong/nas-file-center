@@ -14,13 +14,30 @@ export interface ScanJob extends Scan {
   status: TaskStatus;
   created_at: string;
   error: string | null;
-  progress: { current: number; total: number; phase: string; message: string; cached: number };
+  progress: {
+    current: number;
+    total: number;
+    phase: string;
+    message: string;
+    cached: number;
+    pair_current?: number;
+    pair_total?: number;
+    pair_cached?: number;
+    shared_decodes?: number;
+    unpaired?: number;
+    unreadable?: number;
+  };
   skipped: number;
   execution_enabled: boolean;
 }
 
 export interface Entry {
   id: string;
+  /** These stay stable when a previous review leaves a smaller group. */
+  letter?: string;
+  match_id?: string;
+  /** Distinct file content with the same rendered pixels as its representative. */
+  byte_id?: string;
   name: string;
   path: string;
   folder: string;
@@ -55,6 +72,17 @@ export type Review = Omit<Decision, 'type' | 'destination' | 'unconfirmed_ids'> 
   type: Exclude<Decision['type'], 'done'> | 'reset';
 };
 
+/** Evidence is directional. The right-hand clip starts at offset seconds on the left-hand timeline. */
+export interface MediaPair {
+  left_id: string;
+  right_id: string;
+  level: 'exact' | 'high' | 'possible' | 'similar';
+  visual: number;
+  audio: number | null;
+  offset: number;
+  evidence: string;
+}
+
 export interface Group {
   id: string;
   label: string;
@@ -64,6 +92,8 @@ export interface Group {
   recommendation: string;
   recommended_id: string;
   versions: Entry[];
+  /** Absent on legacy scans, which only compared each version to the first. */
+  pairs?: MediaPair[];
   decision: Decision | null;
 }
 

@@ -727,7 +727,8 @@ class TaskService:
 
         return atomic_task_transition(self.SessionLocal, task_id, _transition)
 
-    def delete_task(self, task_id: int, *, reclaim_reports: bool = True) -> dict:
+    def delete_task(self, task_id: int, *, reclaim_reports: bool = True,
+                    clear_media_cache: bool = False, clear_media_ignores: bool = False) -> dict:
         def _transition(session: Session, job: WorkJob, *args: Any):
             _require_generic_task_control(job)
             if job.status not in TERMINAL_STATES:
@@ -735,8 +736,9 @@ class TaskService:
             if job.kind in MEDIA_TASKS:
                 if not reclaim_reports:
                     raise ValueError("只有管理员可以清理媒体去重任务")
-                return {"deleted": True, "id": public_task_id(job),
-                        "media_cleanup": clear_media_tasks(session, target=job)}
+                return {"deleted": True, "id": public_task_id(job), "media_cleanup": clear_media_tasks(
+                    session, target=job, clear_media_cache=clear_media_cache, clear_media_ignores=clear_media_ignores,
+                )}
             if self.report_settings is not None and is_report_task(job):
                 disposition = (request_report_cleanup(session, job, self.report_settings)
                                if reclaim_reports else "retained_count")
@@ -763,7 +765,8 @@ class TaskService:
             clear_preview_cache()
         return result
 
-    def clear_task_history(self, statuses: list[str] | None = None, *, reclaim_reports: bool = True) -> dict:
+    def clear_task_history(self, statuses: list[str] | None = None, *, reclaim_reports: bool = True,
+                           clear_media_cache: bool = False, clear_media_ignores: bool = False) -> dict:
         if statuses is None:
             target_statuses = set(TERMINAL_STATES)
         elif len(statuses) == 0:
@@ -791,7 +794,10 @@ class TaskService:
                     if disposition:
                         report_counts[disposition] += 1
                     _dismiss_task(job)
-            media = clear_media_tasks(session, statuses=target_statuses) if reclaim_reports else None
+            media = clear_media_tasks(
+                session, statuses=target_statuses,
+                clear_media_cache=clear_media_cache, clear_media_ignores=clear_media_ignores,
+            ) if reclaim_reports else None
             retain_stmt = select(WorkJob).where(
                 WorkJob.status.in_(target_statuses), _preserved_organizer_history(), WorkJob.kind.not_in(MEDIA_TASKS),
             )
@@ -818,7 +824,7 @@ class TaskService:
         response = {"deleted_count": count, **({"report_cleanup": report_counts} if report_dismissed else {})}
         if media and any(media.values()):
             response["media_cleanup"] = media
-            if media["job_count"]:
+            if media["job_count"] or media["fingerprint_count"]:
                 clear_preview_cache()
         return response
 

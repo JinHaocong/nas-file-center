@@ -770,11 +770,19 @@ class FileCenterService:
     def retry_task(self, task_id: int, user_id: int | None = None) -> dict:
         return self.task_service.retry_task(task_id, user_id=user_id)
 
-    def delete_task(self, task_id: int, *, reclaim_reports: bool = True) -> dict:
-        return self.task_service.delete_task(task_id, reclaim_reports=reclaim_reports)
+    def delete_task(self, task_id: int, *, reclaim_reports: bool = True,
+                    clear_media_cache: bool = False, clear_media_ignores: bool = False) -> dict:
+        return self.task_service.delete_task(
+            task_id, reclaim_reports=reclaim_reports,
+            clear_media_cache=clear_media_cache, clear_media_ignores=clear_media_ignores,
+        )
 
-    def clear_task_history(self, statuses: list[str] | None = None, *, reclaim_reports: bool = True) -> dict:
-        return self.task_service.clear_task_history(statuses, reclaim_reports=reclaim_reports)
+    def clear_task_history(self, statuses: list[str] | None = None, *, reclaim_reports: bool = True,
+                           clear_media_cache: bool = False, clear_media_ignores: bool = False) -> dict:
+        return self.task_service.clear_task_history(
+            statuses, reclaim_reports=reclaim_reports,
+            clear_media_cache=clear_media_cache, clear_media_ignores=clear_media_ignores,
+        )
 
     def get_task_logs(
         self,

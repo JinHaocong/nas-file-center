@@ -106,8 +106,15 @@ export interface MediaCleanupFeedback {
   scan_count: number;
   job_count: number;
   fingerprint_count: number;
+  ignore_count?: number;
   /** Scans protected by unfinished work, a pending review or a partial status match. */
   skipped_count: number;
+}
+
+/** Extra cleanup is opt-in and never changes the media files themselves. */
+export interface MediaCleanupOptions {
+  clear_media_cache?: boolean;
+  clear_media_ignores?: boolean;
 }
 
 export type OrganizerReportStatus = 'retained' | 'reclaimable' | 'orphan' | 'pending' | 'released' | 'unknown';

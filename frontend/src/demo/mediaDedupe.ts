@@ -1,5 +1,6 @@
-import type { Decision, Entry, Group, Plan, Scan, ScanJob, Tab } from '../api/mediaDedupe';
-import type { MediaCleanupFeedback } from '../types/task';
+import type { Decision, Entry, Group, MediaPair, Plan, Scan, ScanJob, Tab } from '../api/mediaDedupe';
+import { directMatches, letter, validChoice } from '../pages/MediaDedupe/reviewModel';
+import type { MediaCleanupFeedback, MediaCleanupOptions } from '../types/task';
 import { progress, task, timestamp, type DemoTask } from './fixtures';
 import coast from './images/coast.jpg';
 import woods from './images/woods.jpg';
@@ -17,6 +18,9 @@ import lake from './images/lake.jpg';
 
 const defaultScan: Scan = {
   mode: 'compare', kind: 'all', incoming: '/data/Download', library: '/data/Else', name: '下载目录与已有图库',
+};
+const withinScan: Scan = {
+  mode: 'within', kind: 'all', incoming: '/data/摄影素材/旅行', library: '', name: '旅行素材内查重',
 };
 const videos = [flower, small, cropped];
 const motions = [cityA, cityB];
@@ -91,17 +95,30 @@ const examples: Sample[] = [
   },
 ];
 
+// The same three exports used to reproduce the previously hidden B/C match.
+const coastVersions: Sample = {
+  id: 'coast', label: '海岸日落', kind: 'image', level: 'similar', asset: coast,
+  evidence: 'A 与 B 的画面相似度为 78.6%。', recommendation: '请逐对核实各版本的取景差异。',
+  versions: [
+    { name: '海岸日落_裁切.jpg', folder: '海边随拍/导出', size: 67844 / 1048576, dimensions: '756 × 490', detail: 'JPEG', note: '无拍摄信息' },
+    { name: 'DSC_0172.jpg', folder: '海边随拍/原片', size: 87080 / 1048576, dimensions: '900 × 583', detail: 'JPEG', note: '无拍摄信息' },
+    { name: '海岸日落_调亮.jpg', folder: '海边随拍/分享', size: 63994 / 1048576, dimensions: '684 × 443', detail: 'JPEG', note: '无拍摄信息' },
+  ],
+};
+
 /** Make genuinely different local media for the regular pixel comparison tool. */
-async function variant(url: string, scale: number, effect: 'watermark' | 'crop' | 'small') {
+async function variant(url: string, scale: number, effect: 'watermark' | 'crop' | 'small' | 'dark' | 'bright') {
   const image = new Image();
   image.src = url;
   await image.decode();
   const canvas = document.createElement('canvas');
-  const width = canvas.width = image.naturalWidth;
-  const height = canvas.height = image.naturalHeight;
+  const width = canvas.width = effect === 'dark' ? 756 : effect === 'bright' ? 684 : image.naturalWidth;
+  const height = canvas.height = Math.round(width * image.naturalHeight / image.naturalWidth);
   const ctx = canvas.getContext('2d')!;
   if (effect === 'watermark') ctx.filter = 'saturate(1.06) contrast(1.04) brightness(.966)';
   if (effect === 'small') ctx.filter = 'blur(1.5px)';
+  if (effect === 'dark') ctx.filter = 'brightness(.88)';
+  if (effect === 'bright') ctx.filter = 'brightness(1.09)';
   ctx.drawImage(image, (1 - scale) * width / 2, (1 - scale) * height / 2, width * scale, height * scale);
   if (effect === 'watermark') {
     ctx.filter = 'none';
@@ -113,14 +130,17 @@ async function variant(url: string, scale: number, effect: 'watermark' | 'crop' 
     ctx.shadowBlur = 5;
     ctx.fillText('COAST / 26', width * .95, height * .745);
   }
-  return new Promise<string>(resolve => canvas.toBlob(blob => resolve(blob ? URL.createObjectURL(blob) : url)));
+  const jpeg = effect === 'dark' || effect === 'bright';
+  return new Promise<string>(resolve => canvas.toBlob(blob => resolve(blob ? URL.createObjectURL(blob) : url),
+    jpeg ? 'image/jpeg' : 'image/png', .92));
 }
 
 let assets: Promise<Record<string, string>> | undefined;
 async function sampleAssets() {
   assets ??= Promise.all([variant(coast, 1, 'watermark'), variant(deer, 1.18, 'crop'),
-    variant(city, 1.05, 'crop'), variant(woods, 1, 'small')]).then(([sunset, deer, live, road]) =>
-    ({ sunset, deer, live, road }));
+    variant(city, 1.05, 'crop'), variant(woods, 1, 'small'), variant(coast, 1.075, 'dark'),
+    variant(coast, 1.02, 'bright')]).then(([sunset, deer, live, road, dark, bright]) =>
+    ({ sunset, deer, live, road, dark, bright }));
   return assets;
 }
 
@@ -131,32 +151,49 @@ interface RecordState {
   execution: number;
   plan: Plan;
   decisions: Map<string, Decision>;
+  /** Snapshot of simulated removals before this scan. Older receipts remain readable. */
+  removed: Set<string>;
 }
 
 const noPlan: Plan = {
   id: '', status: 'none', count: 0, bytes: 0, destination: null, job_id: null, zspace_available: true, error: null,
 };
 const records: RecordState[] = [];
+const cachedScopes = new Set<string>();
+const ignored = new Map<string, Map<string, Decision>>();
+const recycled = new Map<string, Set<string>>();
+
+/** Keep demo memory scoped to the same two roots and media selection. */
+function scopeKey(config: Scan) {
+  return JSON.stringify([config.mode, config.incoming, config.library, config.kind]);
+}
 let serial = 428n;
 function nextId() { return String(serial++); }
 
 function createRecord(config: Scan, ready = false) {
   const scan: ScanJob = {
     ...config, status: ready ? 'completed' : 'running', id: nextId(), created_at: ready ? timestamp : new Date().toISOString(),
-    progress: { current: ready ? 1850 : 74, total: 1850, phase: ready ? 'complete' : 'read',
-      cached: ready ? 1270 : 51, message: ready ? '扫描完成' : '读取媒体信息' },
+    progress: { current: ready ? 1850 : 0, total: 1850, phase: ready ? 'completed' : 'inventory',
+      cached: ready ? 1726 : 0, message: ready ? '扫描完成' : '读取媒体信息',
+      pair_total: ready ? 5280 : 0, pair_current: ready ? 5280 : 0, pair_cached: ready ? 4816 : 0,
+      shared_decodes: ready ? 12 : 0, unpaired: 0, unreadable: 0 },
     skipped: 0, error: null, execution_enabled: true,
   };
-  const decisions = new Map<string, Decision>();
-  const previous = records.find(row => row.scan.incoming === config.incoming && row.scan.library === config.library);
-  previous?.decisions.forEach((decision, id) => { if (decision.type === 'ignore') decisions.set(id, decision); });
-  records.unshift({ scan, started: Date.now(), elapsed: 0, execution: 0, plan: noPlan, decisions });
+  const scope = scopeKey(config);
+  if (ready) cachedScopes.add(scope);
+  const decisions = new Map(ignored.get(scope));
+  records.unshift({ scan, started: Date.now(), elapsed: 0, execution: 0, plan: noPlan, decisions,
+    removed: new Set(recycled.get(config.incoming)) });
   return scan;
 }
 
 export function resetMediaDedupe() {
   records.length = 0;
+  cachedScopes.clear();
+  ignored.clear();
+  recycled.clear();
   serial = 428n;
+  createRecord(withinScan, true);
   createRecord(defaultScan, true);
 }
 resetMediaDedupe();
@@ -166,20 +203,34 @@ function refresh(record: RecordState) {
   const { scan, plan } = record;
   if (scan.status === 'running') {
     const elapsed = Date.now() - record.started + record.elapsed;
-    const percent = Math.min(100, 4 + Math.floor(elapsed / 300) * 4);
-    const message = percent < 26 ? '读取媒体信息' : percent < 79 ? '比对媒体指纹' :
-      percent < 100 ? '核对时间轴和画面' : '扫描完成';
-    scan.progress = { current: Math.round(percent * 18.5), total: 1850, cached: Math.round(percent * 12.7),
-      phase: percent === 100 ? 'complete' : 'scan', message };
-    if (percent === 100) scan.status = 'completed';
+    const scope = scopeKey(scan);
+    const warm = cachedScopes.has(scope);
+    const current = Math.min(1850, Math.round(elapsed / 4800 * 1850));
+    const matching = current === 1850;
+    const ratio = Math.max(0, Math.min(1, (elapsed - 4800) / 3800));
+    const phase = ratio === 1 ? 'completed' : matching ? 'matching' : elapsed < 650 ? 'inventory' : 'fingerprints';
+    const message = { completed: '扫描完成', matching: '逐对比对候选素材', inventory: '读取媒体信息', fingerprints: '计算媒体指纹' };
+    scan.progress = {
+      current, total: 1850, cached: warm ? Math.min(current, 1726) : 0, phase, message: message[phase],
+      pair_current: Math.round(ratio * 5280), pair_total: matching ? 5280 : 0, pair_cached: warm ? Math.round(ratio * 4816) : 0,
+      unpaired: 0, unreadable: 0, shared_decodes: scan.kind === 'image' ? 0 : Math.floor(current / 150),
+    };
+    if (phase === 'completed') {
+      scan.status = 'completed';
+      cachedScopes.add(scope);
+    }
   }
   if (plan.status === 'queued' || plan.status === 'running') {
     if (Date.now() - record.execution < 900) plan.status = 'running';
     else {
       plan.status = 'completed';
+      const removed = recycled.get(scan.incoming) ?? new Set<string>();
       record.decisions.forEach((decision, id) => {
-        if (decision.type === 'plan') record.decisions.set(id, { ...decision, type: 'done', destination: plan.destination! });
+        if (decision.type !== 'plan') return;
+        decision.selected_ids.forEach(key => removed.add(key));
+        record.decisions.set(id, { ...decision, type: 'done', destination: plan.destination! });
       });
+      recycled.set(scan.incoming, removed);
     }
   }
   return scan;
@@ -206,7 +257,7 @@ export function mediaTasks() {
 }
 
 /** A demo scan owns its decisions, plan and execution. Keep unrelated fixtures untouched. */
-export function cleanupMediaTasks(target: string | string[]) {
+export function cleanupMediaTasks(target: string | string[], options: MediaCleanupOptions = {}) {
   const feedback: MediaCleanupFeedback = { scan_count: 0, job_count: 0, fingerprint_count: 0, skipped_count: 0 };
   for (let index = records.length - 1; index >= 0; index--) {
     const record = records[index];
@@ -222,11 +273,84 @@ export function cleanupMediaTasks(target: string | string[]) {
       continue;
     }
     records.splice(index, 1);
+    const scope = scopeKey(record.scan);
+    const shared = records.some(row => scopeKey(row.scan) === scope);
+    if (options.clear_media_cache && !shared && cachedScopes.delete(scope)) {
+      feedback.fingerprint_count += record.scan.progress.current;
+    }
+    if (options.clear_media_ignores && !shared) {
+      feedback.ignore_count = (feedback.ignore_count ?? 0) + (ignored.get(scope)?.size ?? 0);
+      ignored.delete(scope);
+    }
     feedback.scan_count++;
     feedback.job_count += jobs.length;
     if (typeof target === 'string') return Response.json({ id: target, deleted: true, media_cleanup: feedback });
   }
-  if (Array.isArray(target)) return Response.json({ deleted_count: feedback.job_count, media_cleanup: feedback });
+  if (Array.isArray(target)) {
+    // Full cleanup can also retire previously retained data whose last report was already removed.
+    if (['completed', 'failed', 'cancelled'].every(status => target.includes(status))) {
+      const used = new Set(records.map(record => scopeKey(record.scan)));
+      if (options.clear_media_cache) {
+        for (const scope of cachedScopes) {
+          if (!used.has(scope) && cachedScopes.delete(scope)) feedback.fingerprint_count += 1850;
+        }
+      }
+      if (options.clear_media_ignores) {
+        for (const [scope, choices] of ignored) {
+          if (used.has(scope)) continue;
+          feedback.ignore_count = (feedback.ignore_count ?? 0) + choices.size;
+          ignored.delete(scope);
+        }
+      }
+    }
+    return Response.json({ deleted_count: feedback.job_count, media_cleanup: feedback });
+  }
+}
+
+/** Measurements from the bundled image exports and garden clips. */
+function samplePairs(sample: Sample, candidates: Entry[], compare: boolean): MediaPair[] | undefined {
+  const [a, b, c] = candidates;
+  if (!c) return;
+  if (sample.id === 'coast') return [
+    { left_id: a.id, right_id: b.id, visual: .78586, level: 'similar', audio: null, offset: 0,
+      evidence: '相似素材。A 的取景更紧，画面偏暗。' },
+    { left_id: b.id, right_id: c.id, visual: .85392, level: 'possible', audio: null, offset: 0,
+      evidence: '疑似重复。C 的画面更亮，分辨率较低。' },
+  ];
+  if (sample.id !== 'flower') return;
+  const pairs: MediaPair[] = [
+    { left_id: a.id, right_id: b.id, visual: .98953, level: 'high', audio: null, offset: 0,
+      evidence: '对齐 50 帧，画面高度重复。样片静音，音频未参与判断。' },
+    { left_id: a.id, right_id: c.id, visual: .98654, level: 'high', audio: null, offset: .1,
+      evidence: '对齐 49 帧，片头相差 0.10 秒。样片静音，音频未参与判断。' },
+  ];
+  if (!compare) pairs.push({
+    left_id: b.id, right_id: c.id, visual: .98875, level: 'high', audio: null, offset: .1,
+    evidence: '对齐 49 帧，片头相差 0.10 秒。样片静音，音频未参与判断。',
+  });
+  return pairs;
+}
+
+/** A subset of the demo's three-version samples has at most one direct pair. */
+function remainingPair(group: Group, record: RecordState, removed: Set<string>, sameScan: boolean): Group | undefined {
+  const versions = group.versions.filter(entry => !removed.has(entry.id));
+  if (versions.length !== 2) return;
+  const [left, right] = versions;
+  const match = directMatches(group)(left, right);
+  if (!match || match.visual === null) return;
+  const id = group.id + '-remaining';
+  const pair = { ...match, left_id: left.id, right_id: right.id, visual: match.visual };
+  const previous = group.versions.find(entry => removed.has(entry.id));
+  const keeper = group.decision?.keep_id ?? group.recommended_id;
+  return {
+    ...group, id, level: pair.level, pairs: [pair],
+    recommended_id: versions.some(entry => entry.id === keeper) ? keeper : left.id,
+    evidence: pair.evidence,
+    recommendation: sameScan ? previous?.letter + ' 已回收。其余两个版本在本次扫描中已完成比对，可继续复核。'
+      : '请核对两个版本的画面及来源。',
+    decision: record.decisions.get(id) ?? null,
+    versions: [left, { ...right, visual: pair.visual, offset: pair.offset, evidence: pair.evidence }],
+  };
 }
 
 function groups(record: RecordState, variants: Record<string, string>): Group[] {
@@ -234,7 +358,8 @@ function groups(record: RecordState, variants: Record<string, string>): Group[] 
   const compare = scan.mode === 'compare';
   return examples.filter(sample =>
     (compare || sample.level !== 'new') && (scan.kind === 'all' || (scan.kind === 'video') === (sample.kind === 'video'))
-  ).map(sample => {
+  ).flatMap(example => {
+    const sample = !compare && example.id === 'sunset' ? coastVersions : example;
     const { asset, versions, ...data } = sample;
     const video = data.kind === 'video';
     const live = data.kind === 'live';
@@ -242,9 +367,10 @@ function groups(record: RecordState, variants: Record<string, string>): Group[] 
       const protectedFile = index === 0 && compare && data.level !== 'new';
       const folder = (protectedFile ? scan.library : scan.incoming) + '/' + version.folder;
       const edited = (data.id === 'road' ? index === 0 : index === 1) && variants[data.id];
-      return { ...version, folder, id: data.id + '-' + index, path: folder + '/' + version.name, protected: protectedFile,
+      const picture = data.id === 'coast' ? [variants.dark, asset, variants.bright][index] : edited || asset;
+      return { ...version, letter: letter(index), folder, id: data.id + '-' + index, path: folder + '/' + version.name, protected: protectedFile,
         size: Math.round(version.size * 1024 * 1024), visual: video ? [1, .9999, .9998][index] : null, audio: null,
-        preview_url: video ? videos[index] : edited || asset, thumbnail_url: asset, offset: version.offset ?? 0,
+        preview_url: video ? videos[index] : picture, thumbnail_url: data.id === 'coast' ? picture : asset, offset: version.offset ?? 0,
         duration: video ? [5.06, 5.06, 4.87][index] : live ? [2.83, 2.03][index] : null,
         motion_name: live ? version.name.replace(/\.HEIC$/, '.MOV') : null,
         motion_url: live ? motions[index] : null };
@@ -253,12 +379,20 @@ function groups(record: RecordState, variants: Record<string, string>): Group[] 
       data.recommendation = data.recommendation.replace('已有库的版本', '版本 A').replace('已有库中的原图', '版本 A')
         .replace('已有库中有完整副本，可以保留现有归档路径。', '两份内容相同，建议保留较早的归档。');
       if (data.id === 'road') {
+        data.level = 'possible';
         data.evidence = '版本 B 的分辨率更高，画面覆盖更完整。';
         data.recommendation = '建议保留版本 B。';
       }
     }
-    return { ...data, versions: candidates, recommended_id: candidates[data.id === 'road' ? 1 : 0].id,
-      decision: record.decisions.get(data.id) ?? null };
+    const group = { ...data, versions: candidates, recommended_id: candidates[data.id === 'road' || data.id === 'coast' ? 1 : 0].id,
+      decision: record.decisions.get(data.id) ?? null, pairs: samplePairs(sample, candidates, compare) };
+    if (candidates.some(entry => !entry.protected && record.removed.has(entry.id))) {
+      const surviving = remainingPair(group, record, record.removed, false);
+      return surviving ? [surviving] : [];
+    }
+    if (group.decision?.type !== 'done') return [group];
+    const remaining = remainingPair(group, record, new Set(group.decision.selected_ids), true);
+    return remaining ? [remaining, group] : [group];
   });
 }
 
@@ -299,11 +433,19 @@ function review(record: RecordState, group: Group | undefined, body: Record<stri
   const { type, keep_id, selected_ids } = body;
   if (!group || group.level === 'new' || group.decision?.type === 'done' ||
     !Array.isArray(selected_ids) || typeof keep_id !== 'string' || !group.versions.some(v => v.id === keep_id)) return invalid();
-  if (type === 'reset') record.decisions.delete(group.id);
-  else if (type === 'plan' || type === 'keep' || type === 'ignore') {
-    if (type === 'plan' && (!selected_ids.length || selected_ids.includes(keep_id) ||
-      selected_ids.some(id => !group.versions.some(v => v.id === id && !v.protected)))) return invalid();
-    record.decisions.set(group.id, { type, keep_id, selected_ids });
+  const scope = scopeKey(record.scan);
+  if (type === 'reset') {
+    record.decisions.delete(group.id);
+    ignored.get(scope)?.delete(group.id);
+  } else if (type === 'plan' || type === 'keep' || type === 'ignore') {
+    if (type === 'plan' && !validChoice(group, { keep_id, selected_ids })) return invalid();
+    const decision: Decision = { type, keep_id, selected_ids };
+    record.decisions.set(group.id, decision);
+    if (type === 'ignore') {
+      const saved = ignored.get(scope) ?? new Map<string, Decision>();
+      saved.set(group.id, decision);
+      ignored.set(scope, saved);
+    }
   } else return invalid();
   record.plan = noPlan;
   return Response.json({ ok: true });

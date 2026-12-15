@@ -9,14 +9,15 @@ import { ConsoleCheckbox } from '../ui/ConsoleCheckbox';
 import { ConsoleIcon } from '../ui/ConsoleIcon';
 import { useConsoleToast } from '../ui/ConsoleToast';
 import { forgetMediaTasks, formatMediaCleanupFeedback, formatReportCleanupFeedback } from './task_cleanup';
+import { MediaCleanupFields, useMediaCleanupOptions } from './MediaCleanupFields';
 import { useAuth } from '../../contexts/AuthContext';
 
 interface Props { compact?: boolean; onCleaned?: () => void; }
 
 const TERMINAL_OPTIONS: { label: string; value: TerminalTaskStatus }[] = [
-  { label: '已完成 (completed)', value: 'completed' },
-  { label: '已失败 (failed)', value: 'failed' },
-  { label: '已取消 (cancelled)', value: 'cancelled' },
+  { label: '已完成', value: 'completed' },
+  { label: '已失败', value: 'failed' },
+  { label: '已取消', value: 'cancelled' },
 ];
 
 export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCleaned }) => {
@@ -33,6 +34,7 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
   const queryClient = useQueryClient();
   const { user } = useAuth();
   const demo = isDemo();
+  const cleanupOptions = useMediaCleanupOptions();
   const toast = useConsoleToast();
   const { data: visibleTotals, isFetching: totalsLoading, isError: totalsError } = useQuery({
     queryKey: ['taskCleanupVisibleTotals', user?.id, user?.role],
@@ -50,18 +52,21 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
   const handleOpen = (event?: React.MouseEvent<HTMLButtonElement>) => {
     if (submitting.current) return;
     closingSheet.current = false;
+    cleanupOptions.reset();
     event?.currentTarget.focus({ preventScroll: true });
     setSelectedStatuses(compact ? ['completed'] : ['completed', 'failed', 'cancelled']);
     setOpen(true);
   };
 
   const cleanupMutation = useMutation({
-    mutationFn: (statuses: TerminalTaskStatus[]) => tasksApi.clearTaskHistory(statuses),
+    mutationFn: (statuses: TerminalTaskStatus[]) => user?.role === 'admin'
+      ? tasksApi.clearTaskHistory(statuses, cleanupOptions.selected)
+      : tasksApi.clearTaskHistory(statuses),
     onSuccess: async res => {
       if (res.media_cleanup?.scan_count) forgetMediaTasks(queryClient);
       const feedback = [
-        res.media_cleanup?.job_count === res.deleted_count && res.deleted_count > 0 ? '' : `已清理 ${res.deleted_count} 个历史任务`,
-        formatReportCleanupFeedback(res.report_cleanup), formatMediaCleanupFeedback(res.media_cleanup),
+        res.media_cleanup?.job_count === res.deleted_count ? '' : `已清理 ${res.deleted_count} 个历史任务`,
+        formatReportCleanupFeedback(res.report_cleanup), formatMediaCleanupFeedback(res.media_cleanup, cleanupOptions.selected),
         demo ? '演示仅清理智能媒体去重任务' : '',
       ].filter(Boolean).join('。');
       if (res.media_cleanup?.skipped_count) toast.info(feedback);
@@ -172,21 +177,21 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
             <div className="nfc-v2-history-body nfc-history-cleanup-stack">
               <div className="nfc-v2-history-warning" role="note">
                 <ConsoleIcon name="shield-check" size={18} />
-                <div><strong>{compact ? '清理所选的任务记录，媒体文件将保留。' : '清理范围说明'}</strong>
-                  <p>{demo ? '演示仅清理智能媒体去重任务，其他示例任务会保留。' :
-                    compact ? '范围包括其他分页和任务类型中的所选状态。' : '清理适用于所有符合所选终态的任务，包括其他分页和任务类型。'}</p>
+                <div><strong>{demo ? '演示仅清理智能媒体去重任务，其他示例任务会保留。' :
+                    '清理所有分页中符合所选状态的任务。'}</strong>
+                  <p>媒体文件、隔离区、回收站和还原资料会保留。</p>
                 </div>
               </div>
 
               <fieldset className="nfc-v2-history-statuses">
-                <legend>{compact ? '选择状态 · 当前可见记录' : '选择要清理的历史任务状态：'}</legend>
+                <legend>{compact ? '选择状态 · 当前可见记录' : '选择任务状态'}</legend>
                 {TERMINAL_OPTIONS.map((option, index) => (
                   <label key={option.value}>
                     <ConsoleCheckbox value={option.value}
                       checked={selectedStatuses.includes(option.value)}
                       disabled={cleanupMutation.isPending}
                       onCheckedChange={checked => toggle(option.value, checked)} />
-                    <span>{compact ? option.label.split(' ')[0] : option.label}</span>
+                    <span>{option.label}</span>
                     {compact && <small className="nfc-task-cleanup-visible-count">
                       {!totalsLoading && !totalsError && visibleTotals ? `${visibleTotals[index].toLocaleString()} 条` : '—'}
                     </small>}
@@ -194,16 +199,17 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
                 ))}
               </fieldset>
 
+              {user?.role === 'admin' && <MediaCleanupFields allStatuses={selectedStatuses.length === TERMINAL_OPTIONS.length}
+                options={cleanupOptions} busy={cleanupMutation.isPending} />}
               <section className="nfc-v2-history-impacts" aria-label="影响与安全说明">
                 <strong>清理影响</strong>
                 <ul className="nfc-history-cleanup-list">
-                  {!demo && <li>可安全回收的智能整理报告会排队清理。</li>}
                   {user?.role === 'admin' && <>
-                    <li>智能媒体去重按整次扫描清理。仅当扫描和全部执行任务都符合所选状态时才会清理，待核对的回收任务会跳过。</li>
-                    <li>永久清除扫描结果、复核选择（含待处理项）、忽略记录、计划、任务日志（Task Logs）和不再共用的指纹。</li>
+                    <li>媒体去重按整次扫描清理，删除结果、复核选择、计划及日志。</li>
+                    <li>关联任务须全部符合所选状态。待核对的回收任务会跳过。</li>
                   </>}
-                  <li>隔离区、回收站和还原所需资料会保留。</li>
-                  <li>NAS 媒体文件、Audit 审计记录和活动任务会保留。</li>
+                  {!demo && <li>{user?.role === 'admin' ? '可回收的整理报告会排队清理，审计记录会保留。'
+                    : '智能媒体去重任务、整理报告和审计记录会保留。'}</li>}
                 </ul>
               </section>
             </div>

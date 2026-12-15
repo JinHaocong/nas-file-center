@@ -84,6 +84,7 @@ import './styles/console-v2-workspace-layout.css';
 import './styles/console-v2-worker-queue.css';
 
 import './pages/MediaDedupe/review.css';
+import './components/tasks/media-cleanup.css';
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

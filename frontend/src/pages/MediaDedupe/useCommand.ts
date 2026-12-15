@@ -15,5 +15,6 @@ export function useCommand() {
     lock.current = true;
     mutate(command);
   }
-  return { run, busy: isPending, error: error ? getStructuredApiError(error).message : undefined, reset };
+  const issue = error ? getStructuredApiError(error) : undefined;
+  return { run, busy: isPending, error: issue?.message, errorCode: issue?.code, reset };
 }

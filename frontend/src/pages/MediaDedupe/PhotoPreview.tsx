@@ -6,7 +6,7 @@ import {
 
 import type { Entry, Group } from '../../api/mediaDedupe';
 import { compareImages, projection, type Difference } from './difference';
-import { letter } from './reviewModel';
+import { versionLetter } from './reviewModel';
 
 const modes = [
   ['side', '并排', Columns2], ['slide', '滑动', SquareSplitHorizontal], ['difference', '差异', Scan],
@@ -118,11 +118,12 @@ export function PhotoPreview({ group, focus }: { group: Group; focus: number }) 
   </div>;
   const display = (expanded: boolean) => <div className="md-photo-space" data-mode={mode} data-zoom={zoom > 1}>
     {mode === 'side' ? [0, focus].map(i => <div className="md-frame" key={i} onPointerDown={begin} onPointerMove={move}>
-      {art(group.versions[i])}<span className="md-frame-tag">{letter(i)}</span>
+      {art(group.versions[i])}<span className="md-frame-tag">{versionLetter(group, i)}</span>
     </div>) : <div className="md-frame md-combined" onPointerDown={begin} onPointerMove={move}>
       {mode === 'slide' ? <>
         {art(second)}<div className="md-clipped" style={{ clipPath: 'inset(0 ' + (100 - split) + '% 0 0)' }}>{art(first)}</div>
-        <span className="md-frame-tag">A</span><span className="md-frame-tag right">{letter(focus)}</span>
+        <span className="md-frame-tag">{versionLetter(group, 0)}</span>
+        <span className="md-frame-tag right">{versionLetter(group, focus)}</span>
         <div className="md-split-mark" style={{ left: split + '%' }}><GripVertical size={18} /></div>
         <input type="range" className="md-range-split" value={split} min="1" max="99" aria-label="左右滑动比较图片"
           style={{ clipPath: zoom > 1 ? 'inset(0 calc(' + (100 - split) + '% - 25px) 0 calc(' + split + '% - 25px))' : undefined }}
