@@ -24,6 +24,10 @@ class PikPakStorageError(Exception):
     """Local failure suitable for display in the transfer ledger."""
 
 
+class IncompleteDownload(PikPakStorageError):
+    """A private, regular file was downloaded but did not match its expected size."""
+
+
 @contextmanager
 def _local_errors() -> Iterator[None]:
     """Keep raw OS paths out of the task and preserve errors raised by the CLI."""
@@ -196,13 +200,10 @@ class PikPakStorage:
             if _existing(live, target.name, directory=False):
                 return False
             info = _stat(stage, "payload")
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or info.st_size != size
-                or info.st_dev != os.fstat(parent).st_dev
-            ):
-                raise PikPakStorageError("下载文件的类型或大小与云端不符。")
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != os.fstat(parent).st_dev:
+                raise PikPakStorageError("下载临时文件类型或挂载异常。")
+            if info.st_size != size:
+                raise IncompleteDownload("下载文件大小与云端不符。")
             try:
                 _publish(stage, live, target.name)
             except FileExistsError:

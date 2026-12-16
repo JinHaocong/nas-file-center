@@ -21,11 +21,12 @@ from .configuration import read_configuration
 from .pikpak_cli import PikPakCLI, PikPakError
 from .pikpak_models import PikPakPart as Part
 from .pikpak_models import PikPakTransfer as Job
-from .pikpak_storage import PikPakStorage, PikPakStorageError
+from .pikpak_storage import IncompleteDownload, PikPakStorage, PikPakStorageError
 
 log = logging.getLogger(__name__)
 _INTERRUPTED = "复制服务已重启，已保存的文件会保留。"
 _RETRY_DELAY = 15
+_FILE_ERRORS = {"PIKPAK_NETWORK", "PIKPAK_TIMEOUT", "PIKPAK_LIMIT", "PIKPAK_MISSING", "PIKPAK_INCOMPLETE"}
 
 
 def _manifest(cli, selected, check, cancelled):
@@ -71,16 +72,22 @@ class _Run:
     files: list | None = None
     store: PikPakStorage | None = None
     cli: PikPakCLI | None = None
-    # A deferred transient failure is tried once more with a fresh download link.
+    # Failed files get one extra pass after all original attempts have settled.
     retry: deque[int] = field(default_factory=deque)
+    retrying: bool = False
     next_index: int = 0
     preparing: bool = True
     inflight: int = 0
-    error: str | None = None
+    fatal_error: str | None = None
+    file_error: str | None = None
     last_turn: int = 0
 
-    def pending(self):
-        return self.files is not None and (self.retry or self.next_index < len(self.files))
+    def ready(self) -> bool:
+        if self.files is None or self.fatal_error or self.cancel.is_set():
+            return False
+        if self.next_index < len(self.files):
+            return True
+        return bool(self.retry) and (self.retrying or not self.inflight)
 
     def check(self):
         if self.cancel.is_set():
@@ -215,11 +222,11 @@ class DownloadScheduler:
         # drain naturally. Admit only the oldest tasks while the new cap is binding.
         eligible = list(self.runs.values())[:task_cap]
         for _ in range(free):
-            candidates = [r for r in eligible if not r.error and not r.cancel.is_set() and r.pending()]
+            candidates = [r for r in eligible if r.ready()]
             if not candidates:
                 return
             run = min(candidates, key=lambda r: (r.inflight, r.last_turn))
-            retry = bool(run.retry)
+            retry = run.next_index == len(run.files)
             index = run.retry.popleft() if retry else run.next_index
             item = run.files[index]
             with self.sessions.begin() as db:
@@ -230,9 +237,19 @@ class DownloadScheduler:
                 ).rowcount:
                     run.cancel.set()
                     continue
-                db.add(
-                    Part(job_id=run.key, position=index, name=item["name"], size=item["size"], status="running")
-                )
+                if retry:
+                    # Keep the failed row visible while waiting, then reuse its manifest position.
+                    part = db.get(Part, (run.key, index))
+                    part.status = "running"
+                    part.error = part.speed = None
+                    part.received = 0
+                    run.retrying = True
+                else:
+                    db.add(
+                        Part(
+                            job_id=run.key, position=index, name=item["name"], size=item["size"], status="running"
+                        )
+                    )
             self.turn += 1
             run.last_turn = self.turn
             run.inflight += 1
@@ -276,7 +293,7 @@ class DownloadScheduler:
                 break
             self._result(run, index, retry, future)
         for key, run in list(self.runs.items()):
-            if not run.inflight and not run.preparing and (run.error or run.cancel.is_set() or not run.pending()):
+            if not run.inflight and not run.preparing and not run.ready():
                 self._finish(run)
                 del self.runs[key]
 
@@ -300,18 +317,19 @@ class DownloadScheduler:
             if error is None:
                 run.cli, run.store, run.files = future.result()
             else:
-                run.error = message
+                run.fatal_error = message
                 if code in ("PIKPAK_LIMIT", "PIKPAK_TIMEOUT"):
                     self.policy.report(code)
             return
 
         run.inflight -= 1
-        transient = code in ("PIKPAK_LIMIT", "PIKPAK_TIMEOUT")
         if code and code != "PIKPAK_CANCELLED":
             self.policy.report(code)
         elif error is None and future.result():
             self.policy.report(None)
-        if transient and self.policy.snapshot()["auto"]:
+        # A timeout on one file must not stall unrelated downloads. Repeated
+        # timeouts still reduce the file budget via the adaptive policy above.
+        if code == "PIKPAK_LIMIT" and self.policy.snapshot()["auto"]:
             self.retry_after = time.monotonic() + _RETRY_DELAY
 
         with self.sessions.begin() as db:
@@ -331,14 +349,17 @@ class DownloadScheduler:
             elif row.status == "cancel_requested" or run.cancel.is_set():
                 part.status = "cancelled"
                 part.received = 0
-            elif transient and not retry and not run.error:
-                db.delete(part)
-                run.retry.append(index)
             else:
                 part.status = "failed"
                 part.received = 0
                 part.error = message
-                run.error = run.error or message
+                if code in _FILE_ERRORS or isinstance(error, IncompleteDownload):
+                    if retry:
+                        run.file_error = run.file_error or message
+                    else:
+                        run.retry.append(index)
+                else:
+                    run.fatal_error = run.fatal_error or message
 
     def _finish(self, run):
         with self.sessions.begin() as db:
@@ -346,9 +367,9 @@ class DownloadScheduler:
             row = db.get(Job, run.key)
             if row.status == "cancel_requested":
                 row.status = "cancelled"
-            elif run.error or run.cancel.is_set():
+            elif run.fatal_error or run.file_error or run.cancel.is_set():
                 row.status = "failed"
-                row.error = run.error or _INTERRUPTED
+                row.error = run.fatal_error or run.file_error or _INTERRUPTED
             else:
                 row.status = "completed"
                 # Fully completed rows are represented by the immutable manifest.
