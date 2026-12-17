@@ -175,24 +175,37 @@ def _compute_bulk_preview(
                 digest_items.append(digest_item)
                 continue
 
-            original_target = validate_mutation_destination(
-                entry.original_path,
-                service.settings.allowed_roots,
-                quarantine_root=service.settings.quarantine_root,
-            )
-            target_path = original_target
-            skip_preexisting_target = (
-                effective_conflict_policy == "skip"
-                and (original_target.exists() or original_target.is_symlink())
-            )
-            if effective_conflict_policy == "rename" and (
-                original_target.exists() or original_target.is_symlink()
-            ):
-                target_path = validate_mutation_destination(
-                    build_restore_rename_path(original_target, entry_id=entry.id),
+            try:
+                original_target = validate_mutation_destination(
+                    entry.original_path,
                     service.settings.allowed_roots,
                     quarantine_root=service.settings.quarantine_root,
                 )
+                target_path = original_target
+                skip_preexisting_target = (
+                    effective_conflict_policy == "skip"
+                    and (original_target.exists() or original_target.is_symlink())
+                )
+                if effective_conflict_policy == "rename" and (
+                    original_target.exists() or original_target.is_symlink()
+                ):
+                    target_path = validate_mutation_destination(
+                        build_restore_rename_path(original_target, entry_id=entry.id),
+                        service.settings.allowed_roots,
+                        quarantine_root=service.settings.quarantine_root,
+                    )
+            except (ValueError, OSError) as exc:
+                # One entry with an invalid or unreachable original path must
+                # not turn the whole preview into a 500.
+                item = {
+                    "entry_id": entry_id,
+                    "eligible": False,
+                    "reason": "RESTORE_TARGET_INVALID",
+                    "detail": str(exc),
+                }
+                items.append(item)
+                digest_items.append({**identity, **item})
+                continue
 
             item = {
                 "entry_id": entry_id,

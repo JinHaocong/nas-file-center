@@ -2254,6 +2254,13 @@ def restore_quarantine_entry(
         raise HTTPException(404, str(exc)) from exc
     except StateConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
+    except PermissionError as exc:
+        # Transactional (.tx) entries can only be restored by the Worker
+        # through the bulk restore plan; tell the client to take that path.
+        raise HTTPException(
+            409,
+            {"code": "RESTORE_REQUIRES_PLAN", "message": str(exc)},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except RuntimeError as exc:
