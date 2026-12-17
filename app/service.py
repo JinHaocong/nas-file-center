@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import threading
 import time
 from uuid import uuid4
 from typing import Callable, Literal
@@ -525,6 +526,8 @@ class FileCenterService:
         self.task_service = TaskService(self.SessionLocal, report_settings=settings)
         self.workflow_service = WorkflowService(self.SessionLocal, self.settings)
         self._preview_snapshots: dict[str, dict[str, Any]] = {}
+        # Request threads share this cache; guard it and cap its size.
+        self._preview_snapshots_lock = threading.Lock()
         if worker_database is None:
             self.reconcile_startup_entries()
 
@@ -4746,12 +4749,16 @@ class FileCenterService:
 
             now = time.time()
             # Clean expired snapshots (> 600s)
-            expired_keys = [k for k, v in self._preview_snapshots.items() if now - v.get("created_at", 0) > 600]
-            for k in expired_keys:
-                self._preview_snapshots.pop(k, None)
+            with self._preview_snapshots_lock:
+                expired_keys = [
+                    k for k, v in list(self._preview_snapshots.items())
+                    if now - v.get("created_at", 0) > 600
+                ]
+                for k in expired_keys:
+                    self._preview_snapshots.pop(k, None)
+                cached = self._preview_snapshots.get(snapshot_id) if snapshot_id else None
 
             profile_revision = profile.updated_at.isoformat() if profile.updated_at else None
-            cached = self._preview_snapshots.get(snapshot_id) if snapshot_id else None
             if (
                 cached
                 and cached.get("profile_id") == profile.id
@@ -4809,18 +4816,26 @@ class FileCenterService:
                 advanced_enabled = compilation.advanced_enabled
                 structural_required = compilation.structural_required
                 active_snapshot_id = uuid4().hex
-                self._preview_snapshots[active_snapshot_id] = {
-                    "created_at": now,
-                    "profile_id": profile.id,
-                    "profile_revision": profile_revision,
-                    "root": str(safe_root),
-                    "summary": summary,
-                    "proposals": proposals,
-                    "preview_digest": preview_digest,
-                    "source_snapshot_digest": source_snapshot_digest,
-                    "advanced_enabled": advanced_enabled,
-                    "structural_required": structural_required,
-                }
+                with self._preview_snapshots_lock:
+                    # Keep at most 32 snapshots; drop the oldest first.
+                    while len(self._preview_snapshots) >= 32:
+                        oldest = min(
+                            self._preview_snapshots,
+                            key=lambda key: self._preview_snapshots[key].get("created_at", 0),
+                        )
+                        self._preview_snapshots.pop(oldest, None)
+                    self._preview_snapshots[active_snapshot_id] = {
+                        "created_at": now,
+                        "profile_id": profile.id,
+                        "profile_revision": profile_revision,
+                        "root": str(safe_root),
+                        "summary": summary,
+                        "proposals": proposals,
+                        "preview_digest": preview_digest,
+                        "source_snapshot_digest": source_snapshot_digest,
+                        "advanced_enabled": advanced_enabled,
+                        "structural_required": structural_required,
+                    }
 
             # Filtering
             filtered = proposals
