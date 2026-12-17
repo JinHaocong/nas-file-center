@@ -199,7 +199,7 @@ class IndexCreateRequest(BaseModel):
 class IndexMatchRequest(BaseModel):
     root_keys: list[str] = Field(min_length=1)
     mode: str = "relative-path"
-    normalize_pattern: str | None = None
+    normalize_pattern: str | None = Field(default=None, max_length=512)
     normalize_replacement: str = ""
 
 
@@ -441,19 +441,19 @@ class OrganizerProfileImportRequest(BaseModel):
 class PathMatchRequest(BaseModel):
     roots: list[str]
     mode: str = "relative-path"
-    normalize_pattern: str | None = None
+    normalize_pattern: str | None = Field(default=None, max_length=512)
     normalize_replacement: str = ""
 
 
 class RenamePreviewRequest(BaseModel):
     paths: list[str]
     selected_files_only: bool = False
-    regex_pattern: str | None = None
-    regex_replacement: str = ""
-    prefix: str = ""
-    suffix: str = ""
-    number_start: int | None = None
-    number_width: int = 3
+    regex_pattern: str | None = Field(default=None, max_length=512)
+    regex_replacement: str = Field(default="", max_length=255)
+    prefix: str = Field(default="", max_length=255)
+    suffix: str = Field(default="", max_length=255)
+    number_start: int | None = Field(default=None, ge=0, le=10**9)
+    number_width: int = Field(default=3, ge=0, le=12)
     include_parent: bool = False
     source_extension: str | None = None
     target_extension: str | None = None

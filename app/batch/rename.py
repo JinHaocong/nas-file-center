@@ -3,11 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-import re
 import stat
 from typing import Iterable
 
 from app.path_safety import require_allowed_path, require_unreserved_path
+from app.utils.safe_regex import compile_user_regex, safe_sub
+
+MAX_NUMBER_WIDTH = 12
 
 
 class RenameCollisionError(ValueError):
@@ -94,11 +96,13 @@ def _new_name(source: Path, rule: RenameRule, index: int) -> str:
         extension = target_extension or extension
     base = source.stem if is_file else source.name
     if rule.regex_pattern:
-        base = re.sub(rule.regex_pattern, rule.regex_replacement, base)
+        base = safe_sub(compile_user_regex(rule.regex_pattern), rule.regex_replacement, base)
     base = f"{rule.prefix}{base}{rule.suffix}"
     if rule.include_parent:
         base = f"{source.parent.name}-{base}"
     if rule.number_start is not None:
+        if not 0 <= int(rule.number_width) <= MAX_NUMBER_WIDTH:
+            raise ValueError(f"编号位数必须在 0 到 {MAX_NUMBER_WIDTH} 之间")
         number = rule.number_start + index
         base = f"{number:0{rule.number_width}d}-{base}"
     return f"{base}{extension}"

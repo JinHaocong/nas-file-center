@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
-import re
 from typing import Iterable
 
 from app.indexing.indexer import IndexedEntry
+from app.utils.safe_regex import compile_user_regex, safe_sub
 
 
 def match_entries(
@@ -24,7 +24,7 @@ def match_entries(
     if norm_mode == "normalized" and not normalize_pattern:
         raise ValueError("normalize_pattern is required for normalized mode")
 
-    pattern = re.compile(normalize_pattern) if normalize_pattern else None
+    pattern = compile_user_regex(normalize_pattern) if normalize_pattern else None
     grouped: dict[str, list[IndexedEntry]] = defaultdict(list)
     for entry in entries:
         if entry.is_dir:
@@ -36,7 +36,7 @@ def match_entries(
         elif norm_mode == "stem":
             key = entry.stem
         else:
-            key = pattern.sub(normalize_replacement, entry.relative_path)  # type: ignore[union-attr]
+            key = safe_sub(pattern, normalize_replacement, entry.relative_path)  # type: ignore[arg-type]
         grouped[key].append(entry)
 
     result: dict[str, list[IndexedEntry]] = {}
