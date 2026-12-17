@@ -168,10 +168,37 @@ def execute_transactional_quarantine(
     # Step 4: Source Capture via Write-Once Slot using descriptor-relative traversal
     captured_source_path = attempt_dir / "captured_source"
     if not captured_source_path.exists():
+        replaced_reason: str | None = None
         with safe_open_parent_fd(source_path, valid_roots) as (src_dir_fd, src_leaf):
             with safe_open_parent_fd(captured_source_path, valid_roots) as (dst_dir_fd, dst_leaf):
                 renew_and_assert_worker_lease(session_factory, worker_id)
-                os.rename(src_leaf, dst_leaf, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+                # Steps 1-3 hash the anchor and can take a long time. If the
+                # user atomically saved a new version over the source in the
+                # meantime, renaming it here would hide their newest file in
+                # the private .tx slot. Only capture the exact anchored inode.
+                try:
+                    live = os.stat(src_leaf, dir_fd=src_dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    live = None
+                if live is None:
+                    replaced_reason = f"Source path missing before capture rename: {source_path}"
+                elif (int(live.st_dev), int(live.st_ino)) != (int(expected_dev), int(expected_ino)):
+                    replaced_reason = (
+                        f"Source path occupied by a different file before capture: {source_path}"
+                    )
+                else:
+                    os.rename(src_leaf, dst_leaf, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        if replaced_reason is not None:
+            with session_factory() as session:
+                session.execute(text("BEGIN IMMEDIATE"))
+                assert_active_worker_lease(session, worker_id)
+                entry = session.get(QuarantineEntry, entry_id)
+                entry.state = "conflict"
+                entry.tx_phase = "conflict"
+                entry.last_error = replaced_reason
+                entry.updated_at = utcnow()
+                session.commit()
+            raise RuntimeError(replaced_reason)
 
     with session_factory() as session:
         session.execute(text("BEGIN IMMEDIATE"))
