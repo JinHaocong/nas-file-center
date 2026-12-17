@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -38,6 +39,8 @@ from app.tasks.state_machine import TERMINAL_STATES
 from app.workflows.schema import WorkflowDefinition
 from app.workflows.validation import validate_raw_steps_types, validate_workflow_definition
 
+logger = logging.getLogger(__name__)
+
 
 _TARGET_ADAPTER = TypeAdapter(ScheduleTarget)
 
@@ -68,6 +71,38 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+_LATE_DISPATCH_MIN_INTERVAL_SECONDS = 600
+_LATE_DISPATCH_MAX_STEPS = 2000
+
+
+def _late_slot_to_dispatch(
+    schedule: Schedule,
+    settings: Settings,
+    *,
+    slot: datetime,
+    now: datetime,
+) -> datetime | None:
+    grace = int(getattr(settings, "scheduler_missed_grace_seconds", 0) or 0)
+    if grace <= 0:
+        return None
+    latest = slot
+    following = next_occurrence(schedule.cron_expression, schedule.timezone, after_utc=latest)
+    steps = 0
+    while following <= now:
+        latest = following
+        following = next_occurrence(schedule.cron_expression, schedule.timezone, after_utc=latest)
+        steps += 1
+        if steps > _LATE_DISPATCH_MAX_STEPS:
+            return None
+    interval = (following - latest).total_seconds()
+    lateness = (now - latest).total_seconds()
+    if interval < _LATE_DISPATCH_MIN_INTERVAL_SECONDS:
+        return None
+    if lateness > grace or lateness > interval / 2:
+        return None
+    return latest
 
 
 def _minute_floor(value: datetime) -> datetime:
@@ -344,18 +379,30 @@ def _process_due_schedule(
             session.rollback()
             return "not_due"
 
-        # V1 missed_run_policy=skip. A slot is eligible only during its own
-        # UTC minute; older slots are advanced without creating ScheduleRun or
-        # WorkJob rows.
+        # V1 missed_run_policy=skip. A slot is eligible during its own UTC
+        # minute. The Worker ticks the scheduler between jobs, so a long scan
+        # used to make every slot that fell inside it vanish silently. A late
+        # slot is now still dispatched once when it is the most recent one,
+        # the schedule runs no more often than every 10 minutes, and the delay
+        # is within both SCHEDULER_MISSED_GRACE_SECONDS and half the interval.
         if slot < _minute_floor(now):
-            schedule.next_scheduled_for_utc = next_occurrence(
-                schedule.cron_expression,
-                schedule.timezone,
-                after_utc=now,
-            )
-            schedule.updated_at = now
-            session.commit()
-            return "missed_skipped"
+            late_slot = _late_slot_to_dispatch(schedule, settings, slot=slot, now=now)
+            if late_slot is None:
+                schedule.next_scheduled_for_utc = next_occurrence(
+                    schedule.cron_expression,
+                    schedule.timezone,
+                    after_utc=now,
+                )
+                schedule.updated_at = now
+                session.commit()
+                logger.warning(
+                    "Schedule #%s missed slot %s (worker busy or offline); next run %s",
+                    schedule.id,
+                    slot.isoformat(),
+                    _as_utc(schedule.next_scheduled_for_utc).isoformat(),
+                )
+                return "missed_skipped"
+            slot = late_slot
 
         existing = session.scalar(
             select(ScheduleRun).where(

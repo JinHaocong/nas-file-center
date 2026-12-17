@@ -731,10 +731,22 @@ def worker_loop(
             except JobLeaseLost:
                 acquired = False
             except Exception:
-                # Individual job failures do not terminate the worker container
-                pass
+                # Individual job failures do not terminate the worker container,
+                # but they must be visible: an exception that escaped
+                # process_work_job usually means its failure bookkeeping also
+                # failed, and the job may still be marked running. Drop
+                # ownership so the next acquisition runs interrupted-job
+                # recovery for it.
+                logger.exception("Worker %s failed while processing job #%s", worker_id, claimed_id)
+                acquired = False
     finally:
         logger.info("Worker stopping worker_id=%s pid=%s", worker_id, os.getpid())
+        try:
+            from app.scheduler.service import release_scheduler_lease
+
+            release_scheduler_lease(SessionLocal, worker_id)
+        except Exception:
+            logger.warning("Could not release scheduler lease on shutdown", exc_info=True)
         stop_event.set()
         heartbeat_stop_event.set()
         heartbeat_thread.join(timeout=1.0)
