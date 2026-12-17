@@ -35,7 +35,9 @@ class RenameProposal:
 
 def file_selection_revision(source: Path, snapshot: dict) -> str:
     """Bind a file-space preview to its literal path and filesystem identity."""
-    fields = ("object_type", "device", "inode", "size", "mtime_ns", "ctime_ns")
+    # ctime is excluded: zfuse advances it on plain reads, which reported
+    # "selected file changed" for files nobody had modified.
+    fields = ("object_type", "device", "inode", "size", "mtime_ns")
     identity = "\0".join(str(snapshot[key]) for key in fields)
     return sha256(f"{source}\0{identity}".encode("utf-8", "surrogateescape")).hexdigest()
 

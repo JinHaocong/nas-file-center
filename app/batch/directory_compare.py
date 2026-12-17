@@ -170,13 +170,23 @@ def _hash_regular(root: Path, relative: str) -> str:
                         f"File exceeds the on-demand SHA256 limit of {MAX_VERIFY_FILE_BYTES // (1024 * 1024)} MiB"
                     )
                 digest = hashlib.sha256()
+                bytes_read = 0
                 while chunk := os.read(fd, _CHUNK_BYTES):
                     digest.update(chunk)
+                    bytes_read += len(chunk)
                 after = os.fstat(fd)
                 current = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+                # ctime is deliberately left out: on ZSpace zfuse simply reading
+                # a file advances st_ctime, which made every verification fail
+                # (see stale.py / candidate.py for the same exclusion). The
+                # number of bytes actually read stands in for it.
                 def identity(st: os.stat_result) -> tuple[int, ...]:
-                    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-                if identity(before) != identity(after) or identity(after) != identity(current):
+                    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+                if (
+                    identity(before) != identity(after)
+                    or identity(after) != identity(current)
+                    or bytes_read != before.st_size
+                ):
                     raise ValueError("File changed during SHA256 verification; please refresh")
                 return digest.hexdigest()
             finally:
