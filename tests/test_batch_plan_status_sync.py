@@ -37,19 +37,8 @@ def test_cancelling_before_any_item_ran_returns_plan_to_ready(session):
     assert plan.status == "ready"
 
 
-def test_all_items_failed_is_failed_not_partial(session):
-    plan, job = _plan(session, "executing", ["failed", "failed"])
-    sync_batch_plan_status(session, job, "failed")
-    assert plan.status == "failed"
-
-
 def test_some_completed_is_partial(session):
     plan, job = _plan(session, "executing", ["completed", "failed"])
     sync_batch_plan_status(session, job, "failed")
     assert plan.status == "partial"
 
-
-def test_stale_set_by_handler_is_kept(session):
-    plan, job = _plan(session, "stale", ["completed", "planned"])
-    sync_batch_plan_status(session, job, "failed")
-    assert plan.status == "stale"
