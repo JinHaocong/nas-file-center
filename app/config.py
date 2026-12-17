@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     session_cookie_name: str = Field(default="nfc_session", validation_alias="SESSION_COOKIE_NAME")
     session_max_age_seconds: int = Field(default=86400 * 7, validation_alias="SESSION_MAX_AGE_SECONDS")
     session_cookie_secure: bool = Field(default=False, validation_alias="SESSION_COOKIE_SECURE")
+    # Incident #357 one-off: DB-only retirement of quarantine rows #1106 and #884.
+    # Off by default so other installations can never reach it.
+    enable_incident_357_record_forget: bool = Field(
+        default=False,
+        validation_alias="ENABLE_INCIDENT_357_RECORD_FORGET",
+    )
     trusted_proxies_raw: str = Field(
         default="127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
         validation_alias="TRUSTED_PROXIES",

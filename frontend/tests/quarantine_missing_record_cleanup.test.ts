@@ -11,17 +11,12 @@ import type { QuarantineRecoveryDiagnostic } from '../src/types';
 const read = (file: string) => readFileSync(resolve(process.cwd(), file), 'utf8');
 
 describe('externally missing quarantine payload metadata-only cleanup', () => {
-  test('incident-only override explicitly targets #1106/#884 and never invokes NAS deletion', () => {
+  test('incident #357 record-forget override is not shipped in the UI or client', () => {
     const page = read('src/pages/Quarantine/index.tsx');
     const client = read('src/api/quarantine.ts');
-    assert.match(page, /recoveryDiagnostic\.id === 1106 \|\| recoveryDiagnostic\.id === 884/);
-    assert.match(page, /record\.id === 1106 \|\| record\.id === 884/);
-    assert.match(page, /record\.state === 'active'/);
-    assert.match(page, /已手动删除文件：仅清理记录/);
-    assert.match(page, /quarantineApi\.forgetOwnerDeletedRecord\(id\)/);
-    assert.match(page, /我确认文件已删除，仅删除此数据库记录/);
-    assert.match(client, /owner-deleted-record\?confirmation=FORGET_OWNER_DELETED_/);
-    assert.match(page, /result\.transaction_finalized !== false/);
+    assert.doesNotMatch(page, /1106|884/);
+    assert.doesNotMatch(page, /forgetOwnerDeletedRecord/);
+    assert.doesNotMatch(client, /owner-deleted-record/);
   });
 
   test('routes orphaned transaction retirement through a separate per-id confirmation', async () => {

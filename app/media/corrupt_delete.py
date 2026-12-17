@@ -24,6 +24,7 @@ from app.models import (
     OperationJournal,
     utcnow,
 )
+from app.media.probe import probe_image
 from app.path_safety import is_reserved_quarantine_path, require_allowed_path
 
 
@@ -273,6 +274,24 @@ def create_corrupt_delete_plan(
                 for item in blocked[:10]
             )
         )
+
+    # Re-probe images right before freezing deletion authority. Probe rules
+    # have been tightened over time (unrecognised formats are now "unknown"),
+    # so a stale "corrupt" verdict from an older analysis must not be able to
+    # permanently delete a file the current prober no longer calls corrupt.
+    for item in preview["items"]:
+        if item.get("media_kind") != "image":
+            continue
+        fresh = probe_image(item["path"])
+        if (
+            fresh.integrity_status != "corrupt"
+            or fresh.integrity_reason_code != item.get("integrity_reason_code")
+        ):
+            raise StateConflictError(
+                "MEDIA_CORRUPT_DELETE_REPROBE_MISMATCH: "
+                f"asset #{item['media_asset_id']} now probes as "
+                f"{fresh.integrity_status}/{fresh.integrity_reason_code}; re-run media analysis"
+            )
 
     with session_factory() as session:
         session.execute(text("BEGIN IMMEDIATE"))

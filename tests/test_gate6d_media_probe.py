@@ -295,3 +295,34 @@ def test_ffprobe_output_budget_is_enforced_while_child_runs(monkeypatch, tmp_pat
 
     assert result.integrity_status == "unknown"
     assert result.integrity_reason_code == "FFPROBE_OUTPUT_TOO_LARGE"
+
+
+def test_unrecognised_container_is_unknown_not_corrupt(tmp_path):
+    # An HEIC/AVIF saved with a .jpg extension: ISO BMFF "ftyp" box, not JPEG.
+    heic_named_jpg = tmp_path / "IMG_0001.jpg"
+    heic_named_jpg.write_bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64)
+    result = probe_image(heic_named_jpg)
+    assert result.integrity_status == "unknown"
+    assert result.integrity_reason_code == "IMAGE_FORMAT_UNRECOGNIZED"
+
+    mp4_named_gif = tmp_path / "clip.gif"
+    mp4_named_gif.write_bytes(b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2mp41" + b"\x01" * 64)
+    assert probe_image(mp4_named_gif).integrity_status == "unknown"
+
+    random_text = tmp_path / "notes.png"
+    random_text.write_bytes(b"hello, this is just text")
+    assert probe_image(random_text).integrity_status == "unknown"
+
+
+def test_damaged_native_formats_are_still_corrupt(tmp_path):
+    jpeg = tmp_path / "broken.jpg"
+    jpeg.write_bytes(b"\xff\xd8\xff" + b"garbage" * 4)
+    assert probe_image(jpeg).integrity_status == "corrupt"
+
+    zeroed = tmp_path / "zeroed.jpg"
+    zeroed.write_bytes(b"\x00" * 4096)
+    assert probe_image(zeroed).integrity_status == "corrupt"
+
+    empty = tmp_path / "empty.png"
+    empty.write_bytes(b"")
+    assert probe_image(empty).integrity_status == "corrupt"

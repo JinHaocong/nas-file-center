@@ -6260,11 +6260,17 @@ class FileCenterService:
     ) -> dict:
         """Owner-attested, DB-only emergency retirement for incident #357.
 
-        Only entries 1106 and 884 in active/active or purging/purging are eligible.\n        This deliberately does NOT
+        Only entries 1106 and 884 in active/active or purging/purging are eligible,
+        and only when ENABLE_INCIDENT_357_RECORD_FORGET is set. This deliberately does NOT
         inspect or mutate NAS paths, call a Worker, or finalize a transaction.
         The operator has confirmed those public payloads were removed
         separately, and accepts loss of the stale recovery metadata.
         """
+        if not getattr(self.settings, "enable_incident_357_record_forget", False):
+            raise PermissionError(
+                "Incident #357 record retirement is disabled; set "
+                "ENABLE_INCIDENT_357_RECORD_FORGET=true only on the affected installation"
+            )
         if not is_admin:
             raise PermissionError("Only an administrator may forget incident records")
         if entry_id not in (1106, 884):
