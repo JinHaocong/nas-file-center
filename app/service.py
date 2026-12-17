@@ -2323,10 +2323,26 @@ class FileCenterService:
         with self.SessionLocal() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             plan = session.get(BatchPlan, plan_id)
+            if plan is None:
+                raise KeyError(plan_id)
             if verify_writer is not None:
-                if plan is None:
-                    raise KeyError(plan_id)
                 verify_writer(session, plan)
+            # Hashing above ran without any lock and can take minutes. Re-check
+            # under the write lock that nobody started executing (or deleted,
+            # or otherwise moved) the plan meanwhile; writing validation
+            # results now would push an executing plan back to "ready".
+            active_job = _get_active_execution_job(session, plan_id)
+            if active_job is not None:
+                session.rollback()
+                raise StateConflictError(
+                    f"Plan #{plan_id} started executing (task #{active_job.id}) while it was being "
+                    "validated; validation result discarded"
+                )
+            if plan.status not in {"frozen", "partial", "ready", "stale"}:
+                session.rollback()
+                raise StateConflictError(
+                    f"Plan #{plan_id} changed to status={plan.status} during validation; result discarded"
+                )
             rows = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)))
             for row in rows:
                 if row.id in item_validations:
