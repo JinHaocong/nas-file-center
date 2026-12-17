@@ -175,13 +175,22 @@ class PikPakStorage:
                 directory = (
                     Path("/proc/self/fd") / str(stage) if sys.platform == "linux" else target.parent / token
                 )
+            failed = True
             try:
                 download(directory / "payload")
                 with _local_errors():
-                    return self._finish(stage, parent, token, target, size, cancelled)
+                    result = self._finish(stage, parent, token, target, size, cancelled)
+                failed = False
+                return result
             finally:
-                with _local_errors():
-                    _remove_stage(parent, token, stage)
+                try:
+                    with _local_errors():
+                        _remove_stage(parent, token, stage)
+                except Exception:
+                    # Never let a cleanup failure replace the real download
+                    # error: that turned retryable failures into fatal ones.
+                    if not failed:
+                        raise
 
     def _finish(
         self, stage: int, parent: int, token: str, target: Path, size: int, cancelled: Callable[[], bool]

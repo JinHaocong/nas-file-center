@@ -271,3 +271,18 @@ def test_non_linking_mount_requires_positive_no_clobber_probe(landing, monkeypat
             storage.save(("target",), 3, write, cancelled=active)
         assert not (root / "target").exists()
     assert not list(root.glob(".nfc-*"))
+
+
+def test_cleanup_failure_does_not_hide_the_download_error(landing, monkeypatch):
+    _root, storage = landing
+
+    def boom(*_args):
+        raise OSError(errno.EIO, "cleanup failed")
+
+    monkeypatch.setattr(pikpak_storage, "_remove_stage", boom)
+
+    def failing(_path):
+        raise RuntimeError("network dropped")
+
+    with pytest.raises(RuntimeError, match="network dropped"):
+        storage.save(("x.bin",), 3, failing, cancelled=active)
