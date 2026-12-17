@@ -233,7 +233,7 @@ export const PlanDetailPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['plansList'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] });
       queryClient.invalidateQueries({ queryKey: ['tasksList'] });
-      queryClient.invalidateQueries({ queryKey: ['workJobs'] });
+      queryClient.invalidateQueries({ queryKey: ['recentTasks'] });
       const workJobId = sqliteIdText(data.work_job_id);
       if (destination && workJobId) navigate('/tasks?task=' + workJobId);
     },
@@ -688,7 +688,7 @@ export const PlanDetailPage: React.FC = () => {
             : '计划中的源文件已被外部修改、移动、删除或替换。计划已锁定，严禁执行。如需继续操作，请删除此计划并重新生成。',
           'error',
         )}
-        {isSafeMode && notice('只读安全保护模式生效中',
+        {settings && isSafeMode && notice('只读安全保护模式生效中',
           '系统当前以 ALLOW_MUTATION=false 运行。可安全生成 Dry Run 与 SHA256 校验，但不能直接触发 Execute。')}
       </div>
 

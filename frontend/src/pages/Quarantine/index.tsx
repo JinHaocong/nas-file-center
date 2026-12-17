@@ -118,7 +118,8 @@ export const QuarantinePage: React.FC = () => {
     onSuccess: (result, entryId) => {
       if (result.status === 'queued' && result.work_job_id) {
         toast.success('已恢复记录 #' + entryId + ' 的安全清理任务 #' + result.work_job_id + ' 已进入任务中心');
-        void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        void queryClient.invalidateQueries({ queryKey: ['tasksList'] });
+        void queryClient.invalidateQueries({ queryKey: ['recentTasks'] });
         return;
       }
       toast.success('隔离记录 #' + entryId + ' 已删除');
@@ -158,7 +159,8 @@ export const QuarantinePage: React.FC = () => {
     onSuccess: result => {
       if (result.status === 'queued' && result.work_job_id) {
         toast.success('安全清理任务 #' + result.work_job_id + ' 已进入任务中心；Worker 将回收已恢复记录的 .nas-file-center-trash 私有副本');
-        void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        void queryClient.invalidateQueries({ queryKey: ['tasksList'] });
+        void queryClient.invalidateQueries({ queryKey: ['recentTasks'] });
         return;
       }
       toast.success('已删除 ' + (result.deleted_count ?? 0) + ' 条隔离记录');
@@ -491,7 +493,7 @@ export const QuarantinePage: React.FC = () => {
             onClick={() => { void refetch(); }} loading={isFetching}>刷新</ConsoleButton>
         </ActionBar>}
       />
-      {isSafeMode && <div className="nfc-v2-quarantine-notice" role="status">
+      {settings && isSafeMode && <div className="nfc-v2-quarantine-notice" role="status">
         <ConsoleIcon name="lock" size={18} />
         <span><strong>只读安全保护模式生效中。</strong> 系统当前以 ALLOW_MUTATION=false 运行。所有文件移动与写入已被锁定，恢复与清除操作当前不可用。</span>
       </div>}

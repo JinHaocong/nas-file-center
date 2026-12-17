@@ -54,7 +54,8 @@ export const ScanCreateModal: React.FC<Props> = ({ open, onClose }) => {
       setValidationError(null);
       onClose();
       queryClient.invalidateQueries({ queryKey: ['scansList'] });
-      queryClient.invalidateQueries({ queryKey: ['workJobsList'] });
+      queryClient.invalidateQueries({ queryKey: ['tasksList'] });
+      queryClient.invalidateQueries({ queryKey: ['recentTasks'] });
       navigate('/scans/' + res.scan_job_id);
     },
     onError: (err: Error) => {
