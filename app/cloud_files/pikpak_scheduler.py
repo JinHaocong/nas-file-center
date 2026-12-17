@@ -22,7 +22,7 @@ from .configuration import read_configuration
 from .pikpak_cli import PikPakCLI, PikPakError
 from .pikpak_models import PikPakPart as Part
 from .pikpak_models import PikPakTransfer as Job
-from .pikpak_storage import IncompleteDownload, PikPakStorage, PikPakStorageError
+from .pikpak_storage import DestinationConflict, IncompleteDownload, PikPakStorage, PikPakStorageError
 
 log = logging.getLogger(__name__)
 _INTERRUPTED = "复制服务已重启，已保存的文件会保留。"
@@ -380,7 +380,12 @@ class DownloadScheduler:
                     part.status = "failed"
                     part.received = 0
                     part.error = message
-                    if code in _FILE_ERRORS or isinstance(error, IncompleteDownload):
+                    if isinstance(error, DestinationConflict):
+                        # A same-name file of another size needs the owner's
+                        # decision. Keep copying the other files, never retry
+                        # it automatically, and end the job as failed.
+                        run.file_error = run.file_error or message
+                    elif code in _FILE_ERRORS or isinstance(error, IncompleteDownload):
                         if retry:
                             run.file_error = run.file_error or message
                         elif index not in run.retry:

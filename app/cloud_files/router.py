@@ -128,7 +128,7 @@ def _guard_existing_tree(parent_fd: int, name: str, device: int) -> None:
             os.close(directory_fd)
 
 
-def _validate_destination(config, settings, destination, names, *, reuse=False, kinds=None):
+def _validate_destination(config, settings, destination, names, *, reuse=False, kinds=None, sizes=None):
     try:
         with open_destination_parent(config, settings, destination, names[0]) as (path, fd):
             requested = {_case_key(name): name for name in names}
@@ -156,6 +156,11 @@ def _validate_destination(config, settings, destination, names, *, reuse=False, 
                         raise HTTPException(409, "同名目标的文件和目录类型冲突。")
                     if is_dir:
                         _guard_existing_tree(fd, expected, info.st_dev)
+                    elif sizes is not None and sizes.get(expected) != info.st_size:
+                        # Same name, different size: a leftover or older
+                        # version is not "already copied". Leave it pending so
+                        # the transfer reports it as a conflict for the owner.
+                        continue
                     else:
                         skipped.append(expected)
             skipped_set = set(skipped)
@@ -270,8 +275,12 @@ def start_transfer(request: Request, payload: NewTransfer):
         )}
         if any(name not in listed for name in names):
             raise HTTPException(409, "云端文件列表已变化，请刷新后重新选择。")
-        _, skipped = _validate_destination(config, settings, payload.destination, names, reuse=reuse,
-                                            kinds={name: listed[name]["kind"] for name in names})
+        _, skipped = _validate_destination(
+            config, settings, payload.destination, names, reuse=reuse,
+            kinds={name: listed[name]["kind"] for name in names},
+            sizes=({name: listed[name].get("size") for name in names}
+                   if payload.provider == "pikpak" else None),
+        )
         pending = [name for name in names if name not in skipped]
         if not pending:
             return {"native_ids": [], "submitted_count": 0, "skipped_names": skipped}

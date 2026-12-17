@@ -8,7 +8,7 @@ import pytest
 
 from app.cloud_files import pikpak_storage
 from app.cloud_files.configuration import read_configuration
-from app.cloud_files.pikpak_storage import PikPakStorage, PikPakStorageError
+from app.cloud_files.pikpak_storage import DestinationConflict, PikPakStorage, PikPakStorageError
 from app.config import Settings
 
 
@@ -51,7 +51,13 @@ def test_new_nested_file_existing_file_and_empty_directory(landing):
     parts = ("相册", "海边", "v1.mp4")
     assert storage.save(parts, 3, write, cancelled=active)
     assert root.joinpath(*parts).read_bytes() == b"123"
-    assert not storage.save(parts, 10, unexpected, cancelled=active)
+    # Same name and size: already copied, reused without downloading.
+    assert not storage.save(parts, 3, unexpected, cancelled=active)
+    assert root.joinpath(*parts).read_bytes() == b"123"
+    # Same name, different size: a leftover or older version is a conflict,
+    # never "already copied" and never overwritten.
+    with pytest.raises(DestinationConflict, match="大小不同"):
+        storage.save(parts, 10, unexpected, cancelled=active)
     assert root.joinpath(*parts).read_bytes() == b"123"
     storage.ensure_directory(("相册", "空目录"))
     storage.ensure_directory(("相册", "空目录"))
@@ -137,9 +143,22 @@ def test_existing_file_created_during_copy_is_preserved(landing):
 
     def race(path):
         write(path)
-        (root / "target").write_bytes(b"keep")
+        (root / "target").write_bytes(b"321")
 
     assert not storage.save(("target",), 3, race, cancelled=active)
+    assert (root / "target").read_bytes() == b"321"
+    assert not list(root.glob(".nfc-*"))
+
+
+def test_different_size_file_created_during_copy_is_a_conflict(landing):
+    root, storage = landing
+
+    def race(path):
+        write(path)
+        (root / "target").write_bytes(b"keep")
+
+    with pytest.raises(DestinationConflict):
+        storage.save(("target",), 3, race, cancelled=active)
     assert (root / "target").read_bytes() == b"keep"
     assert not list(root.glob(".nfc-*"))
 
@@ -244,12 +263,22 @@ def test_no_clobber_link_fallback_and_target_race(landing, monkeypatch):
     assert (root / "linked").stat().st_nlink == 1
 
     def race(*args):
-        (root / "target").write_bytes(b"keep")
+        (root / "target").write_bytes(b"321")
         unsupported()
 
     monkeypatch.setattr(pikpak_storage, "rename_noreplace_at", race)
     assert not storage.save(("target",), 3, write, cancelled=active)
-    assert (root / "target").read_bytes() == b"keep"
+    assert (root / "target").read_bytes() == b"321"
+    assert not list(root.glob(".nfc-*"))
+
+    def race_other_size(*args):
+        (root / "other").write_bytes(b"keep")
+        unsupported()
+
+    monkeypatch.setattr(pikpak_storage, "rename_noreplace_at", race_other_size)
+    with pytest.raises(DestinationConflict):
+        storage.save(("other",), 3, write, cancelled=active)
+    assert (root / "other").read_bytes() == b"keep"
     assert not list(root.glob(".nfc-*"))
 
 
