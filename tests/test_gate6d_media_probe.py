@@ -326,3 +326,34 @@ def test_damaged_native_formats_are_still_corrupt(tmp_path):
     empty = tmp_path / "empty.png"
     empty.write_bytes(b"")
     assert probe_image(empty).integrity_status == "corrupt"
+
+
+def test_non_mp4_ffprobe_is_limited_to_local_files(tmp_path, monkeypatch):
+    """A playlist renamed to .mkv must not let ffprobe open URLs."""
+    path = tmp_path / "clip.mkv"
+    path.write_bytes(b"#EXTM3U\nhttp://example.invalid/x.ts\n")
+    seen = {}
+
+    class _Proc:
+        returncode = 1
+
+        def __init__(self, command, **kwargs):
+            seen["command"] = list(command)
+
+        def poll(self):
+            return 1
+
+        def wait(self, timeout=None):
+            return 1
+
+        def kill(self):
+            pass
+
+    import app.media.probe as probe_module
+
+    monkeypatch.setattr(probe_module.subprocess, "Popen", _Proc)
+    run_ffprobe(path)
+    command = seen["command"]
+    assert "-protocol_whitelist" in command
+    assert command[command.index("-protocol_whitelist") + 1] == "file"
+    assert command[-1] == f"file:{path}"

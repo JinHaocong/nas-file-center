@@ -114,6 +114,12 @@ def run_scan(
         if proc.returncode == 0:
             partial.replace(report_path)
     finally:
+        # A failed or cancelled scan can leave a report of several GB behind.
+        if partial.exists():
+            try:
+                partial.unlink()
+            except OSError:
+                pass
         if stderr_partial.exists():
             try:
                 stderr_partial.unlink()

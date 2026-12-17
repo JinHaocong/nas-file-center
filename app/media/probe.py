@@ -408,13 +408,16 @@ def run_ffprobe(
         binary,
         "-v",
         "error",
-        *(mp4_options if opened_mp4_fd is not None else []),
+        # Non-mp4 inputs must not be able to reach the network either: a
+        # playlist (HLS/concat) renamed to .mkv would otherwise be probed by
+        # content and could open URLs listed inside it.
+        *(mp4_options if opened_mp4_fd is not None else ["-protocol_whitelist", "file"]),
         "-print_format",
         "json",
         "-show_entries",
         "format=duration,bit_rate,format_name:"
         "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,bit_rate",
-        f"/dev/fd/{opened_mp4_fd}" if opened_mp4_fd is not None else os.fspath(path),
+        f"/dev/fd/{opened_mp4_fd}" if opened_mp4_fd is not None else "file:" + os.fspath(path),
     ]
 
     # ffprobe output is redirected into bounded temporary files instead of
