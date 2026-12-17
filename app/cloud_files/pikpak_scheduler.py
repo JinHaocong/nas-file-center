@@ -13,6 +13,7 @@ from threading import Event
 from unicodedata import normalize
 
 from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.cloud_copy.handler import _protected, _reserved_parts
 from app.download_verification.webdav import MAX_ENTRIES, relative_parts, segment
@@ -63,6 +64,25 @@ def _manifest(cli, selected, check, cancelled):
             else:
                 files.append({"id": item["id"], "name": relative, "size": item["size"]})
     return {"dirs": directories, "files": files}
+
+
+def _retry_busy(fn, attempts: int = 6):
+    """Retry a short bookkeeping transaction when SQLite reports it is busy.
+
+    One lock timeout used to tear the whole scheduler down, and the rebuild
+    then marked every in-progress transfer as failed.
+    """
+    delay = 0.5
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except OperationalError as exc:
+            lowered = str(exc).lower()
+            if ("locked" not in lowered and "busy" not in lowered) or attempt == attempts - 1:
+                raise
+            log.warning("PikPak bookkeeping hit a busy database; retrying")
+            time.sleep(delay)
+            delay = min(delay * 2, 5)
 
 
 @dataclass
@@ -268,12 +288,18 @@ class DownloadScheduler:
             now = time.monotonic()
             count = min(size, max(prev, amount))
             if now - tick >= 1 or count and not prev:
-                with self.sessions.begin() as db:
-                    db.execute(
-                        update(Part)
-                        .where(Part.job_id == run.key, Part.position == index)
-                        .values(received=count, speed=int((count - prev) / max(now - tick, 0.1)))
-                    )
+                try:
+                    with self.sessions.begin() as db:
+                        db.execute(
+                            update(Part)
+                            .where(Part.job_id == run.key, Part.position == index)
+                            .values(received=count, speed=int((count - prev) / max(now - tick, 0.1)))
+                        )
+                except SQLAlchemyError:
+                    # Progress is cosmetic. A busy database must not fail the
+                    # download that is otherwise going fine; try next tick.
+                    log.debug("Skipped PikPak progress update for %s", run.key, exc_info=True)
+                    return
                 tick, prev = now, count
 
         def download(path):
@@ -332,45 +358,53 @@ class DownloadScheduler:
         if code == "PIKPAK_LIMIT" and self.policy.snapshot()["auto"]:
             self.retry_after = time.monotonic() + _RETRY_DELAY
 
-        with self.sessions.begin() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
-            row = db.get(Job, run.key)
-            part = db.get(Part, (run.key, index))
-            part.speed = None
-            if error is None:
-                part.status = "completed"
-                part.received = part.size
-                row.cursor += 1
-                if future.result():
-                    row.copied += part.size
-                else:
-                    row.skipped = [*row.skipped, part.name]
-                    row.total -= part.size
-            elif row.status == "cancel_requested" or run.cancel.is_set():
-                part.status = "cancelled"
-                part.received = 0
-            else:
-                part.status = "failed"
-                part.received = 0
-                part.error = message
-                if code in _FILE_ERRORS or isinstance(error, IncompleteDownload):
-                    if retry:
-                        run.file_error = run.file_error or message
+        def record():
+            with self.sessions.begin() as db:
+                db.execute(text("BEGIN IMMEDIATE"))
+                row = db.get(Job, run.key)
+                part = db.get(Part, (run.key, index))
+                part.speed = None
+                if error is None:
+                    part.status = "completed"
+                    part.received = part.size
+                    row.cursor += 1
+                    if future.result():
+                        row.copied += part.size
                     else:
-                        run.retry.append(index)
+                        row.skipped = [*row.skipped, part.name]
+                        row.total -= part.size
+                elif row.status == "cancel_requested" or run.cancel.is_set():
+                    part.status = "cancelled"
+                    part.received = 0
                 else:
-                    run.fatal_error = run.fatal_error or message
+                    part.status = "failed"
+                    part.received = 0
+                    part.error = message
+                    if code in _FILE_ERRORS or isinstance(error, IncompleteDownload):
+                        if retry:
+                            run.file_error = run.file_error or message
+                        elif index not in run.retry:
+                            # Idempotent: this block may be retried on a busy database.
+                            run.retry.append(index)
+                    else:
+                        run.fatal_error = run.fatal_error or message
+
+        _retry_busy(record)
 
     def _finish(self, run):
-        with self.sessions.begin() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
-            row = db.get(Job, run.key)
-            if row.status == "cancel_requested":
-                row.status = "cancelled"
-            elif run.fatal_error or run.file_error or run.cancel.is_set():
-                row.status = "failed"
-                row.error = run.fatal_error or run.file_error or _INTERRUPTED
-            else:
-                row.status = "completed"
-                # Fully completed rows are represented by the immutable manifest.
-                db.execute(delete(Part).where(Part.job_id == run.key))
+        def record():
+            with self.sessions.begin() as db:
+                db.execute(text("BEGIN IMMEDIATE"))
+                row = db.get(Job, run.key)
+                if row.status == "cancel_requested":
+                    row.status = "cancelled"
+                elif run.fatal_error or run.file_error or run.cancel.is_set():
+                    row.status = "failed"
+                    row.error = run.fatal_error or run.file_error or _INTERRUPTED
+                else:
+                    row.status = "completed"
+                    # Fully completed rows are represented by the immutable manifest.
+                    db.execute(delete(Part).where(Part.job_id == run.key))
+
+        _retry_busy(record)
+
