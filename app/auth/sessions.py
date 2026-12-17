@@ -3,10 +3,42 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
-from sqlalchemy import select, update
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session as DbSession, joinedload
 
 from app.models import Session, User, utcnow
+
+
+# Writing last_seen_at on every authenticated request competes with the Worker
+# for SQLite's single write lock while the UI polls every few seconds. A
+# coarser timestamp is enough for "last active" display.
+LAST_SEEN_WRITE_INTERVAL = timedelta(seconds=60)
+# Expired or revoked sessions are kept this long for audit, then dropped.
+SESSION_RETENTION = timedelta(days=7)
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def purge_stale_sessions(db_session: DbSession, *, now: datetime | None = None) -> int:
+    """Delete sessions that expired or were revoked more than SESSION_RETENTION ago."""
+    cutoff = (now or utcnow()) - SESSION_RETENTION
+    result = db_session.execute(
+        delete(Session).where(
+            or_(
+                Session.expires_at < cutoff,
+                Session.revoked_at < cutoff,
+            )
+        ),
+        execution_options={"synchronize_session": False},
+    )
+    return int(result.rowcount or 0)
 
 
 def hash_token(raw_token: str) -> str:
@@ -32,6 +64,7 @@ def create_session(
         user_agent=user_agent,
     )
     db_session.add(session_obj)
+    purge_stale_sessions(db_session)
     db_session.commit()
     db_session.refresh(session_obj)
     return session_obj, raw_token
@@ -54,9 +87,20 @@ def get_valid_session(db_session: DbSession, raw_token: str) -> Session | None:
     if session_obj is not None:
         if not session_obj.user.is_active:
             return None
-        # update last_seen_at
-        session_obj.last_seen_at = now
-        db_session.commit()
+        last_seen = _as_utc(session_obj.last_seen_at)
+        if last_seen is None or now - last_seen >= LAST_SEEN_WRITE_INTERVAL:
+            session_obj.last_seen_at = now
+            try:
+                db_session.commit()
+            except OperationalError:
+                # A busy database must not fail an otherwise valid request;
+                # the timestamp is advisory and will be written next time.
+                db_session.rollback()
+                session_obj = db_session.scalar(
+                    select(Session)
+                    .options(joinedload(Session.user))
+                    .where(Session.token_hash == token_hash)
+                )
     return session_obj
 
 
