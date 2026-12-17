@@ -17,7 +17,7 @@ from typing import Callable, Literal
 
 from app.utils.sorting import _MaxHeapCandidate, natural_sort_key
 
-from sqlalchemy import Integer, and_, case, delete, func, or_, select, text
+from sqlalchemy import Integer, and_, case, delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -5043,6 +5043,16 @@ class FileCenterService:
             write_session.refresh(plan)
             return plan
 
+    @staticmethod
+    def _load_exclude_dir_names(session) -> list[str]:
+        policy = session.get(FilterPolicy, 1)
+        if policy and policy.exclude_dir_names_json:
+            try:
+                return list(json.loads(policy.exclude_dir_names_json))
+            except Exception:
+                return list(DEFAULT_EXCLUDE_DIR_NAMES)
+        return list(DEFAULT_EXCLUDE_DIR_NAMES)
+
     def create_organizer_plan(
         self,
         profile_id: int,
@@ -5078,14 +5088,7 @@ class FileCenterService:
                 if not expected_preview_digest:
                     raise ValueError("Organizer Advanced Rules 生成计划必须提供 expected_preview_digest")
 
-                policy = session.get(FilterPolicy, 1)
-                if policy and policy.exclude_dir_names_json:
-                    try:
-                        exclude_dir_names = json.loads(policy.exclude_dir_names_json)
-                    except Exception:
-                        exclude_dir_names = list(DEFAULT_EXCLUDE_DIR_NAMES)
-                else:
-                    exclude_dir_names = list(DEFAULT_EXCLUDE_DIR_NAMES)
+                exclude_dir_names = self._load_exclude_dir_names(session)
 
                 compilation = compile_organizer_preview(
                     safe_root,
@@ -5195,6 +5198,35 @@ class FileCenterService:
                     items=items,
                 )
 
+            # The preview applies the global excluded directory names
+            # (@eaDir, .git, #recycle, ...). The plan must see the same tree,
+            # otherwise it can rename things the user never saw in preview.
+            exclude_dir_names = self._load_exclude_dir_names(session)
+            if expected_preview_digest:
+                legacy_compilation = compile_organizer_preview(
+                    safe_root,
+                    allowed_roots=self.settings.allowed_roots,
+                    quarantine_root=self.settings.quarantine_root,
+                    image_extensions=image_extensions,
+                    video_extensions=video_extensions,
+                    rename_template=profile.rename_template,
+                    statistics_template=profile.statistics_template,
+                    preserve_tags=preserve_tags,
+                    cleanup_patterns=cleanup_patterns,
+                    numbering_mode=profile.numbering_mode,
+                    numbering_start=profile.numbering_start,
+                    numbering_padding=profile.numbering_padding,
+                    mtime_mode=profile.mtime_mode,
+                    mtime_delay_seconds=profile.mtime_delay_seconds,
+                    recursive=profile.recursive,
+                    advanced_rules=advanced_rules,
+                    excluded_roots=quarantine_ex,
+                    exclude_dir_names=exclude_dir_names,
+                )
+                if legacy_compilation.preview_digest.lower() != expected_preview_digest.lower():
+                    raise ValueError(
+                        "Organizer Preview 已变化，禁止生成计划；请重新 Preview 后再试"
+                    )
             summary, proposals = generate_organizer_proposals(
                 safe_root,
                 allowed_roots=self.settings.allowed_roots,
@@ -5211,6 +5243,7 @@ class FileCenterService:
                 mtime_delay_seconds=profile.mtime_delay_seconds,
                 recursive=profile.recursive,
                 excluded_roots=quarantine_ex,
+                exclude_dir_names=exclude_dir_names,
             )
 
             if summary["conflicts"] > 0:
@@ -5474,10 +5507,10 @@ class FileCenterService:
                 elif conflict_policy == "manual":
                     raise ValueError(f"Manual destination already exists: {dest}")
 
-            # Transition state to restoring
-            entry.state = "restoring"
-            entry.updated_at = utcnow()
-            session.commit()
+            # Transition state to restoring. Compare-and-set on 'active' so
+            # two concurrent requests (double click, two tabs) cannot both
+            # claim the entry and overwrite each other's final state.
+            self._claim_quarantine_entry(session, entry_id, "restoring")
 
         # Phase 2: Outside DB write transaction - verify source integrity
         try:
@@ -5601,6 +5634,29 @@ class FileCenterService:
                 "conflict_resolved": (conflict_policy == "rename" and str(dest) != entry.original_path),
             }
 
+    @staticmethod
+    def _claim_quarantine_entry(session, entry_id: int, next_state: str) -> None:
+        """Move an entry from 'active' to ``next_state`` only if nobody else did first."""
+        result = session.execute(
+            update(QuarantineEntry)
+            .where(QuarantineEntry.id == entry_id, QuarantineEntry.state == "active")
+            .values(state=next_state, updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        if int(result.rowcount or 0) != 1:
+            session.rollback()
+            current = session.scalar(
+                select(QuarantineEntry.state).where(QuarantineEntry.id == entry_id)
+            )
+            raise StateConflictError(
+                f"Quarantine entry #{entry_id} is already '{current}'; "
+                "another restore or purge got there first"
+            )
+        session.commit()
+        entry = session.get(QuarantineEntry, entry_id)
+        if entry is not None:
+            session.refresh(entry)
+
     def purge_quarantine_entry(
         self,
         entry_id: int,
@@ -5650,9 +5706,7 @@ class FileCenterService:
                 session.commit()
                 raise StateConflictError(f"Quarantine target does not exist: {raw_target}")
 
-            entry.state = "purging"
-            entry.updated_at = utcnow()
-            session.commit()
+            self._claim_quarantine_entry(session, entry_id, "purging")
 
             if raw_target.is_dir():
                 # Safe recursive lexical walk, bottom-up, without following symlinks
