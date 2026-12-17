@@ -15,7 +15,8 @@ permissions:
 
 concurrency:
   group: release-validation-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  # Pushes to main gate Docker Hub publishing; never cancel those runs.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   regression:

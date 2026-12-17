@@ -1,12 +1,19 @@
 name: Publish Docker Hub image
 
+# Publish only a main commit that passed Release Validation. A version tag
+# that already exists on Docker Hub is never overwritten unless a manual run
+# explicitly asks for it.
 on:
   workflow_dispatch:
-  push:
+    inputs:
+      overwrite_existing_version:
+        description: 'Overwrite an existing version tag on Docker Hub'
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: ['Release Validation']
+    types: [completed]
     branches: [main]
-    paths:
-      - '.github/workflows/dockerhub-publish.yml'
-      - 'pyproject.toml'
 
 permissions:
   contents: read
@@ -18,27 +25,38 @@ concurrency:
 jobs:
   publish:
     name: Build linux/amd64 and push to Docker Hub
-    if: github.repository == 'JinHaocong/nas-file-center' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'JinHaocong/nas-file-center' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_branch == 'main')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      PUBLISH_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
     steps:
-      - name: Checkout exact main commit
+      - name: Checkout exact validated main commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PUBLISH_SHA }}
 
       - name: Verify source identity and determine version tags
         id: identity
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$PUBLISH_SHA"
           VERSION="$(python3 -c 'import tomllib; from pathlib import Path; print(tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"])')"
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Unexpected project version: $VERSION"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "short_sha=${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${PUBLISH_SHA:0:12}" >> "$GITHUB_OUTPUT"
           git diff --check
 
       - name: Verify application version agreement before publishing
@@ -80,8 +98,29 @@ jobs:
           username: kerwinjhc
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Refuse to overwrite an existing version tag
+        id: existing
+        shell: bash
+        env:
+          OVERWRITE: ${{ github.event_name == 'workflow_dispatch' && inputs.overwrite_existing_version }}
+        run: |
+          set -euo pipefail
+          TAG="kerwinjhc/nas-file-center:${{ steps.identity.outputs.version }}"
+          if docker buildx imagetools inspect "$TAG" > /dev/null 2>&1; then
+            if [[ "$OVERWRITE" == "true" ]]; then
+              echo "::warning::Overwriting existing $TAG because the manual run asked for it"
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::$TAG already exists; bump the version in pyproject.toml to publish this commit"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and publish version and immutable commit tags
         id: publish
+        if: steps.existing.outputs.skip != 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -93,12 +132,13 @@ jobs:
             kerwinjhc/nas-file-center:${{ steps.identity.outputs.version }}-${{ steps.identity.outputs.short_sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ env.PUBLISH_SHA }}
             org.opencontainers.image.version=${{ steps.identity.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Verify published image manifest
+        if: steps.existing.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -112,7 +152,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dockerhub-publish-${{ github.sha }}
+          name: dockerhub-publish-${{ env.PUBLISH_SHA }}
           path: published-image-manifest.txt
           if-no-files-found: ignore
           retention-days: 14
