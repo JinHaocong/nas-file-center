@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import logging
 from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -15,6 +16,8 @@ from app.models import (
     WorkJob,
     utcnow,
 )
+
+log = logging.getLogger(__name__)
 
 
 def sync_scan_job_status(
@@ -77,6 +80,7 @@ def sync_scan_job_status(
                 scan.reclaimable_bytes = 0
         return scan
     except Exception:
+        log.exception("Could not sync scan status for work job %s", getattr(work_job, "id", None))
         return None
 
 
@@ -113,13 +117,22 @@ def sync_batch_plan_status(
                 from app.workflows.quick_run_result import capture_workflow_quick_run_result
 
                 capture_workflow_quick_run_result(session, work_job, items)
+            if plan.status != "executing":
+                # The plan already left 'executing' (the handler marked it
+                # stale, or the job was cancelled before it ever started and
+                # the plan is still ready/partial). Keep that decision.
+                return plan
             states = {item.state for item in items}
+            untouched = {"planned", "pending"}
             if states and states <= {"completed"}:
                 plan.status = "completed"
-            elif any(s in ("completed", "failed") for s in states):
+            elif "completed" in states:
                 plan.status = "partial"
-            elif target_status == "cancelled" and all(s == "pending" for s in states):
+            elif target_status == "cancelled" and states <= untouched:
+                # Nothing ran; the plan can be executed again.
                 plan.status = "ready"
+            elif "failed" in states:
+                plan.status = "failed"
             elif target_status == "completed":
                 plan.status = "completed" if states <= {"completed"} else "partial"
             else:
@@ -131,5 +144,6 @@ def sync_batch_plan_status(
                 plan.status = "partial"
         return plan
     except Exception:
+        log.exception("Could not sync batch plan status for work job %s", getattr(work_job, "id", None))
         return None
 
