@@ -51,6 +51,26 @@ def _sanitize_validation_errors(obj: Any) -> Any:
     return str(obj)
 
 
+
+def _resolve_dist_file(dist_root: Path, relative: str) -> Path | None:
+    """Return a file inside ``dist_root`` for ``relative``, or None.
+
+    The SPA fallback serves built assets by path, so it must never follow
+    ``..`` segments, absolute paths, or symlinks out of the dist directory.
+    """
+    if not relative or "\x00" in relative:
+        return None
+    try:
+        root = dist_root.resolve(strict=True)
+        candidate = (root / relative).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if candidate == root or not candidate.is_relative_to(root):
+        return None
+    if not candidate.is_file():
+        return None
+    return candidate
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     service = Gate6A2FileCenterService(settings)
@@ -146,7 +166,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "allow_mutation": settings.allow_mutation,
             "allow_delete": settings.allow_delete,
             "protect_last_file": settings.protect_last_file,
-            "allowed_roots": [str(p) for p in settings.allowed_roots],
         }
 
     # Protected OpenAPI Endpoint (zero CDN, pure authenticated OpenAPI JSON)
@@ -231,8 +250,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if request.method not in ("GET", "HEAD"):
                 raise HTTPException(status_code=404, detail="Not Found")
 
-            target_file = frontend_dist / full_path
-            if target_file.is_file():
+            target_file = _resolve_dist_file(frontend_dist, full_path)
+            if target_file is not None:
                 return FileResponse(target_file)
 
             index_file = frontend_dist / "index.html"

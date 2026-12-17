@@ -224,3 +224,23 @@ def test_api_protection_middleware(auth_settings: Settings):
     )
     # With auth, missing scan returns 404 (not 401)
     assert client.get("/api/scans/999").status_code == 404
+
+
+def test_login_rate_limiter_locks_account_when_ip_rotates():
+    limiter = LoginRateLimiter(max_attempts=5, lockout_seconds=900, max_attempts_per_user=20)
+    for i in range(19):
+        ip = f"203.0.113.{i}"
+        limiter.record_failure("admin", ip)
+        assert limiter.is_rate_limited("admin", f"198.51.100.{i}") is False
+    limiter.record_failure("admin", "203.0.113.200")
+    # Any address is now refused for this account, but other accounts are not.
+    assert limiter.is_rate_limited("admin", "198.51.100.77") is True
+    assert limiter.is_rate_limited("someone-else", "198.51.100.77") is False
+
+
+def test_login_rate_limiter_prunes_tracked_keys():
+    limiter = LoginRateLimiter(max_attempts=5, lockout_seconds=900)
+    limiter.MAX_TRACKED_KEYS = 50
+    for i in range(500):
+        limiter.record_failure(f"user{i}", f"10.0.{i // 250}.{i % 250}")
+    assert len(limiter._failures) <= 60
