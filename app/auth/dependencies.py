@@ -18,7 +18,19 @@ def _normalize_ip(raw: str | None) -> str | None:
     try:
         return str(ipaddress.ip_address(value))
     except ValueError:
-        return None
+        pass
+    # Some proxies append the client with its port: "1.2.3.4:5678" or "[::1]:5678".
+    host = None
+    if value.startswith("[") and "]" in value:
+        host = value[1:value.index("]")]
+    elif value.count(":") == 1:
+        host = value.split(":", 1)[0]
+    if host:
+        try:
+            return str(ipaddress.ip_address(host))
+        except ValueError:
+            return None
+    return None
 
 
 def get_client_ip(request: Request) -> str:
@@ -29,13 +41,16 @@ def get_client_ip(request: Request) -> str:
     if settings and settings.is_trusted_proxy(direct_ip):
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
-            parts = [_normalize_ip(p) for p in forwarded.split(",")]
-            parts = [p for p in parts if p]
+            parts = [_normalize_ip(p) for p in forwarded.split(",") if p.strip()]
             if parts:
                 # Walk from the proxy closest to us outwards and stop at the
                 # first hop we do not trust. Everything left of that hop was
                 # written by an untrusted client and can be forged freely.
+                # A hop we cannot read ends the walk too: skipping it would
+                # hand the choice of address to whatever stands further left.
                 for hop in reversed(parts):
+                    if hop is None:
+                        return direct_ip
                     if not settings.is_trusted_proxy(hop):
                         return hop
                 return parts[0]

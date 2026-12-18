@@ -75,18 +75,23 @@ def get_valid_session(db_session: DbSession, raw_token: str) -> Session | None:
         return None
     token_hash = hash_token(raw_token)
     now = utcnow()
-    session_obj = db_session.scalar(
-        select(Session)
-        .options(joinedload(Session.user))
-        .where(
-            Session.token_hash == token_hash,
-            Session.revoked_at.is_(None),
-            Session.expires_at > now,
+
+    def load() -> Session | None:
+        found = db_session.scalar(
+            select(Session)
+            .options(joinedload(Session.user))
+            .where(
+                Session.token_hash == token_hash,
+                Session.revoked_at.is_(None),
+                Session.expires_at > now,
+            )
         )
-    )
-    if session_obj is not None:
-        if not session_obj.user.is_active:
+        if found is None or not found.user.is_active:
             return None
+        return found
+
+    session_obj = load()
+    if session_obj is not None:
         last_seen = _as_utc(session_obj.last_seen_at)
         if last_seen is None or now - last_seen >= LAST_SEEN_WRITE_INTERVAL:
             session_obj.last_seen_at = now
@@ -95,12 +100,10 @@ def get_valid_session(db_session: DbSession, raw_token: str) -> Session | None:
             except OperationalError:
                 # A busy database must not fail an otherwise valid request;
                 # the timestamp is advisory and will be written next time.
+                # Load again with the same checks: whatever held the lock may
+                # have revoked this session or disabled the user.
                 db_session.rollback()
-                session_obj = db_session.scalar(
-                    select(Session)
-                    .options(joinedload(Session.user))
-                    .where(Session.token_hash == token_hash)
-                )
+                session_obj = load()
     return session_obj
 
 

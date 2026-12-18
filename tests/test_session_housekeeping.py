@@ -57,3 +57,28 @@ def test_login_drops_long_expired_and_revoked_sessions(tmp_path):
     assert "old-revoked" not in remaining
     assert "recently-expired" in remaining
     assert len(remaining) == 2
+
+
+def test_busy_last_seen_write_does_not_revive_a_session_revoked_meanwhile(tmp_path, monkeypatch):
+    import sqlite3
+
+    from sqlalchemy.exc import OperationalError
+
+    db = _db(tmp_path)
+    user = _user(db)
+    row, token = auth_sessions.create_session(db, user.id, 3600)
+    row.last_seen_at = utcnow() - timedelta(minutes=5)
+    db.commit()
+    other = sessionmaker(bind=db.get_bind())()
+    real_commit = db.commit
+
+    def revoke_elsewhere_then_fail():
+        db.rollback()
+        target = other.get(Session, row.id)
+        target.revoked_at = utcnow()
+        other.commit()
+        monkeypatch.setattr(db, "commit", real_commit)
+        raise OperationalError("COMMIT", {}, sqlite3.OperationalError("database is locked"))
+
+    monkeypatch.setattr(db, "commit", revoke_elsewhere_then_fail)
+    assert auth_sessions.get_valid_session(db, token) is None

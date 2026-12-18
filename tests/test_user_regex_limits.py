@@ -34,3 +34,9 @@ def test_rename_number_width_is_capped(tmp_path):
     with pytest.raises(ValueError, match="编号位数"):
         _new_name(Path(source), RenameRule(number_start=1, number_width=10**6), 0)
     assert _new_name(Path(source), RenameRule(number_start=1, number_width=3), 0) == "001-a.jpg"
+
+
+def test_unknown_group_in_replacement_is_a_clean_value_error():
+    compiled = compile_user_regex(r"(a)")
+    with pytest.raises(ValueError):
+        safe_sub(compiled, r"\g<x>", "abc")

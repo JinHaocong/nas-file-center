@@ -49,3 +49,15 @@ def test_single_forwarded_entry_still_works(tmp_path):
 def test_garbage_forwarded_values_are_ignored(tmp_path):
     req = _request(tmp_path, "10.0.1.5", {"X-Forwarded-For": "not-an-ip, <script>"}, "10.0.0.0/8")
     assert get_client_ip(req) == "10.0.1.5"
+
+
+def test_forwarded_client_with_port_is_read(tmp_path):
+    req = _request(tmp_path, "10.0.1.5", {"X-Forwarded-For": "1.2.3.4, 198.51.100.20:51234"}, "10.0.0.0/8")
+    assert get_client_ip(req) == "198.51.100.20"
+    req = _request(tmp_path, "10.0.1.5", {"X-Forwarded-For": "[2001:db8::7]:443"}, "10.0.0.0/8")
+    assert get_client_ip(req) == "2001:db8::7"
+
+
+def test_unreadable_hop_ends_the_walk_instead_of_trusting_what_is_left_of_it(tmp_path):
+    req = _request(tmp_path, "10.0.1.5", {"X-Forwarded-For": "1.2.3.4, garbage"}, "10.0.0.0/8")
+    assert get_client_ip(req) == "10.0.1.5"

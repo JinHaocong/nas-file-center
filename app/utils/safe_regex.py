@@ -33,5 +33,7 @@ def safe_sub(compiled: "regex.Pattern[str]", replacement: str, text: str) -> str
         raise ValueError(
             f"正则表达式执行超时，请简化表达式: {compiled.pattern}"
         ) from exc
-    except regex.error as exc:
+    except (regex.error, IndexError) as exc:
+        # An unknown group in the replacement (for example \\g<x>) raises
+        # IndexError rather than regex.error.
         raise ValueError(f"正则替换无效: {exc}") from exc
