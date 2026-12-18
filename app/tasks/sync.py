@@ -118,15 +118,20 @@ def sync_batch_plan_status(
 
                 capture_workflow_quick_run_result(session, work_job, items)
             states = {item.state for item in items}
-            untouched = {"planned", "pending"}
+            # States an item can have before execution touched it. A queued
+            # plan has been validated, so its items are normally 'validated'
+            # (and 'skipped'/'conflict' where validation set them aside).
+            ready_states = {"planned", "pending", "validated"}
+            untouched = ready_states | {"skipped", "conflict"}
             if states and states <= {"completed"}:
                 plan.status = "completed"
             elif any(s in ("completed", "failed") for s in states):
                 plan.status = "partial"
             elif target_status == "cancelled" and states <= untouched:
-                # Nothing ran (items are still 'planned'); the plan can be
-                # executed again instead of being reported as failed.
-                plan.status = "ready"
+                # Cancelled before anything ran: return the plan to the status
+                # validation gave it, so it can be executed again instead of
+                # being reported as failed.
+                plan.status = "ready" if states <= ready_states else "partial"
             elif target_status == "completed":
                 plan.status = "completed" if states <= {"completed"} else "partial"
             else:

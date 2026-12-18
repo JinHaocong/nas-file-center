@@ -37,6 +37,26 @@ def test_cancelling_before_any_item_ran_returns_plan_to_ready(session):
     assert plan.status == "ready"
 
 
+@pytest.mark.parametrize(
+    ("item_states", "expected"),
+    [
+        (["validated", "validated"], "ready"),
+        (["validated", "skipped"], "partial"),
+        (["validated", "conflict"], "partial"),
+    ],
+)
+def test_cancelling_a_validated_plan_before_it_ran_keeps_it_executable(session, item_states, expected):
+    plan, job = _plan(session, "executing", item_states)
+    sync_batch_plan_status(session, job, "cancelled")
+    assert plan.status == expected
+
+
+def test_cancelling_after_an_item_started_is_not_reset(session):
+    plan, job = _plan(session, "executing", ["executing", "validated"])
+    sync_batch_plan_status(session, job, "cancelled")
+    assert plan.status == "failed"
+
+
 def test_some_completed_is_partial(session):
     plan, job = _plan(session, "executing", ["completed", "failed"])
     sync_batch_plan_status(session, job, "failed")
