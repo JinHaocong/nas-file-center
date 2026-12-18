@@ -82,3 +82,43 @@ def test_validation_of_deleted_plan_is_a_clean_key_error(tmp_path: Path):
 
     with pytest.raises(KeyError):
         svc.validate_plan(plan.id, progress_callback=delete_plan)
+
+
+def test_validation_result_is_discarded_if_an_execution_finished_meanwhile(tmp_path: Path):
+    svc, data = _service(tmp_path)
+    src = data / "a.txt"
+    src.write_text("hello", encoding="utf-8")
+    other = data / "c.txt"
+    other.write_text("world", encoding="utf-8")
+    plan = svc.create_plan(
+        name="finished",
+        kind="organize",
+        items=[
+            {"operation": "rename", "source": str(src), "target": str(data / "b.txt")},
+            {"operation": "rename", "source": str(other), "target": str(data / "d.txt")},
+        ],
+    )
+    svc.freeze_plan(plan.id)
+    svc.validate_plan(plan.id)
+
+    def finish_execution_mid_validation(done: int, _total: int) -> None:
+        if done != 1:
+            return
+        with svc.SessionLocal() as session:
+            rows = list(session.scalars(
+                select(BatchPlanItem).where(BatchPlanItem.plan_id == plan.id).order_by(BatchPlanItem.sequence)
+            ))
+            rows[0].state = "completed"
+            rows[1].state = "failed"
+            session.get(BatchPlan, plan.id).status = "partial"
+            session.commit()
+
+    with pytest.raises(StateConflictError, match="changed while it was being validated"):
+        svc.validate_plan(plan.id, progress_callback=finish_execution_mid_validation)
+
+    with svc.SessionLocal() as session:
+        assert session.get(BatchPlan, plan.id).status == "partial"
+        states = [row.state for row in session.scalars(
+            select(BatchPlanItem).where(BatchPlanItem.plan_id == plan.id).order_by(BatchPlanItem.sequence)
+        )]
+        assert states == ["completed", "failed"]

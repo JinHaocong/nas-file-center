@@ -1733,6 +1733,10 @@ class FileCenterService:
             if not isinstance(plan_metadata, dict):
                 raise StateConflictError(f"Plan #{plan_id} metadata is not an object")
             rows = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)))
+            # Snapshot to detect an execution that started and finished while
+            # we hashed without a lock (it can end as 'partial' or 'stale').
+            initial_plan_status = plan.status
+            initial_item_states = {row.id: row.state for row in rows}
 
         # Validate items outside DB write lock
         stale_items = []
@@ -2347,6 +2351,12 @@ class FileCenterService:
                     f"Plan #{plan_id} changed to status={plan.status} during validation; result discarded"
                 )
             rows = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)))
+            current_item_states = {row.id: row.state for row in rows}
+            if plan.status != initial_plan_status or current_item_states != initial_item_states:
+                session.rollback()
+                raise StateConflictError(
+                    f"Plan #{plan_id} changed while it was being validated; validation result discarded"
+                )
             for row in rows:
                 if row.id in item_validations:
                     new_state, new_reason, new_hash = item_validations[row.id]
