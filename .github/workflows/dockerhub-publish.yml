@@ -106,7 +106,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="kerwinjhc/nas-file-center:${{ steps.identity.outputs.version }}"
-          if docker buildx imagetools inspect "$TAG" > /dev/null 2>&1; then
+          if INSPECT_ERR="$(docker buildx imagetools inspect "$TAG" 2>&1 > /dev/null)"; then
             if [[ "$OVERWRITE" == "true" ]]; then
               echo "::warning::Overwriting existing $TAG because the manual run asked for it"
               echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -114,8 +114,13 @@ jobs:
               echo "::notice::$TAG already exists; bump the version in pyproject.toml to publish this commit"
               echo "skip=true" >> "$GITHUB_OUTPUT"
             fi
-          else
+          elif grep -qiE "not found|manifest unknown|no such manifest" <<< "$INSPECT_ERR"; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            # A network, rate-limit or login problem is not proof that the
+            # tag is free; stop rather than risk overwriting it.
+            echo "::error::Could not check whether $TAG exists: $INSPECT_ERR"
+            exit 1
           fi
 
       - name: Build and publish version and immutable commit tags
