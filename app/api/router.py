@@ -15,7 +15,7 @@ from app.batch.file_rename import preview_immediate_file_renames
 from app.batch.filename_audit import audit_immediate_filenames
 from app.batch.media_sort import preview_media_sort
 from app.batch.directory_compare import compare_directories, verify_directory_pair
-from app.exceptions import PlanStaleError
+from app.exceptions import PlanStaleError, RestoreRequiresPlanError
 from app.execution.luolcy_assignment import LUOLCY_ASSIGNMENT_KIND
 from app.filesystem_overview import directory_overview
 from app.filesystem_location import path_formats, resolve_directory
@@ -2254,9 +2254,11 @@ def restore_quarantine_entry(
         raise HTTPException(404, str(exc)) from exc
     except StateConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
-    except PermissionError as exc:
+    except RestoreRequiresPlanError as exc:
         # Transactional (.tx) entries can only be restored by the Worker
         # through the bulk restore plan; tell the client to take that path.
+        # Other permission errors (for example EACCES on the disk) are not
+        # this case and keep their usual handling.
         raise HTTPException(
             409,
             {"code": "RESTORE_REQUIRES_PLAN", "message": str(exc)},

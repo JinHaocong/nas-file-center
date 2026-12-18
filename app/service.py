@@ -118,7 +118,7 @@ from app.planning.dedupe_preview import (
 )
 from app.workflows.schema import WorkflowDefinition
 from app.workflows.validation import validate_raw_steps_types
-from app.exceptions import PlanStaleError, StateConflictError
+from app.exceptions import PlanStaleError, RestoreRequiresPlanError, StateConflictError
 from app.planning.stale import capture_source_snapshot, verify_item_freshness, StaleItemDetail, resolve_origin_path
 from app.quarantine.paths import (
     build_quarantine_target_path,
@@ -5470,7 +5470,7 @@ class FileCenterService:
 
             if entry.tx_phase is not None or entry.authoritative_anchor_path is not None:
                 if not worker_id or not str(worker_id).strip():
-                    raise PermissionError("Transactional restore requires valid worker authority / lease; direct unauthenticated API mutation is forbidden")
+                    raise RestoreRequiresPlanError("Transactional restore requires valid worker authority / lease; direct unauthenticated API mutation is forbidden")
                 if custom_target:
                     from app.path_safety import validate_mutation_destination
                     validate_mutation_destination(
