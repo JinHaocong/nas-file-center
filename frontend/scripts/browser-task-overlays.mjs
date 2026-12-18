@@ -388,6 +388,10 @@ try {
         // The launcher is keyboard-reachable after cancel, then Escape, then X.
         await page.keyboard.press('Enter');
         await history.waitFor({ state: 'visible' });
+        // On phones the launcher sits in the toolbar Sheet. Radix registers the
+        // dialog's Escape layer in the same effect pass that moves focus inside;
+        // an earlier Escape reaches the Sheet and closes both.
+        await page.waitForFunction(() => Boolean(document.activeElement?.closest('.nfc-v2-history-dialog')));
         await page.keyboard.press('Escape');
         await history.waitFor({ state: 'hidden' });
         await page.waitForFunction(opener => document.activeElement === opener, historyOpener);
