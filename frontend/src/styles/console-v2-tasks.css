@@ -620,9 +620,13 @@
   .nfc-studio .nfc-app-main .nfc-workspace-frame > .nfc-page-content > .nfc-v2-tasks-page {
     row-gap: 13px !important;
   }
-  .nfc-studio .nfc-app-main .nfc-v2-tasks-page > .nfc-page-header {
-    /* Rows stay 13px apart, but the heading keeps the shell's shared 16px gap. */
+  /* Rows stay 13px apart, but the heading keeps the shell's shared 16px gap.
+     The shared workbench rule zeroes this margin at 0,6,0 specificity. */
+  .nfc-studio .nfc-app-main .nfc-workspace-frame .nfc-page-content
+    .nfc-v2-tasks-page.nfc-operations-page > .nfc-page-header {
     margin-block-end: calc(var(--nfc-workspace-gap, 16px) - 13px) !important;
+  }
+  .nfc-studio .nfc-app-main .nfc-v2-tasks-page > .nfc-page-header {
     flex-direction: row;
     flex-wrap: nowrap;
     align-items: center;

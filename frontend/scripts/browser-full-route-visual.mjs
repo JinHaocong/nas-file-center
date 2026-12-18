@@ -1253,7 +1253,8 @@ try {
             const skip = document.querySelector('.nfc-v2-skip-link');
             return {
               active: node ? [node.tagName, node.id, String(node.className).slice(0, 80),
-                node.getAttribute('aria-label') || ''].join('|') : null,
+                node.getAttribute('aria-label') || '', (node.textContent || '').trim().slice(0, 24),
+                String(node.parentElement?.className || '').slice(0, 60)].join('|') : null,
               hasFocus: document.hasFocus(),
               shellInert: Boolean(shell?.closest('[inert]')),
               skipHidden: skip ? getComputedStyle(skip).visibility + '/' + getComputedStyle(skip).display : 'missing',
