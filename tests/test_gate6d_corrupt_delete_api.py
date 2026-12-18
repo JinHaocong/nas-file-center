@@ -470,3 +470,77 @@ def test_parent_symlink_rebind_after_enqueue_is_fail_closed(tmp_path: Path):
         assert item.state == "failed"
         assert item.reason is not None
         assert "UNSAFE_ANCESTOR" in item.reason
+
+
+def test_execution_re_probes_and_refuses_an_image_no_longer_called_corrupt(monkeypatch, tmp_path: Path):
+    """A plan frozen under older probe rules must not delete what today's prober calls unknown."""
+    from types import SimpleNamespace
+
+    client, service, settings, data, _trash = _env(tmp_path)
+    source = data / "maybe-heic.jpg"
+    source.write_bytes(JPEG_SOI + b"frozen-under-older-rules")
+    asset_id = _seed_media(service, source, status="corrupt")
+
+    preview = client.post(
+        "/api/media/corrupt-delete/preview",
+        json={"media_asset_ids": [asset_id]},
+    ).json()
+    created = client.post(
+        "/api/media/corrupt-delete/plan",
+        json={
+            "media_asset_ids": [asset_id],
+            "expected_preview_digest": preview["preview_digest"],
+            "confirmation": "DELETE_CORRUPT_FILES",
+        },
+    )
+    plan_id = int(created.json()["id"])
+    assert client.post(f"/api/plans/{plan_id}/freeze").status_code == 200
+    assert client.post(f"/api/plans/{plan_id}/validate").json()["status"] == "ready"
+    queued = client.post(f"/api/plans/{plan_id}/execute")
+    assert queued.status_code == 200
+    job_id = int(queued.json()["work_job_id"])
+
+    monkeypatch.setattr(
+        "app.media.corrupt_delete.probe_image",
+        lambda _path: SimpleNamespace(integrity_status="unknown", integrity_reason_code="IMAGE_FORMAT_UNRECOGNIZED"),
+    )
+    assert _run_worker(service, settings, job_id) is True
+    assert source.exists()
+
+    with service.SessionLocal() as session:
+        journals = list(
+            session.scalars(
+                select(OperationJournal).where(OperationJournal.operation == "media_corrupt_unlink_delete")
+            )
+        )
+        assert journals == []
+        item = session.scalar(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id))
+        assert item is not None and item.state == "failed"
+        assert "REPROBE_MISMATCH" in (item.reason or "")
+
+
+def test_plan_creation_refuses_an_image_that_re_probes_differently(monkeypatch, tmp_path: Path):
+    from types import SimpleNamespace
+
+    client, service, settings, data, _trash = _env(tmp_path)
+    source = data / "maybe-heic2.jpg"
+    source.write_bytes(JPEG_SOI + b"stale-verdict")
+    asset_id = _seed_media(service, source, status="corrupt")
+    preview = client.post(
+        "/api/media/corrupt-delete/preview",
+        json={"media_asset_ids": [asset_id]},
+    ).json()
+    monkeypatch.setattr(
+        "app.media.corrupt_delete.probe_image",
+        lambda _path: SimpleNamespace(integrity_status="unknown", integrity_reason_code="IMAGE_FORMAT_UNRECOGNIZED"),
+    )
+    created = client.post(
+        "/api/media/corrupt-delete/plan",
+        json={
+            "media_asset_ids": [asset_id],
+            "expected_preview_digest": preview["preview_digest"],
+            "confirmation": "DELETE_CORRUPT_FILES",
+        },
+    )
+    assert created.status_code == 409
+    assert source.exists()

@@ -136,6 +136,9 @@ def _camera_name(make: Any, model: Any) -> str | None:
 # Container signatures that Pillow decodes natively. When a file starts with
 # one of these and Pillow still cannot open it, the file is damaged.
 _PILLOW_NATIVE_SIGNATURES = frozenset({"jpeg", "png", "gif", "bmp", "webp", "tiff"})
+# Standard BMP info-header sizes (BITMAPCOREHEADER through BITMAPV5HEADER).
+# "BM" alone is too weak: any text file starting with those letters matches.
+_BMP_DIB_HEADER_SIZES = frozenset({12, 16, 40, 52, 56, 64, 108, 124})
 _DETERMINISTIC_SYNTAX_MARKERS = (
     "broken",
     "truncated",
@@ -155,6 +158,14 @@ def _sniff_image_header(source: Path) -> str:
     if not head:
         return "empty"
     if not head.strip(b"\x00"):
+        # Look further than the first bytes before calling the whole file blank.
+        try:
+            with open(source, "rb") as handle:
+                while chunk := handle.read(1 << 20):
+                    if chunk.strip(b"\x00"):
+                        return "other"
+        except OSError:
+            return "unreadable"
         return "zero_filled"
     if head.startswith(b"\xff\xd8\xff"):
         return "jpeg"
@@ -162,7 +173,7 @@ def _sniff_image_header(source: Path) -> str:
         return "png"
     if head[:6] in (b"GIF87a", b"GIF89a"):
         return "gif"
-    if head.startswith(b"BM"):
+    if head.startswith(b"BM") and len(head) >= 18 and int.from_bytes(head[14:18], "little") in _BMP_DIB_HEADER_SIZES:
         return "bmp"
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "webp"
@@ -260,7 +271,13 @@ def probe_image(path: Path | str) -> MediaProbeResult:
             "cannot decode",
             "invalid image",
         )
-        if exc.errno is None and any(marker in lowered for marker in deterministic_decode_markers):
+        if (
+            exc.errno is None
+            and any(marker in lowered for marker in deterministic_decode_markers)
+            # Pillow's own format checks can be loose ("BM" opens the BMP
+            # plugin), so also require a real container signature.
+            and _sniff_image_header(source) in _PILLOW_NATIVE_SIGNATURES
+        ):
             return _corrupt("image", "IMAGE_DECODE_FAILED", str(exc))
         return _unknown("image", "IMAGE_DECODE_AMBIGUOUS", str(exc))
     except RuntimeError as exc:
@@ -270,7 +287,9 @@ def probe_image(path: Path | str) -> MediaProbeResult:
         return _unknown("image", "IMAGE_DECODE_AMBIGUOUS", str(exc))
     except (SyntaxError, ValueError) as exc:
         lowered = str(exc).lower()
-        if any(marker in lowered for marker in _DETERMINISTIC_SYNTAX_MARKERS):
+        if any(marker in lowered for marker in _DETERMINISTIC_SYNTAX_MARKERS) and (
+            _sniff_image_header(source) in _PILLOW_NATIVE_SIGNATURES
+        ):
             return _corrupt("image", "IMAGE_DECODE_FAILED", str(exc))
         return _unknown("image", "IMAGE_DECODE_AMBIGUOUS", str(exc))
 

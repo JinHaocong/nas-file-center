@@ -357,3 +357,24 @@ def test_non_mp4_ffprobe_is_limited_to_local_files(tmp_path, monkeypatch):
     assert "-protocol_whitelist" in command
     assert command[command.index("-protocol_whitelist") + 1] == "file"
     assert command[-1] == f"file:{path}"
+
+
+def test_loose_signatures_do_not_make_other_files_corrupt(tmp_path):
+    # Text that merely starts with the letters "BM" is not a damaged bitmap.
+    bm_text = tmp_path / "BMW notes.jpg"
+    bm_text.write_bytes(b"BMW service record, nothing else here" * 4)
+    assert probe_image(bm_text).integrity_status == "unknown"
+
+    # Zero bytes at the start only: something else follows, so not blank.
+    padded = tmp_path / "padded.jpg"
+    padded.write_bytes(b"\x00" * 128 + b"\x00\x00\x00\x18ftypheic" + b"\x01" * 64)
+    assert probe_image(padded).integrity_status == "unknown"
+
+
+def test_damaged_real_bitmap_is_still_corrupt(tmp_path):
+    good = tmp_path / "good.bmp"
+    Image.new("RGB", (40, 40), (9, 9, 9)).save(good, format="BMP")
+    raw = good.read_bytes()
+    broken = tmp_path / "broken.bmp"
+    broken.write_bytes(raw[:20])
+    assert probe_image(broken).integrity_status == "corrupt"

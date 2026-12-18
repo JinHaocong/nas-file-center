@@ -280,18 +280,12 @@ def create_corrupt_delete_plan(
     # so a stale "corrupt" verdict from an older analysis must not be able to
     # permanently delete a file the current prober no longer calls corrupt.
     for item in preview["items"]:
-        if item.get("media_kind") != "image":
-            continue
-        fresh = probe_image(item["path"])
-        if (
-            fresh.integrity_status != "corrupt"
-            or fresh.integrity_reason_code != item.get("integrity_reason_code")
-        ):
-            raise StateConflictError(
-                "MEDIA_CORRUPT_DELETE_REPROBE_MISMATCH: "
-                f"asset #{item['media_asset_id']} now probes as "
-                f"{fresh.integrity_status}/{fresh.integrity_reason_code}; re-run media analysis"
-            )
+        _assert_reprobe_still_corrupt(
+            path=item["path"],
+            media_kind=item.get("media_kind"),
+            reason_code=item.get("integrity_reason_code"),
+            asset_id=item["media_asset_id"],
+        )
 
     with session_factory() as session:
         session.execute(text("BEGIN IMMEDIATE"))
@@ -475,6 +469,19 @@ def _load_frozen_row(
     if not isinstance(manifest["evidence_digest"], str) or len(manifest["evidence_digest"]) != 64:
         raise StateConflictError("MEDIA_CORRUPT_DELETE_AUTHORITY_CHANGED: evidence digest")
     return plan, row, plan_meta, item_meta, manifest
+
+
+def _assert_reprobe_still_corrupt(*, path: str, media_kind: str | None, reason_code: str | None, asset_id: int) -> None:
+    """Refuse when the current prober no longer calls an image corrupt for the same reason."""
+    if media_kind != "image":
+        return
+    fresh = probe_image(path)
+    if fresh.integrity_status != "corrupt" or fresh.integrity_reason_code != reason_code:
+        raise StateConflictError(
+            "MEDIA_CORRUPT_DELETE_REPROBE_MISMATCH: "
+            f"asset #{asset_id} now probes as "
+            f"{fresh.integrity_status}/{fresh.integrity_reason_code}; re-run media analysis"
+        )
 
 
 def _assert_live_media_evidence(
@@ -950,6 +957,7 @@ def execute_corrupt_media_delete(
 
         intent = _phase_journal(journals, phase="intent", manifest=manifest)
         needs_intent = intent is None
+        media_kind = None
         if needs_intent:
             _assert_live_media_evidence(
                 session,
@@ -962,9 +970,19 @@ def execute_corrupt_media_delete(
                 allowed_roots=allowed_roots,
                 quarantine_root=quarantine_root,
             )
+            asset = session.get(MediaAsset, manifest["media_asset_id"])
+            media_kind = asset.media_kind if asset is not None else None
         session.commit()
 
     if needs_intent:
+        # Plans frozen before the prober was tightened may carry an old
+        # "corrupt" verdict; check again with today's rules before deleting.
+        _assert_reprobe_still_corrupt(
+            path=manifest["identity"]["path"],
+            media_kind=media_kind,
+            reason_code=manifest["integrity_reason_code"],
+            asset_id=manifest["media_asset_id"],
+        )
         # Architecture freeze requires the exact opened regular file to pass
         # the frozen SHA256 check before durable unlink intent exists.
         _assert_exact_source_hash_before_intent(
