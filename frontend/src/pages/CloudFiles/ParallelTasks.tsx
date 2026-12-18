@@ -17,6 +17,7 @@ import { Link } from 'react-router-dom';
 import type { CloudTransfer, CloudTransferFile } from '../../api/cloudFiles';
 import type { PikParallel } from '../../api/pikpak';
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
+import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { compactBytes, percent, pikDestination, pikRunning, rate } from './parallelPresentation';
 import { describeCloudFile, isPikWaiting, statusLabel, transferName } from './presentation';
 
@@ -162,12 +163,17 @@ export function WaitingTask({
   cancel,
   more,
   retry,
+  remove,
+  removeDisabled,
 }: {
   task: CloudTransfer;
   state: PikParallel;
   cancel: () => void;
   more: () => void;
   retry?: ReactNode;
+  /** Finished tasks only: asks for the same confirmation as the detail view. */
+  remove?: () => void;
+  removeDisabled?: boolean;
 }) {
   const waiting = isPikWaiting(task);
   const name = transferName(task);
@@ -221,8 +227,22 @@ export function WaitingTask({
           {task.error && <p className="pc-error">{task.error}</p>}
           <div className="pc-wait-action">
             <span>{pikDestination(task)}</span>
-            {targetLink(task)}
-            {retry}
+            <span className="pc-wait-buttons">
+              {targetLink(task)}
+              {retry}
+              {remove && (
+                <ConsoleButton
+                  size="sm"
+                  variant="ghost"
+                  className="pc-remove"
+                  disabled={removeDisabled}
+                  leadingIcon={<ConsoleIcon name="trash" size={14} />}
+                  onClick={remove}
+                >
+                  删除记录
+                </ConsoleButton>
+              )}
+            </span>
           </div>
         </>
       )}
