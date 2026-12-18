@@ -106,8 +106,9 @@ function positivePage(value: string | null, fallback: number): number {
 /** Restore the matching launcher if polling moved it while its detail was open. */
 function taskQueueFocusTarget() {
   const queue = document.getElementById('nfc-task-queue');
-  return queue?.querySelector<HTMLElement>('.nfc-record-selected [data-task-detail]:not(:disabled):not([aria-disabled="true"])')
-    ?? queue;
+  const launcher = queue?.querySelector<HTMLElement>('.nfc-record-selected [data-task-detail]:not(:disabled):not([aria-disabled="true"])');
+  // A hidden launcher cannot take focus, so fall back to the queue itself.
+  return launcher?.getClientRects().length ? launcher : queue;
 }
 
 /** Share status labels between the live shortcuts and the unapplied mobile draft. */
