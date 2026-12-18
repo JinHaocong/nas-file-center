@@ -244,3 +244,29 @@ def test_login_rate_limiter_prunes_tracked_keys():
     for i in range(500):
         limiter.record_failure(f"user{i}", f"10.0.{i // 250}.{i % 250}")
     assert len(limiter._failures) <= 60
+
+
+def test_account_lockout_does_not_shut_out_an_address_that_signed_in_before():
+    limiter = LoginRateLimiter(max_attempts=5, lockout_seconds=900, max_attempts_per_user=20)
+    limiter.record_success("admin", "192.168.1.10")
+    for i in range(25):
+        limiter.record_failure("admin", f"203.0.113.{i}")
+    # Strangers are refused for this account...
+    assert limiter.is_rate_limited("admin", "198.51.100.77") is True
+    # ...but the owner's usual address can still sign in.
+    assert limiter.is_rate_limited("admin", "192.168.1.10") is False
+    # Its own per-address limit still applies.
+    for _ in range(5):
+        limiter.record_failure("admin", "192.168.1.10")
+    assert limiter.is_rate_limited("admin", "192.168.1.10") is True
+
+
+def test_eviction_keeps_an_account_key_that_is_close_to_its_limit():
+    limiter = LoginRateLimiter(max_attempts=5, lockout_seconds=900, max_attempts_per_user=20)
+    limiter.MAX_TRACKED_KEYS = 50
+    for i in range(19):
+        limiter.record_failure("admin", f"203.0.113.{i}")
+    for i in range(300):
+        limiter.record_failure(f"junk{i}", f"198.51.{i // 250}.{i % 250}")
+    limiter.record_failure("admin", "203.0.113.200")
+    assert limiter.is_rate_limited("admin", "192.0.2.1") is True

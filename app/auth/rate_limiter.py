@@ -12,9 +12,16 @@ class LoginRateLimiter:
     bucket uses a higher threshold so that a client who can vary its apparent
     IP address (for example by forging X-Forwarded-For through a trusted proxy
     range) still cannot guess one account's password without limit.
+
+    So that strangers cannot use the per-user bucket to lock the owner out,
+    an address that has signed in to that account successfully recently is
+    not held back by the per-user bucket (its own per-address buckets still
+    apply).
     """
 
     MAX_TRACKED_KEYS = 10_000
+    TRUSTED_ADDRESS_SECONDS = 30 * 24 * 3600
+    MAX_TRUSTED_ADDRESSES_PER_USER = 20
 
     def __init__(
         self,
@@ -30,6 +37,8 @@ class LoginRateLimiter:
         self._failures: dict[str, list[float]] = defaultdict(list)
         # key -> lockout until timestamp
         self._lockouts: dict[str, float] = {}
+        # user -> {ip: last successful sign-in timestamp}
+        self._trusted: dict[str, dict[str, float]] = {}
 
     def _get_keys(self, username: str | None, ip_address: str | None) -> list[tuple[str, int]]:
         keys: list[tuple[str, int]] = []
@@ -55,16 +64,27 @@ class LoginRateLimiter:
                 self._failures.pop(key, None)
         overflow = len(self._failures) - self.MAX_TRACKED_KEYS
         if overflow > 0:
-            # Drop the keys whose newest failure is oldest. Active lockouts are
-            # kept in _lockouts, so this never unlocks anyone early.
-            oldest = sorted(self._failures.items(), key=lambda item: item[1][-1])[:overflow]
+            # Drop the keys with the fewest failures first, then the oldest.
+            # Cheap one-off failures (for example made-up usernames) are
+            # evicted before a key that is close to its limit. Active lockouts
+            # are kept in _lockouts, so this never unlocks anyone early.
+            oldest = sorted(self._failures.items(), key=lambda item: (len(item[1]), item[1][-1]))[:overflow]
             for key, _ in oldest:
                 self._failures.pop(key, None)
+
+    def _is_trusted(self, username: str | None, ip_address: str | None, now: float) -> bool:
+        clean_user = (username or "").strip().lower()
+        clean_ip = (ip_address or "").strip()
+        seen = self._trusted.get(clean_user, {}).get(clean_ip)
+        return seen is not None and now - seen < self.TRUSTED_ADDRESS_SECONDS
 
     def is_rate_limited(self, username: str | None, ip_address: str | None) -> bool:
         now = datetime.now(timezone.utc).timestamp()
         with self._lock:
+            trusted = self._is_trusted(username, ip_address, now)
             for key, limit in self._get_keys(username, ip_address):
+                if trusted and key.startswith("user:"):
+                    continue
                 lockout_until = self._lockouts.get(key, 0)
                 if now < lockout_until:
                     return True
@@ -93,7 +113,17 @@ class LoginRateLimiter:
                 self._prune_locked(now)
 
     def record_success(self, username: str | None, ip_address: str | None):
+        now = datetime.now(timezone.utc).timestamp()
         with self._lock:
+            clean_user = (username or "").strip().lower()
+            clean_ip = (ip_address or "").strip()
+            if clean_user and clean_ip:
+                addresses = self._trusted.setdefault(clean_user, {})
+                addresses[clean_ip] = now
+                for stale in [ip for ip, seen in addresses.items() if now - seen >= self.TRUSTED_ADDRESS_SECONDS]:
+                    addresses.pop(stale, None)
+                while len(addresses) > self.MAX_TRUSTED_ADDRESSES_PER_USER:
+                    addresses.pop(min(addresses, key=addresses.get), None)
             for key, _limit in self._get_keys(username, ip_address):
                 if key.startswith("user:"):
                     # A correct password from one address must not reset the
