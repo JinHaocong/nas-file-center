@@ -621,3 +621,36 @@ def test_legacy_serial_receipt_and_retry_survive_additive_upgrade(setup):
         retry = cli.post(JOBS + "/" + key + "/retry").json()["id"]
         assert wait(cli, retry)["completion_statistics"] == {"files": 1, "bytes": 4}
         assert state["downloads"] == ["b"] and (dest / "a.jpg").read_bytes() == b"keep"
+
+
+def test_a_busy_database_during_claim_and_dispatch_is_retried(service, monkeypatch):
+    """One busy write while claiming or starting a file must not fail the transfer."""
+    from sqlalchemy.exc import OperationalError
+    import sqlite3
+
+    from app.cloud_files import pikpak_scheduler
+
+    cli, dest, _state = service
+    real = pikpak_scheduler._retry_busy
+    seen = {"claim": 0, "start": 0}
+
+    def busy_once(fn, *args, **kwargs):
+        name = getattr(fn, "__name__", "")
+        if name in seen:
+            seen[name] += 1
+            first = {"done": False}
+
+            def flaky():
+                if not first["done"]:
+                    first["done"] = True
+                    raise OperationalError("UPDATE", {}, sqlite3.OperationalError("database is locked"))
+                return fn()
+
+            return real(flaky, *args, **kwargs)
+        return real(fn, *args, **kwargs)
+
+    monkeypatch.setattr(pikpak_scheduler, "_retry_busy", busy_once)
+    key = submit_files(cli, dest, "a.jpg", "b.mov")
+    wait(cli, key)
+    assert seen["claim"] >= 1 and seen["start"] >= 2
+    assert sorted(p.name for p in dest.iterdir()) == ["a.jpg", "b.mov"]

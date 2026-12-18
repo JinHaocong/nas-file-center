@@ -75,7 +75,12 @@ def _existing_file(fd: int, name: str, size: int) -> bool:
     """True when the same regular file is already there; conflict when its size differs."""
     if not _existing(fd, name, directory=False):
         return False
-    existing = _stat(fd, name).st_size
+    try:
+        existing = _stat(fd, name).st_size
+    except FileNotFoundError:
+        # Removed between the two looks: treat it as absent. The final
+        # no-replace link still refuses anything that appears later.
+        return False
     if existing != size:
         raise DestinationConflict(
             f"NAS 已有同名文件，但大小不同（NAS {existing} 字节，云端 {size} 字节），没有覆盖，请先处理后再复制。"
