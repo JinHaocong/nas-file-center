@@ -394,7 +394,21 @@ try {
         await page.waitForFunction(() => Boolean(document.activeElement?.closest('.nfc-v2-history-dialog')));
         await page.keyboard.press('Escape');
         await history.waitFor({ state: 'hidden' });
-        await page.waitForFunction(opener => document.activeElement === opener, historyOpener);
+        await page.waitForFunction(opener => document.activeElement === opener, historyOpener, { timeout: 5000 })
+          .catch(async error => {
+            const where = await page.evaluate(opener => {
+              const node = document.activeElement;
+              return {
+                active: node ? [node.tagName, String(node.className).slice(0, 80),
+                  node.getAttribute('aria-label') || '', (node.textContent || '').trim().slice(0, 20)].join('|') : null,
+                openerConnected: opener.isConnected,
+                openers: document.querySelectorAll('[aria-label="清理历史"]').length,
+                sheetOpen: Boolean(document.querySelector('.nfc-task-toolbar-sheet')),
+                dialogs: document.querySelectorAll('[role="dialog"]').length,
+              };
+            }, historyOpener);
+            throw new Error('Escape did not return focus to the history launcher: ' + JSON.stringify(where), { cause: error });
+          });
         await page.keyboard.press('Enter');
         await history.waitFor({ state: 'visible' });
         await history.getByRole('button', { name: '关闭历史清理窗口' }).click();
