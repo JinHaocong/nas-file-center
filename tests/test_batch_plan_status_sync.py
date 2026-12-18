@@ -41,4 +41,3 @@ def test_some_completed_is_partial(session):
     plan, job = _plan(session, "executing", ["completed", "failed"])
     sync_batch_plan_status(session, job, "failed")
     assert plan.status == "partial"
-

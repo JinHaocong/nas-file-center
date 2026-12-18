@@ -412,4 +412,3 @@ class DownloadScheduler:
                     db.execute(delete(Part).where(Part.job_id == run.key))
 
         _retry_busy(record)
-
