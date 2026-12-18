@@ -105,9 +105,12 @@ async function auditTaskMonitor(page, width) {
   await page.waitForFunction(() => document.activeElement?.id === 'nfc-task-queue');
   assert.equal(new URL(page.url()).search, '?return=keep');
   const opener = width < 768 ? row.locator('[data-task-detail]') : row.getByRole('button', { name: id, exact: true });
+  // Keep the element itself: once the modal Sheet is open, Radix marks the ledger
+  // aria-hidden, so a role locator can no longer find the desktop opener.
+  const openerHandle = await opener.elementHandle();
   await opener.click();
   await sheet.getByText(expectedPath, { exact: true }).waitFor();
-  await opener.evaluate(button => { button.style.display = 'none'; });
+  await openerHandle.evaluate(button => { button.style.display = 'none'; });
   await sheet.getByRole('button', { name: '关闭详情抽屉' }).click();
   await sheet.waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.activeElement?.id === 'nfc-task-queue');
