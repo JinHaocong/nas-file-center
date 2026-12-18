@@ -747,7 +747,9 @@
     block-size: 31px;
     border-radius: 8px;
   }
-  .nfc-task-mobile-entry-copy { flex: 1; min-inline-size: 0; }
+  /* Long unbroken task names are cut with an ellipsis; inline-size containment
+     keeps their full width out of the list's min-content so cards fit the screen. */
+  .nfc-task-mobile-entry-copy { flex: 1; min-inline-size: 0; contain: inline-size; }
   .nfc-task-mobile-entry-copy > strong, .nfc-task-mobile-entry-meta {
     display: block;
     white-space: nowrap;
