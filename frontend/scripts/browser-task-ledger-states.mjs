@@ -405,7 +405,8 @@ try {
       try {
         await page.goto(BASE + '/tasks', { waitUntil: 'domcontentloaded' });
         const cards = width < 768;
-        const row = cards ? '.nfc-task-mobile-card' : '.nfc-v2-task-table tbody tr';
+        // Skip the loading/state row so counts wait for real records.
+        const row = cards ? '.nfc-task-mobile-card' : '.nfc-v2-task-table tbody tr[data-task-row]';
         await page.locator(row).first().waitFor({ state: 'visible' });
         assert.equal(await page.locator(row).count(), 50, 'First page must contain 50 records');
         if (cards) await page.locator(row).first()
