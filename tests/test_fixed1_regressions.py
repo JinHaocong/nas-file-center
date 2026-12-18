@@ -146,8 +146,9 @@ def test_task_service_rejects_unsupported_cancel_and_retry(setup_db):
     srv = TaskService(SessionLocal)
 
     with SessionLocal() as session:
-        # Create a queued index-root job
-        job = WorkJob(kind="index-root", status="queued")
+        # A running index-root job cannot be interrupted. (A queued one may be
+        # dropped before it starts; see test_task_api.)
+        job = WorkJob(kind="index-root", status="running")
         session.add(job)
         session.commit()
         job_id = job.id

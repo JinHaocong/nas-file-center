@@ -35,6 +35,7 @@ def maintenance_env(tmp_path: Path):
         initial_admin_password="AdminPassword123!",
         allow_mutation=True,
         allow_delete=True,
+        enable_incident_357_record_forget=True,
     )
     service = FileCenterService(settings)
     client = TestClient(create_app(settings))
@@ -721,4 +722,42 @@ def test_owner_confirmed_active_incident_denies_non_cross_storage(maintenance_en
     )
     assert result.status_code == 409
     with env["service"].SessionLocal() as session:
+        assert session.get(QuarantineEntry, 1106) is not None
+
+
+def test_incident_record_forget_is_disabled_by_default(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    trash = data / ".nas-file-center-trash"
+    trash.mkdir()
+    settings = Settings(
+        config_dir=tmp_path / "config",
+        data_mount=data,
+        allowed_roots_raw=str(data),
+        quarantine_root=trash,
+        initial_admin_username="admin",
+        initial_admin_password="AdminPassword123!",
+        allow_mutation=True,
+        allow_delete=True,
+    )
+    service = FileCenterService(settings)
+    with service.SessionLocal() as session:
+        session.add(QuarantineEntry(
+            id=1106,
+            original_path=str(data / "someone-elses-file"),
+            quarantine_path=str(trash / "someone-elses-file"),
+            state="active", tx_phase="active",
+            transaction_mode="cross_storage_transactional",
+        ))
+        session.commit()
+    client = TestClient(create_app(settings))
+    client.headers["Origin"] = "http://testserver"
+    assert client.post("/api/auth/login",
+        json={"username": "admin", "password": "AdminPassword123!"},
+        headers={"Origin": "http://testserver"}).status_code == 200
+    response = client.delete(
+        "/api/quarantine/1106/owner-deleted-record?confirmation=FORGET_OWNER_DELETED_1106"
+    )
+    assert response.status_code == 403
+    with service.SessionLocal() as session:
         assert session.get(QuarantineEntry, 1106) is not None

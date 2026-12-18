@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useConsoleToast } from '../components/ui/ConsoleToast';
 import { authApi } from '../api/auth';
 import { api } from '../api/client';
@@ -28,6 +29,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
   const toast = useConsoleToast();
+  const queryClient = useQueryClient();
+
+  /** Drop every cached query so the next account never sees the previous one's data. */
+  const clearSessionCache = () => {
+    queryClient.cancelQueries();
+    queryClient.clear();
+  };
 
   const refreshUser = async () => {
     try {
@@ -43,13 +51,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     api.setOnUnauthorized(() => {
       setUser(null);
+      clearSessionCache();
       navigate('/login', { replace: true });
     });
     refreshUser();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate]);
 
   const login = async (payload: { username: string; password: string }) => {
     const loggedUser = await authApi.login(payload);
+    clearSessionCache();
     setUser(loggedUser);
     toast.success(`欢迎回来，${loggedUser.username}`);
   };
@@ -61,6 +72,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Ignore network error during logout
     } finally {
       setUser(null);
+      clearSessionCache();
       toast.info('已安全退出登录');
       navigate('/login', { replace: true });
     }

@@ -14,8 +14,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-validation-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  # Keep pull requests and pushes in separate groups: a fork PR from a branch
+  # named main must never cancel or replace a run that gates publishing.
+  group: release-validation-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  # Pushes to main gate Docker Hub publishing; never cancel those runs.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   regression:

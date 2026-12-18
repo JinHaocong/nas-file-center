@@ -1,11 +1,36 @@
 from __future__ import annotations
 
+import ipaddress
 from urllib.parse import urlparse
 from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session as DbSession
 
 from app.auth.sessions import get_valid_session
 from app.models import Session, User
+
+
+def _normalize_ip(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        pass
+    # Some proxies append the client with its port: "1.2.3.4:5678" or "[::1]:5678".
+    host = None
+    if value.startswith("[") and "]" in value:
+        host = value[1:value.index("]")]
+    elif value.count(":") == 1:
+        host = value.split(":", 1)[0]
+    if host:
+        try:
+            return str(ipaddress.ip_address(host))
+        except ValueError:
+            return None
+    return None
 
 
 def get_client_ip(request: Request) -> str:
@@ -16,12 +41,22 @@ def get_client_ip(request: Request) -> str:
     if settings and settings.is_trusted_proxy(direct_ip):
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
-            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            parts = [_normalize_ip(p) for p in forwarded.split(",") if p.strip()]
             if parts:
+                # Walk from the proxy closest to us outwards and stop at the
+                # first hop we do not trust. Everything left of that hop was
+                # written by an untrusted client and can be forged freely.
+                # A hop we cannot read ends the walk too: skipping it would
+                # hand the choice of address to whatever stands further left.
+                for hop in reversed(parts):
+                    if hop is None:
+                        return direct_ip
+                    if not settings.is_trusted_proxy(hop):
+                        return hop
                 return parts[0]
-        real_ip = request.headers.get("x-real-ip")
-        if real_ip and real_ip.strip():
-            return real_ip.strip()
+        real_ip = _normalize_ip(request.headers.get("x-real-ip"))
+        if real_ip:
+            return real_ip
 
     return direct_ip
 

@@ -95,7 +95,8 @@ def test_task_list_and_detail(test_setup):
     assert j1_item["job_type"] == "index-root"
     assert j1_item["status"] == "queued"
     assert j1_item["capabilities"]["supports_pause"] is False
-    assert j1_item["capabilities"]["supports_cancel"] is False
+    # A queued index job has not started, so it can be dropped (issue #30).
+    assert j1_item["capabilities"]["supports_cancel"] is True
     assert j1_item["capabilities"]["supports_retry"] is True
     assert j1_item["progress"]["current"] == 0
     assert j1_item["progress"]["total"] == 100
@@ -456,6 +457,30 @@ def test_task_cancel_api(test_setup):
     res_c = client.post(f"/api/tasks/{c_id}/cancel")
     assert res_c.status_code == 409
 
+
+
+def test_queued_index_job_can_be_cancelled_but_not_a_running_one(test_setup):
+    client = test_setup["client"]
+    SessionLocal = test_setup["SessionLocal"]
+
+    with SessionLocal() as session:
+        queued = WorkJob(kind="index-root", status=JobState.QUEUED.value, state_json='{"root": "/data"}')
+        running = WorkJob(kind="index-root", status=JobState.RUNNING.value, state_json='{"root": "/data2"}')
+        session.add_all([queued, running])
+        session.commit()
+        q_id, r_id = queued.id, running.id
+
+    listed = {item["id"]: item for item in client.get("/api/tasks").json()["items"]}
+    assert listed[q_id]["capabilities"]["supports_cancel"] is True
+    assert listed[r_id]["capabilities"]["supports_cancel"] is False
+
+    assert client.post(f"/api/tasks/{q_id}/cancel").status_code == 200
+    with SessionLocal() as session:
+        assert session.get(WorkJob, q_id).status == JobState.CANCELLED.value
+
+    assert client.post(f"/api/tasks/{r_id}/cancel").status_code == 409
+    with SessionLocal() as session:
+        assert session.get(WorkJob, r_id).status == JobState.RUNNING.value
 
 def test_task_retry_api(test_setup):
     client = test_setup["client"]

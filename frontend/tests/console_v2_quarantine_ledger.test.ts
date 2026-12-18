@@ -177,7 +177,7 @@ describe('Console v2 native Quarantine ledger / terminal cleanup', () => {
     const s = source();
     for (const value of [
       "result.status === 'queued' && result.work_job_id",
-      "queryKey: ['tasks']",
+      "queryKey: ['tasksList']",
       'Worker 将回收已恢复记录的 .nas-file-center-trash 私有副本',
       '已进入任务中心',
     ]) assert.ok(s.includes(value), value);

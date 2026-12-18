@@ -17,6 +17,10 @@ from app.media.corrupt_delete import (
 from app.models import IndexedPath, MediaAsset, OperationJournal, utcnow
 from app.service import FileCenterService
 
+# Corrupt fixtures carry a JPEG signature so the prober (which re-checks
+# before freezing deletion authority) still classifies them as damaged JPEGs.
+JPEG_SOI = b"\xff\xd8\xff"
+
 
 def _setup(tmp_path: Path):
     data = tmp_path / "data"
@@ -180,7 +184,7 @@ def _reconcile(service: FileCenterService, settings: Settings, plan_id: int, ite
 def test_recovery_without_durable_intent_has_no_unlink_authority(tmp_path: Path):
     _client, service, settings, data = _setup(tmp_path)
     source = data / "before-intent.jpg"
-    source.write_bytes(b"corrupt-before-intent")
+    source.write_bytes(JPEG_SOI + b"corrupt-before-intent")
     asset_id = _seed_corrupt(service, source)
     plan_id, item_id, _manifest = _create_plan(service, settings, asset_id)
     _set_executing(service, item_id)
@@ -204,7 +208,7 @@ def test_recovery_without_durable_intent_has_no_unlink_authority(tmp_path: Path)
 def test_recovery_after_intent_with_exact_source_only_requeues_exact_delete(tmp_path: Path):
     _client, service, settings, data = _setup(tmp_path)
     source = data / "after-intent-present.jpg"
-    source.write_bytes(b"corrupt-after-intent")
+    source.write_bytes(JPEG_SOI + b"corrupt-after-intent")
     asset_id = _seed_corrupt(service, source)
     plan_id, item_id, manifest = _create_plan(service, settings, asset_id)
     _set_executing(service, item_id)
@@ -220,7 +224,7 @@ def test_recovery_after_intent_with_exact_source_only_requeues_exact_delete(tmp_
 def test_recovery_after_intent_and_unlink_converges_terminal_without_quarantine(tmp_path: Path):
     _client, service, settings, data = _setup(tmp_path)
     source = data / "after-unlink.jpg"
-    source.write_bytes(b"corrupt-after-unlink")
+    source.write_bytes(JPEG_SOI + b"corrupt-after-unlink")
     asset_id = _seed_corrupt(service, source)
     plan_id, item_id, manifest = _create_plan(service, settings, asset_id)
     _set_executing(service, item_id)
@@ -250,7 +254,7 @@ def test_recovery_after_intent_and_unlink_converges_terminal_without_quarantine(
 def test_recovery_after_intent_rejects_same_path_replacement(tmp_path: Path):
     _client, service, settings, data = _setup(tmp_path)
     source = data / "replacement.jpg"
-    source.write_bytes(b"corrupt-original")
+    source.write_bytes(JPEG_SOI + b"corrupt-original")
     asset_id = _seed_corrupt(service, source)
     plan_id, item_id, manifest = _create_plan(service, settings, asset_id)
     _set_executing(service, item_id)
@@ -258,11 +262,11 @@ def test_recovery_after_intent_rejects_same_path_replacement(tmp_path: Path):
 
     old = data / "replacement.old"
     source.rename(old)
-    source.write_bytes(b"foreign-replacement")
+    source.write_bytes(JPEG_SOI + b"foreign-replacement")
 
     state, reason = _reconcile(service, settings, plan_id, item_id)
 
     assert state == "failed"
     assert reason is not None
     assert "SOURCE_IDENTITY_CHANGED" in reason
-    assert source.read_bytes() == b"foreign-replacement"
+    assert source.read_bytes() == JPEG_SOI + b"foreign-replacement"

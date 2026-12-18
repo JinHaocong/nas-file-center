@@ -1,8 +1,20 @@
 import { requestResponse } from './request';
-export interface ApiError {
+/**
+ * Error thrown by the API client. It is a real Error subclass so that
+ * `err instanceof Error` at call sites sees the server's message instead of
+ * falling back to a generic hint.
+ */
+export class ApiError extends Error {
   status: number;
-  message: string;
   detail?: any;
+
+  constructor(status: number, message: string, detail?: any) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+    Object.setPrototypeOf(this, ApiError.prototype);
+  }
 }
 
 export async function readApiErrorResponse(response: Response): Promise<ApiError> {
@@ -29,7 +41,12 @@ export async function readApiErrorResponse(response: Response): Promise<ApiError
     detail.error &&
     typeof detail.error.message === 'string'
       ? detail.error.message
-      : undefined;
+      : detail &&
+          typeof detail === 'object' &&
+          !Array.isArray(detail) &&
+          typeof detail.message === 'string'
+        ? detail.message
+        : undefined;
 
   const errorMsg =
     (typeof detail === 'string' && detail) ||
@@ -38,11 +55,11 @@ export async function readApiErrorResponse(response: Response): Promise<ApiError
     (typeof errorData?.error?.message === 'string' && errorData.error.message) ||
     `请求失败 (${response.status})`;
 
-  return {
-    status: response.status,
-    message: errorMsg,
-    detail: errorData,
-  };
+  return new ApiError(response.status, errorMsg, errorData);
+}
+
+function isAuthLoginRequest(url: string): boolean {
+  return /\/api\/auth\/login(?:[?#]|$)/.test(url);
 }
 
 class ApiClient {
@@ -70,13 +87,15 @@ class ApiClient {
       const response = await requestResponse(url, config);
 
       if (response.status === 401) {
+        if (isAuthLoginRequest(url)) {
+          // A failed login carries the server's own reason (wrong password,
+          // temporarily locked, ...). Do not rewrite it as "session expired".
+          throw await readApiErrorResponse(response);
+        }
         if (this.onUnauthorizedCallback && !window.location.pathname.startsWith('/login')) {
           this.onUnauthorizedCallback();
         }
-        throw {
-          status: 401,
-          message: '未登录或登录已过期，请重新登录',
-        } as ApiError;
+        throw new ApiError(401, '未登录或登录已过期，请重新登录');
       }
 
       if (!response.ok) {
@@ -90,14 +109,10 @@ class ApiClient {
 
       return await response.json();
     } catch (err: any) {
-      if (err.status) {
+      if (err instanceof ApiError || err?.status) {
         throw err;
       }
-      const networkError: ApiError = {
-        status: 0,
-        message: err.message || '网络连接异常，请检查 NAS 服务端状态',
-      };
-      throw networkError;
+      throw new ApiError(0, err?.message || '网络连接异常，请检查 NAS 服务端状态');
     }
   }
 

@@ -154,7 +154,7 @@ def test_restore_bulk_plan_requires_allow_mutation(tmp_path: Path) -> None:
     assert _counts(client) == before
 
 
-@pytest.mark.skip(reason='Gate6-A v0.3.6 COMPAT permanent purge release path is deferred after B10; dormant purge-core safety is covered by direct transactional/recovery tests')
+@pytest.mark.skip(reason='Gate6-A v0.3.6 COMPAT permanent purge release path is deferred after B10; the inode-truncating purge core was removed, so bulk permanent purge stays disabled and fails closed')
 def test_purge_bulk_plan_requires_delete_confirmation_token(tmp_path: Path) -> None:
     client = _setup_client(tmp_path, allow_mutation=True)
     entry_id = _seed_active_entry(client)
@@ -182,7 +182,7 @@ def test_purge_bulk_plan_requires_delete_confirmation_token(tmp_path: Path) -> N
     assert _counts(client) == before
 
 
-@pytest.mark.skip(reason='Gate6-A v0.3.6 COMPAT permanent purge release path is deferred after B10; dormant purge-core safety is covered by direct transactional/recovery tests')
+@pytest.mark.skip(reason='Gate6-A v0.3.6 COMPAT permanent purge release path is deferred after B10; the inode-truncating purge core was removed, so bulk permanent purge stays disabled and fails closed')
 def test_purge_bulk_plan_requires_allow_delete(tmp_path: Path) -> None:
     client = _setup_client(tmp_path, allow_mutation=True, allow_delete=False)
     entry_id = _seed_active_entry(client)
@@ -212,7 +212,7 @@ def test_purge_bulk_plan_requires_allow_delete(tmp_path: Path) -> None:
     assert _counts(client) == before
 
 
-@pytest.mark.skip(reason='Gate6-A v0.3.6 COMPAT permanent purge release path is deferred after B10; dormant purge-core safety is covered by direct transactional/recovery tests')
+@pytest.mark.skip(reason='Gate6-A v0.3.6 COMPAT permanent purge release path is deferred after B10; the inode-truncating purge core was removed, so bulk permanent purge stays disabled and fails closed')
 def test_purge_bulk_plan_requires_admin_user(tmp_path: Path) -> None:
     client = _setup_client(tmp_path, allow_mutation=True, allow_delete=True)
     entry_id = _seed_active_entry(client)

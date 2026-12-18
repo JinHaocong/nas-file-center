@@ -458,6 +458,14 @@ def _reconcile_preparing(
                     with safe_open_parent_fd(captured_source, valid_roots) as (dst_dir_fd, dst_leaf):
                         if worker_id:
                             renew_and_assert_worker_lease(session_factory, worker_id)
+                        # Re-check identity through the held parent fd so a
+                        # replacement between the lstat above and here is
+                        # never captured into the private slot.
+                        live = os.stat(src_leaf, dir_fd=src_dir_fd, follow_symlinks=False)
+                        if live.st_dev != dev or live.st_ino != ino:
+                            raise RuntimeError(
+                                f"Source path occupied by foreign inode before capture: {orig_path}"
+                            )
                         os.rename(src_leaf, dst_leaf, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
             except Exception as exc:
                 with session_factory() as session:

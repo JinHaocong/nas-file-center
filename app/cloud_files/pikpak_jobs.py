@@ -316,5 +316,10 @@ class PikPakJobs:
                         continue
                     DownloadScheduler(self.settings, self.sessions, self.policy, self.stop, self.wake).run()
             except (OSError, SQLAlchemyError):
-                log.error("PikPak transfer runner unavailable. Retrying.")
+                log.exception("PikPak transfer runner unavailable. Retrying.")
+                self.stop.wait(3)
+            except Exception:
+                # Any other error used to end this thread for good, stopping
+                # every PikPak download until the container restarted.
+                log.exception("PikPak transfer runner crashed. Restarting.")
                 self.stop.wait(3)

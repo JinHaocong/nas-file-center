@@ -97,7 +97,7 @@ describe('Console v2 Plan Detail lifecycle safety and native UX', () => {
       '<ConsolePagination', '<ResponsiveDataView', '<table',
       '<StatusBadge', '<CodePath', '<ConsoleEmpty',
       'Freeze → Validate → Execute',
-      "'tasksList'", "'workJobs'",
+      "'tasksList'", "'recentTasks'",
     ])assert.ok(s.includes(token),token);
     assert.doesNotMatch(s,/from ['"]antd['"]|@ant-design\/icons|<Table\b|<Pagination\b|<Popconfirm\b|<Tooltip\b|<Alert\b|<Spin\b|message\.(success|error)/);
   });

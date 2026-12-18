@@ -133,6 +133,62 @@ def _camera_name(make: Any, model: Any) -> str | None:
     return " ".join(parts) if parts else None
 
 
+# Container signatures that Pillow decodes natively. When a file starts with
+# one of these and Pillow still cannot open it, the file is damaged.
+_PILLOW_NATIVE_SIGNATURES = frozenset({"jpeg", "png", "gif", "bmp", "webp", "tiff"})
+# Standard BMP info-header sizes (BITMAPCOREHEADER through BITMAPV5HEADER).
+# "BM" alone is too weak: any text file starting with those letters matches.
+_BMP_DIB_HEADER_SIZES = frozenset({12, 16, 40, 52, 56, 64, 108, 124})
+_DETERMINISTIC_SYNTAX_MARKERS = (
+    "broken",
+    "truncated",
+    "corrupt",
+    "bad huffman",
+    "crc",
+    "not enough image data",
+)
+
+
+def _sniff_image_header(source: Path) -> str:
+    try:
+        with open(source, "rb") as handle:
+            head = handle.read(64)
+    except OSError:
+        return "unreadable"
+    if not head:
+        return "empty"
+    if not head.strip(b"\x00"):
+        # Look further than the first bytes before calling the whole file blank.
+        try:
+            with open(source, "rb") as handle:
+                while chunk := handle.read(1 << 20):
+                    if chunk.strip(b"\x00"):
+                        return "other"
+        except OSError:
+            return "unreadable"
+        return "zero_filled"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if head.startswith(b"BM") and len(head) >= 18 and int.from_bytes(head[14:18], "little") in _BMP_DIB_HEADER_SIZES:
+        return "bmp"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head[:4] in (b"II*\x00", b"MM\x00*"):
+        return "tiff"
+    if head[4:8] == b"ftyp":
+        brand = head[8:12].decode("ascii", "replace").strip().lower()
+        return f"isobmff:{brand}"
+    if head.startswith(b"\xff\x0a") or head.startswith(b"\x00\x00\x00\x0cJXL "):
+        return "jxl"
+    if head[:4] == b"\x1aE\xdf\xa3":
+        return "matroska"
+    return "other"
+
+
 def probe_image(path: Path | str) -> MediaProbeResult:
     source = Path(path)
     try:
@@ -187,7 +243,19 @@ def probe_image(path: Path | str) -> MediaProbeResult:
     except Image.DecompressionBombError as exc:
         return _unknown("image", "IMAGE_RESOURCE_LIMIT", str(exc))
     except UnidentifiedImageError as exc:
-        return _corrupt("image", "IMAGE_DECODE_FAILED", str(exc))
+        # Pillow cannot identify the container. That is only proof of damage
+        # when the bytes claim to be a format Pillow does support (or are
+        # empty / zero-filled). HEIC/AVIF/JXL or a video saved with an image
+        # extension also land here and must stay "unknown" so they can never
+        # reach the permanent corrupt-media delete flow.
+        sniffed = _sniff_image_header(source)
+        if sniffed in {"empty", "zero_filled"} or sniffed in _PILLOW_NATIVE_SIGNATURES:
+            return _corrupt("image", "IMAGE_DECODE_FAILED", str(exc))
+        return _unknown(
+            "image",
+            "IMAGE_FORMAT_UNRECOGNIZED",
+            f"{exc} (header={sniffed})",
+        )
     except OSError as exc:
         # Pillow also uses OSError for host/runtime failures (EIO, ESTALE,
         # descriptor exhaustion, etc.). Only message patterns that identify a
@@ -203,7 +271,13 @@ def probe_image(path: Path | str) -> MediaProbeResult:
             "cannot decode",
             "invalid image",
         )
-        if exc.errno is None and any(marker in lowered for marker in deterministic_decode_markers):
+        if (
+            exc.errno is None
+            and any(marker in lowered for marker in deterministic_decode_markers)
+            # Pillow's own format checks can be loose ("BM" opens the BMP
+            # plugin), so also require a real container signature.
+            and _sniff_image_header(source) in _PILLOW_NATIVE_SIGNATURES
+        ):
             return _corrupt("image", "IMAGE_DECODE_FAILED", str(exc))
         return _unknown("image", "IMAGE_DECODE_AMBIGUOUS", str(exc))
     except RuntimeError as exc:
@@ -212,7 +286,12 @@ def probe_image(path: Path | str) -> MediaProbeResult:
         # ambiguous runtime failures remain unknown and grant no delete authority.
         return _unknown("image", "IMAGE_DECODE_AMBIGUOUS", str(exc))
     except (SyntaxError, ValueError) as exc:
-        return _corrupt("image", "IMAGE_DECODE_FAILED", str(exc))
+        lowered = str(exc).lower()
+        if any(marker in lowered for marker in _DETERMINISTIC_SYNTAX_MARKERS) and (
+            _sniff_image_header(source) in _PILLOW_NATIVE_SIGNATURES
+        ):
+            return _corrupt("image", "IMAGE_DECODE_FAILED", str(exc))
+        return _unknown("image", "IMAGE_DECODE_AMBIGUOUS", str(exc))
 
 
 def _parse_float(value: Any) -> float | None:
@@ -348,13 +427,16 @@ def run_ffprobe(
         binary,
         "-v",
         "error",
-        *(mp4_options if opened_mp4_fd is not None else []),
+        # Non-mp4 inputs must not be able to reach the network either: a
+        # playlist (HLS/concat) renamed to .mkv would otherwise be probed by
+        # content and could open URLs listed inside it.
+        *(mp4_options if opened_mp4_fd is not None else ["-protocol_whitelist", "file"]),
         "-print_format",
         "json",
         "-show_entries",
         "format=duration,bit_rate,format_name:"
         "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,bit_rate",
-        f"/dev/fd/{opened_mp4_fd}" if opened_mp4_fd is not None else os.fspath(path),
+        f"/dev/fd/{opened_mp4_fd}" if opened_mp4_fd is not None else "file:" + os.fspath(path),
     ]
 
     # ffprobe output is redirected into bounded temporary files instead of

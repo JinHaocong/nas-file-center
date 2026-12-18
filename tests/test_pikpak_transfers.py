@@ -207,7 +207,7 @@ def test_folder_reuse_progress_history_and_empty_directories(service):
     assert cli.post(JOBS, json=payload(dest, "a.jpg")).json()["native_ids"] == []
     folder = dest / "素材"
     folder.mkdir()
-    (folder / "clip.mov").write_bytes(b"old")
+    (folder / "clip.mov").write_bytes(b"new!")
     receipt = cli.post(JOBS, json=payload(dest, "a.jpg", "素材")).json()
     key = receipt["id"]
     row = wait(cli, key)
@@ -222,8 +222,29 @@ def test_folder_reuse_progress_history_and_empty_directories(service):
     assert state["downloads"] == ["900719925474099399"]
     assert cli.delete(JOBS + "/" + key).is_success
     assert cli.get(JOBS + "/" + key).status_code == 404
-    assert (dest / "a.jpg").read_bytes() == b"keep" and (folder / "clip.mov").read_bytes() == b"old"
+    assert (dest / "a.jpg").read_bytes() == b"keep" and (folder / "clip.mov").read_bytes() == b"new!"
     assert (folder / "photo.jpg").read_bytes() == b"test"
+
+
+def test_same_name_different_size_is_a_conflict_not_a_skip(service):
+    cli, dest, state = service
+    (dest / "a.jpg").write_bytes(b"old")
+    folder = dest / "素材"
+    folder.mkdir()
+    (folder / "clip.mov").write_bytes(b"pa")
+    receipt = cli.post(JOBS, json=payload(dest, "a.jpg", "素材")).json()
+    row = wait(cli, receipt["id"], "failed")
+    by_name = {f["name"]: f for f in row["files"]}
+    # Neither file is treated as already copied, and neither is overwritten.
+    assert "a.jpg" not in row["skipped_names"] and "素材/clip.mov" not in row["skipped_names"]
+    assert by_name["a.jpg"]["status"] == "failed" and "大小不同" in by_name["a.jpg"]["error"]
+    assert by_name["素材/clip.mov"]["status"] == "failed"
+    # Unrelated files in the same job still copy.
+    assert by_name["素材/photo.jpg"]["status"] == "completed"
+    assert row["can_retry"]
+    assert (dest / "a.jpg").read_bytes() == b"old" and (folder / "clip.mov").read_bytes() == b"pa"
+    assert (folder / "photo.jpg").read_bytes() == b"test"
+    assert "a" not in state["downloads"] and "clip" not in state["downloads"]
 
 
 def test_retry_downloads_only_incomplete_original_ids(service):
@@ -600,3 +621,36 @@ def test_legacy_serial_receipt_and_retry_survive_additive_upgrade(setup):
         retry = cli.post(JOBS + "/" + key + "/retry").json()["id"]
         assert wait(cli, retry)["completion_statistics"] == {"files": 1, "bytes": 4}
         assert state["downloads"] == ["b"] and (dest / "a.jpg").read_bytes() == b"keep"
+
+
+def test_a_busy_database_during_claim_and_dispatch_is_retried(service, monkeypatch):
+    """One busy write while claiming or starting a file must not fail the transfer."""
+    from sqlalchemy.exc import OperationalError
+    import sqlite3
+
+    from app.cloud_files import pikpak_scheduler
+
+    cli, dest, _state = service
+    real = pikpak_scheduler._retry_busy
+    seen = {"claim": 0, "start": 0}
+
+    def busy_once(fn, *args, **kwargs):
+        name = getattr(fn, "__name__", "")
+        if name in seen:
+            seen[name] += 1
+            first = {"done": False}
+
+            def flaky():
+                if not first["done"]:
+                    first["done"] = True
+                    raise OperationalError("UPDATE", {}, sqlite3.OperationalError("database is locked"))
+                return fn()
+
+            return real(flaky, *args, **kwargs)
+        return real(fn, *args, **kwargs)
+
+    monkeypatch.setattr(pikpak_scheduler, "_retry_busy", busy_once)
+    key = submit_files(cli, dest, "a.jpg", "b.mov")
+    wait(cli, key)
+    assert seen["claim"] >= 1 and seen["start"] >= 2
+    assert sorted(p.name for p in dest.iterdir()) == ["a.jpg", "b.mov"]

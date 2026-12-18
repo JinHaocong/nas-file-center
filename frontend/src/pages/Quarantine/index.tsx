@@ -94,8 +94,6 @@ export const QuarantinePage: React.FC = () => {
   const [missingCleanupBusy, setMissingCleanupBusy] = useState(false);
   const [orphanRetireTarget, setOrphanRetireTarget] = useState<number | null>(null);
   const [orphanRetireBusy, setOrphanRetireBusy] = useState(false);
-  const [ownerForgetTarget, setOwnerForgetTarget] = useState<number | null>(null);
-  const [ownerForgetBusy, setOwnerForgetBusy] = useState(false);
   const [missingCleanupPreflightId, setMissingCleanupPreflightId] = useState<number | null>(null);
   const missingCleanupPreflightInFlight = useRef(false);
   const [recoveryDiagnostic, setRecoveryDiagnostic] = useState<QuarantineRecoveryDiagnostic | null>(null);
@@ -120,7 +118,8 @@ export const QuarantinePage: React.FC = () => {
     onSuccess: (result, entryId) => {
       if (result.status === 'queued' && result.work_job_id) {
         toast.success('已恢复记录 #' + entryId + ' 的安全清理任务 #' + result.work_job_id + ' 已进入任务中心');
-        void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        void queryClient.invalidateQueries({ queryKey: ['tasksList'] });
+        void queryClient.invalidateQueries({ queryKey: ['recentTasks'] });
         return;
       }
       toast.success('隔离记录 #' + entryId + ' 已删除');
@@ -160,7 +159,8 @@ export const QuarantinePage: React.FC = () => {
     onSuccess: result => {
       if (result.status === 'queued' && result.work_job_id) {
         toast.success('安全清理任务 #' + result.work_job_id + ' 已进入任务中心；Worker 将回收已恢复记录的 .nas-file-center-trash 私有副本');
-        void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        void queryClient.invalidateQueries({ queryKey: ['tasksList'] });
+        void queryClient.invalidateQueries({ queryKey: ['recentTasks'] });
         return;
       }
       toast.success('已删除 ' + (result.deleted_count ?? 0) + ' 条隔离记录');
@@ -363,26 +363,6 @@ export const QuarantinePage: React.FC = () => {
     }
   };
 
-  const confirmOwnerForget = async () => {
-    const id = ownerForgetTarget;
-    if (!id || !isAdmin || isSafeMode || !allowDelete || ownerForgetBusy) return;
-    setOwnerForgetBusy(true);
-    try {
-      const result = await quarantineApi.forgetOwnerDeletedRecord(id);
-      if (!result.metadata_only || result.transaction_finalized !== false) throw new Error('服务端未确认仅清除记录');
-      setOwnerForgetTarget(null);
-      setRecoveryDiagnostic(null);
-      toast.success('已删除隔离区残留记录 #' + id + '；没有操作 NAS 文件');
-      void queryClient.invalidateQueries({ queryKey: ['quarantineList'] });
-      void queryClient.invalidateQueries({ queryKey: ['auditEvents'] });
-      void refetch();
-    } catch (err: unknown) {
-      toast.error(getStructuredApiError(err).message || '删除残留记录失败');
-    } finally {
-      setOwnerForgetBusy(false);
-    }
-  };
-
   const confirmOrphanTransactionRetirement = async () => {
     const entryId = orphanRetireTarget;
     if (!entryId || !isAdmin || isSafeMode || !allowDelete || orphanRetireBusy) return;
@@ -458,16 +438,6 @@ export const QuarantinePage: React.FC = () => {
                 ? '核查缺失文件记录' : '清理缺失文件记录'}</ConsoleButton>
           </span>
         )}
-        {isAdmin && (record.id === 1106 || record.id === 884) && record.state === 'active' && (
-          <span title="仅针对已手动删除 NAS 文件的两条事故记录；只删除数据库记录，不执行 unlink">
-            <ConsoleButton size={size} variant="ghost"
-              disabled={isSafeMode || !allowDelete || ownerForgetBusy}
-              leadingIcon={<ConsoleIcon name="trash" size={15} />}
-              onClick={() => setOwnerForgetTarget(record.id)}>
-              已手动删除文件：仅清理记录
-            </ConsoleButton>
-          </span>
-        )}
         {canRestore && (
           <span title={isSafeMode ? '只读保护模式 (ALLOW_MUTATION=false) 生效中，禁止恢复' : '恢复到原路径或指定路径'}>
             <ConsoleButton size={size} variant="ghost" leadingIcon={<ConsoleIcon name="archive" size={15} />}
@@ -523,7 +493,7 @@ export const QuarantinePage: React.FC = () => {
             onClick={() => { void refetch(); }} loading={isFetching}>刷新</ConsoleButton>
         </ActionBar>}
       />
-      {isSafeMode && <div className="nfc-v2-quarantine-notice" role="status">
+      {settings && isSafeMode && <div className="nfc-v2-quarantine-notice" role="status">
         <ConsoleIcon name="lock" size={18} />
         <span><strong>只读安全保护模式生效中。</strong> 系统当前以 ALLOW_MUTATION=false 运行。所有文件移动与写入已被锁定，恢复与清除操作当前不可用。</span>
       </div>}
@@ -620,16 +590,6 @@ export const QuarantinePage: React.FC = () => {
               {recoveryDiagnostic.last_error && <p>记录错误：{recoveryDiagnostic.last_error}</p>}
               <strong>此诊断没有执行删除、状态重置或事务恢复。</strong>
               {isAdmin && !isSafeMode && allowDelete &&
-                (recoveryDiagnostic.id === 1106 || recoveryDiagnostic.id === 884) &&
-                recoveryDiagnostic.state === 'purging' &&
-                recoveryDiagnostic.tx_phase === 'purging' &&
-                recoveryDiagnostic.transaction_mode === 'cross_storage_transactional' && (
-                  <ConsoleButton size="sm" variant="ghost"
-                    onClick={() => setOwnerForgetTarget(recoveryDiagnostic.id)}>
-                    我已删除 NAS 文件：仅移除本条残留记录
-                  </ConsoleButton>
-                )}
-              {isAdmin && !isSafeMode && allowDelete &&
                 recoveryDiagnostic.state === 'purging' &&
                 recoveryDiagnostic.tx_phase === 'purging' &&
                 recoveryDiagnostic.transaction_mode === 'cross_storage_transactional' &&
@@ -717,13 +677,6 @@ export const QuarantinePage: React.FC = () => {
         )}
       </DataPanel>
 
-      <ConsoleConfirmDialog open={ownerForgetTarget !== null}
-        onOpenChange={next => { if (!next && !ownerForgetBusy) setOwnerForgetTarget(null); }}
-        title={'仅移除隔离残留记录 #' + (ownerForgetTarget ?? '') + '？'}
-        description="仅针对事故 #357 的 #1106 和 #884（包括 active 状态）。你已确认 NAS 上对应文件由你手动删除。本操作跳过通常的冻结事务证据保护，仅删除这一条数据库记录并写入审计，不检查或操作 NAS 文件，不执行恢复，也不能撤销。建议先备份数据库并暂停相关 Worker。"
-        confirmText="我确认文件已删除，仅删除此数据库记录"
-        busy={ownerForgetBusy} disabled={!isAdmin || isSafeMode || !allowDelete || !ownerForgetTarget}
-        onConfirm={() => { void confirmOwnerForget(); }} />
       <ConsoleConfirmDialog open={orphanRetireTarget !== null}
         onOpenChange={next => { if (!next && !orphanRetireBusy) setOrphanRetireTarget(null); }}
         title={'永久移除孤儿事务记录 #' + (orphanRetireTarget ?? '') + '？'}

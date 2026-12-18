@@ -55,7 +55,9 @@ def _deletes_are_safe(
     for directory, count in proposed.items():
         current = directory_file_counts.get(directory)
         if current is None:
-            continue
+            # Fail closed like the recursive mode: without a count we cannot
+            # prove a file survives in this directory.
+            return False
         if current - scheduled_directory_deletes[directory] - count < 1:
             return False
     return True

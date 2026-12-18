@@ -107,3 +107,41 @@ def test_cancel_queued_plan_returns_to_ready(tmp_path: Path):
     with service.SessionLocal() as session:
         p = session.get(BatchPlan, plan_id)
         assert p.status == "ready", f"Expected 'ready' but got '{p.status}'"
+
+
+def test_cancel_queued_validated_plan_stays_executable(tmp_path: Path):
+    """A queued plan has been validated, so its items are 'validated', not 'pending'."""
+    service, client = _setup(tmp_path)
+    with service.SessionLocal() as session:
+        plan = BatchPlan(
+            name="Validated Plan",
+            kind="reorganize",
+            status="ready",
+            expected_changes=2,
+            expected_reclaim_bytes=0,
+            metadata_json="{}",
+            created_at=utcnow(),
+        )
+        session.add(plan)
+        session.flush()
+        session.add_all([
+            BatchPlanItem(plan_id=plan.id, sequence=1, operation="rename", source_path="/data/a.txt", state="validated"),
+            BatchPlanItem(plan_id=plan.id, sequence=2, operation="rename", source_path="/data/b.txt", state="validated"),
+        ])
+        job = WorkJob(
+            kind="batch-plan-execute",
+            status="queued",
+            state_json=json.dumps({"plan_id": plan.id}),
+            created_at=utcnow(),
+        )
+        session.add(job)
+        session.commit()
+        plan_id = plan.id
+        job_id = job.id
+
+    res = client.post(f"/api/tasks/{job_id}/cancel")
+    assert res.status_code == 200
+
+    with service.SessionLocal() as session:
+        p = session.get(BatchPlan, plan_id)
+        assert p.status == "ready", f"Expected 'ready' but got '{p.status}'"

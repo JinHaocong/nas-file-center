@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import threading
 import time
 from uuid import uuid4
 from typing import Callable, Literal
@@ -17,7 +18,7 @@ from typing import Callable, Literal
 
 from app.utils.sorting import _MaxHeapCandidate, natural_sort_key
 
-from sqlalchemy import Integer, and_, case, delete, func, or_, select, text
+from sqlalchemy import Integer, and_, case, delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -117,7 +118,7 @@ from app.planning.dedupe_preview import (
 )
 from app.workflows.schema import WorkflowDefinition
 from app.workflows.validation import validate_raw_steps_types
-from app.exceptions import PlanStaleError, StateConflictError
+from app.exceptions import PlanStaleError, RestoreRequiresPlanError, StateConflictError
 from app.planning.stale import capture_source_snapshot, verify_item_freshness, StaleItemDetail, resolve_origin_path
 from app.quarantine.paths import (
     build_quarantine_target_path,
@@ -525,6 +526,8 @@ class FileCenterService:
         self.task_service = TaskService(self.SessionLocal, report_settings=settings)
         self.workflow_service = WorkflowService(self.SessionLocal, self.settings)
         self._preview_snapshots: dict[str, dict[str, Any]] = {}
+        # Request threads share this cache; guard it and cap its size.
+        self._preview_snapshots_lock = threading.Lock()
         if worker_database is None:
             self.reconcile_startup_entries()
 
@@ -1730,6 +1733,10 @@ class FileCenterService:
             if not isinstance(plan_metadata, dict):
                 raise StateConflictError(f"Plan #{plan_id} metadata is not an object")
             rows = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)))
+            # Snapshot to detect an execution that started and finished while
+            # we hashed without a lock (it can end as 'partial' or 'stale').
+            initial_plan_status = plan.status
+            initial_item_states = {row.id: row.state for row in rows}
 
         # Validate items outside DB write lock
         stale_items = []
@@ -2323,11 +2330,33 @@ class FileCenterService:
         with self.SessionLocal() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             plan = session.get(BatchPlan, plan_id)
+            if plan is None:
+                raise KeyError(plan_id)
             if verify_writer is not None:
-                if plan is None:
-                    raise KeyError(plan_id)
                 verify_writer(session, plan)
+            # Hashing above ran without any lock and can take minutes. Re-check
+            # under the write lock that nobody started executing (or deleted,
+            # or otherwise moved) the plan meanwhile; writing validation
+            # results now would push an executing plan back to "ready".
+            active_job = _get_active_execution_job(session, plan_id)
+            if active_job is not None:
+                session.rollback()
+                raise StateConflictError(
+                    f"Plan #{plan_id} started executing (task #{active_job.id}) while it was being "
+                    "validated; validation result discarded"
+                )
+            if plan.status not in {"frozen", "partial", "ready", "stale"}:
+                session.rollback()
+                raise StateConflictError(
+                    f"Plan #{plan_id} changed to status={plan.status} during validation; result discarded"
+                )
             rows = list(session.scalars(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id).order_by(BatchPlanItem.sequence)))
+            current_item_states = {row.id: row.state for row in rows}
+            if plan.status != initial_plan_status or current_item_states != initial_item_states:
+                session.rollback()
+                raise StateConflictError(
+                    f"Plan #{plan_id} changed while it was being validated; validation result discarded"
+                )
             for row in rows:
                 if row.id in item_validations:
                     new_state, new_reason, new_hash = item_validations[row.id]
@@ -4730,12 +4759,16 @@ class FileCenterService:
 
             now = time.time()
             # Clean expired snapshots (> 600s)
-            expired_keys = [k for k, v in self._preview_snapshots.items() if now - v.get("created_at", 0) > 600]
-            for k in expired_keys:
-                self._preview_snapshots.pop(k, None)
+            with self._preview_snapshots_lock:
+                expired_keys = [
+                    k for k, v in list(self._preview_snapshots.items())
+                    if now - v.get("created_at", 0) > 600
+                ]
+                for k in expired_keys:
+                    self._preview_snapshots.pop(k, None)
+                cached = self._preview_snapshots.get(snapshot_id) if snapshot_id else None
 
             profile_revision = profile.updated_at.isoformat() if profile.updated_at else None
-            cached = self._preview_snapshots.get(snapshot_id) if snapshot_id else None
             if (
                 cached
                 and cached.get("profile_id") == profile.id
@@ -4793,18 +4826,26 @@ class FileCenterService:
                 advanced_enabled = compilation.advanced_enabled
                 structural_required = compilation.structural_required
                 active_snapshot_id = uuid4().hex
-                self._preview_snapshots[active_snapshot_id] = {
-                    "created_at": now,
-                    "profile_id": profile.id,
-                    "profile_revision": profile_revision,
-                    "root": str(safe_root),
-                    "summary": summary,
-                    "proposals": proposals,
-                    "preview_digest": preview_digest,
-                    "source_snapshot_digest": source_snapshot_digest,
-                    "advanced_enabled": advanced_enabled,
-                    "structural_required": structural_required,
-                }
+                with self._preview_snapshots_lock:
+                    # Keep at most 32 snapshots; drop the oldest first.
+                    while len(self._preview_snapshots) >= 32:
+                        oldest = min(
+                            self._preview_snapshots,
+                            key=lambda key: self._preview_snapshots[key].get("created_at", 0),
+                        )
+                        self._preview_snapshots.pop(oldest, None)
+                    self._preview_snapshots[active_snapshot_id] = {
+                        "created_at": now,
+                        "profile_id": profile.id,
+                        "profile_revision": profile_revision,
+                        "root": str(safe_root),
+                        "summary": summary,
+                        "proposals": proposals,
+                        "preview_digest": preview_digest,
+                        "source_snapshot_digest": source_snapshot_digest,
+                        "advanced_enabled": advanced_enabled,
+                        "structural_required": structural_required,
+                    }
 
             # Filtering
             filtered = proposals
@@ -5027,6 +5068,16 @@ class FileCenterService:
             write_session.refresh(plan)
             return plan
 
+    @staticmethod
+    def _load_exclude_dir_names(session) -> list[str]:
+        policy = session.get(FilterPolicy, 1)
+        if policy and policy.exclude_dir_names_json:
+            try:
+                return list(json.loads(policy.exclude_dir_names_json))
+            except Exception:
+                return list(DEFAULT_EXCLUDE_DIR_NAMES)
+        return list(DEFAULT_EXCLUDE_DIR_NAMES)
+
     def create_organizer_plan(
         self,
         profile_id: int,
@@ -5062,14 +5113,7 @@ class FileCenterService:
                 if not expected_preview_digest:
                     raise ValueError("Organizer Advanced Rules 生成计划必须提供 expected_preview_digest")
 
-                policy = session.get(FilterPolicy, 1)
-                if policy and policy.exclude_dir_names_json:
-                    try:
-                        exclude_dir_names = json.loads(policy.exclude_dir_names_json)
-                    except Exception:
-                        exclude_dir_names = list(DEFAULT_EXCLUDE_DIR_NAMES)
-                else:
-                    exclude_dir_names = list(DEFAULT_EXCLUDE_DIR_NAMES)
+                exclude_dir_names = self._load_exclude_dir_names(session)
 
                 compilation = compile_organizer_preview(
                     safe_root,
@@ -5179,6 +5223,35 @@ class FileCenterService:
                     items=items,
                 )
 
+            # The preview applies the global excluded directory names
+            # (@eaDir, .git, #recycle, ...). The plan must see the same tree,
+            # otherwise it can rename things the user never saw in preview.
+            exclude_dir_names = self._load_exclude_dir_names(session)
+            if expected_preview_digest:
+                legacy_compilation = compile_organizer_preview(
+                    safe_root,
+                    allowed_roots=self.settings.allowed_roots,
+                    quarantine_root=self.settings.quarantine_root,
+                    image_extensions=image_extensions,
+                    video_extensions=video_extensions,
+                    rename_template=profile.rename_template,
+                    statistics_template=profile.statistics_template,
+                    preserve_tags=preserve_tags,
+                    cleanup_patterns=cleanup_patterns,
+                    numbering_mode=profile.numbering_mode,
+                    numbering_start=profile.numbering_start,
+                    numbering_padding=profile.numbering_padding,
+                    mtime_mode=profile.mtime_mode,
+                    mtime_delay_seconds=profile.mtime_delay_seconds,
+                    recursive=profile.recursive,
+                    advanced_rules=advanced_rules,
+                    excluded_roots=quarantine_ex,
+                    exclude_dir_names=exclude_dir_names,
+                )
+                if legacy_compilation.preview_digest.lower() != expected_preview_digest.lower():
+                    raise ValueError(
+                        "Organizer Preview 已变化，禁止生成计划；请重新 Preview 后再试"
+                    )
             summary, proposals = generate_organizer_proposals(
                 safe_root,
                 allowed_roots=self.settings.allowed_roots,
@@ -5195,6 +5268,7 @@ class FileCenterService:
                 mtime_delay_seconds=profile.mtime_delay_seconds,
                 recursive=profile.recursive,
                 excluded_roots=quarantine_ex,
+                exclude_dir_names=exclude_dir_names,
             )
 
             if summary["conflicts"] > 0:
@@ -5396,7 +5470,7 @@ class FileCenterService:
 
             if entry.tx_phase is not None or entry.authoritative_anchor_path is not None:
                 if not worker_id or not str(worker_id).strip():
-                    raise PermissionError("Transactional restore requires valid worker authority / lease; direct unauthenticated API mutation is forbidden")
+                    raise RestoreRequiresPlanError("Transactional restore requires valid worker authority / lease; direct unauthenticated API mutation is forbidden")
                 if custom_target:
                     from app.path_safety import validate_mutation_destination
                     validate_mutation_destination(
@@ -5458,10 +5532,10 @@ class FileCenterService:
                 elif conflict_policy == "manual":
                     raise ValueError(f"Manual destination already exists: {dest}")
 
-            # Transition state to restoring
-            entry.state = "restoring"
-            entry.updated_at = utcnow()
-            session.commit()
+            # Transition state to restoring. Compare-and-set on 'active' so
+            # two concurrent requests (double click, two tabs) cannot both
+            # claim the entry and overwrite each other's final state.
+            self._claim_quarantine_entry(session, entry_id, "restoring")
 
         # Phase 2: Outside DB write transaction - verify source integrity
         try:
@@ -5585,6 +5659,29 @@ class FileCenterService:
                 "conflict_resolved": (conflict_policy == "rename" and str(dest) != entry.original_path),
             }
 
+    @staticmethod
+    def _claim_quarantine_entry(session, entry_id: int, next_state: str) -> None:
+        """Move an entry from 'active' to ``next_state`` only if nobody else did first."""
+        result = session.execute(
+            update(QuarantineEntry)
+            .where(QuarantineEntry.id == entry_id, QuarantineEntry.state == "active")
+            .values(state=next_state, updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        if int(result.rowcount or 0) != 1:
+            session.rollback()
+            current = session.scalar(
+                select(QuarantineEntry.state).where(QuarantineEntry.id == entry_id)
+            )
+            raise StateConflictError(
+                f"Quarantine entry #{entry_id} is already '{current}'; "
+                "another restore or purge got there first"
+            )
+        session.commit()
+        entry = session.get(QuarantineEntry, entry_id)
+        if entry is not None:
+            session.refresh(entry)
+
     def purge_quarantine_entry(
         self,
         entry_id: int,
@@ -5628,15 +5725,23 @@ class FileCenterService:
 
             # Missing target check: FAIL CLOSED (cannot mark as purged!)
             if not raw_target.exists():
-                entry.state = "inconsistent"
-                entry.last_error = f"Quarantine target does not exist: {raw_target}"
-                entry.updated_at = utcnow()
+                # Only if it is still 'active': a concurrent restore may have
+                # claimed the entry and moved the file meanwhile, and its
+                # own final state must not be overwritten.
+                session.execute(
+                    update(QuarantineEntry)
+                    .where(QuarantineEntry.id == entry_id, QuarantineEntry.state == "active")
+                    .values(
+                        state="inconsistent",
+                        last_error=f"Quarantine target does not exist: {raw_target}",
+                        updated_at=utcnow(),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
                 session.commit()
                 raise StateConflictError(f"Quarantine target does not exist: {raw_target}")
 
-            entry.state = "purging"
-            entry.updated_at = utcnow()
-            session.commit()
+            self._claim_quarantine_entry(session, entry_id, "purging")
 
             if raw_target.is_dir():
                 # Safe recursive lexical walk, bottom-up, without following symlinks
@@ -6260,11 +6365,17 @@ class FileCenterService:
     ) -> dict:
         """Owner-attested, DB-only emergency retirement for incident #357.
 
-        Only entries 1106 and 884 in active/active or purging/purging are eligible.\n        This deliberately does NOT
+        Only entries 1106 and 884 in active/active or purging/purging are eligible,
+        and only when ENABLE_INCIDENT_357_RECORD_FORGET is set. This deliberately does NOT
         inspect or mutate NAS paths, call a Worker, or finalize a transaction.
         The operator has confirmed those public payloads were removed
         separately, and accepts loss of the stale recovery metadata.
         """
+        if not getattr(self.settings, "enable_incident_357_record_forget", False):
+            raise PermissionError(
+                "Incident #357 record retirement is disabled; set "
+                "ENABLE_INCIDENT_357_RECORD_FORGET=true only on the affected installation"
+            )
         if not is_admin:
             raise PermissionError("Only an administrator may forget incident records")
         if entry_id not in (1106, 884):

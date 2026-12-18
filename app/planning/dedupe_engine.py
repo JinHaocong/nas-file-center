@@ -926,7 +926,9 @@ def run_advanced_dedupe(
                 is_safe = True
                 for top_dir, count in proposed_deletes.items():
                     current_cnt = protect_last_file_counts.get(top_dir)
-                    if current_cnt is not None and current_cnt - scheduled_directory_deletes[top_dir] - count < 1:
+                    # A missing count is treated as "cannot prove a survivor"
+                    # (fail closed), matching the recursive protection path.
+                    if current_cnt is None or current_cnt - scheduled_directory_deletes[top_dir] - count < 1:
                         is_safe = False
                         break
                 if not is_safe:

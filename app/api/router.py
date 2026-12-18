@@ -15,7 +15,7 @@ from app.batch.file_rename import preview_immediate_file_renames
 from app.batch.filename_audit import audit_immediate_filenames
 from app.batch.media_sort import preview_media_sort
 from app.batch.directory_compare import compare_directories, verify_directory_pair
-from app.exceptions import PlanStaleError
+from app.exceptions import PlanStaleError, RestoreRequiresPlanError
 from app.execution.luolcy_assignment import LUOLCY_ASSIGNMENT_KIND
 from app.filesystem_overview import directory_overview
 from app.filesystem_location import path_formats, resolve_directory
@@ -199,7 +199,7 @@ class IndexCreateRequest(BaseModel):
 class IndexMatchRequest(BaseModel):
     root_keys: list[str] = Field(min_length=1)
     mode: str = "relative-path"
-    normalize_pattern: str | None = None
+    normalize_pattern: str | None = Field(default=None, max_length=512)
     normalize_replacement: str = ""
 
 
@@ -441,19 +441,19 @@ class OrganizerProfileImportRequest(BaseModel):
 class PathMatchRequest(BaseModel):
     roots: list[str]
     mode: str = "relative-path"
-    normalize_pattern: str | None = None
+    normalize_pattern: str | None = Field(default=None, max_length=512)
     normalize_replacement: str = ""
 
 
 class RenamePreviewRequest(BaseModel):
     paths: list[str]
     selected_files_only: bool = False
-    regex_pattern: str | None = None
-    regex_replacement: str = ""
-    prefix: str = ""
-    suffix: str = ""
-    number_start: int | None = None
-    number_width: int = 3
+    regex_pattern: str | None = Field(default=None, max_length=512)
+    regex_replacement: str = Field(default="", max_length=255)
+    prefix: str = Field(default="", max_length=255)
+    suffix: str = Field(default="", max_length=255)
+    number_start: int | None = Field(default=None, ge=0, le=10**9)
+    number_width: int = Field(default=3, ge=0, le=12)
     include_parent: bool = False
     source_extension: str | None = None
     target_extension: str | None = None
@@ -2254,6 +2254,15 @@ def restore_quarantine_entry(
         raise HTTPException(404, str(exc)) from exc
     except StateConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
+    except RestoreRequiresPlanError as exc:
+        # Transactional (.tx) entries can only be restored by the Worker
+        # through the bulk restore plan; tell the client to take that path.
+        # Other permission errors (for example EACCES on the disk) are not
+        # this case and keep their usual handling.
+        raise HTTPException(
+            409,
+            {"code": "RESTORE_REQUIRES_PLAN", "message": str(exc)},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except RuntimeError as exc:

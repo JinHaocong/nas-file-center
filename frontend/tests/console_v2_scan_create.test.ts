@@ -52,7 +52,7 @@ describe('Console v2 Scan Creation form', () => {
       'disabled={createMutation.isPending} onClick={close}',
       'ALLOWED_ROOTS',
       "queryClient.invalidateQueries({ queryKey: ['scansList'] })",
-      "queryClient.invalidateQueries({ queryKey: ['workJobsList'] })",
+      "queryClient.invalidateQueries({ queryKey: ['tasksList'] })",
       "navigate('/scans/' + res.scan_job_id)",
     ]) assert.ok(code.includes(token), token);
     assert.doesNotMatch(code, /<Form\b|<Form.Item\b|<Input\b|<Switch\b/);

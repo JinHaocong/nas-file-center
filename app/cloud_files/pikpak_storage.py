@@ -28,6 +28,15 @@ class IncompleteDownload(PikPakStorageError):
     """A private, regular file was downloaded but did not match its expected size."""
 
 
+class DestinationConflict(PikPakStorageError):
+    """A regular file with the same name but a different size is already on the NAS.
+
+    It may be a leftover from an interrupted copy or an older version, so it is
+    never treated as already copied and never overwritten. The owner decides.
+    """
+
+
+
 @contextmanager
 def _local_errors() -> Iterator[None]:
     """Keep raw OS paths out of the task and preserve errors raised by the CLI."""
@@ -59,6 +68,23 @@ def _existing(fd: int, name: str, *, directory: bool) -> bool:
     expected = stat.S_ISDIR if directory else stat.S_ISREG
     if not expected(info.st_mode) or info.st_dev != os.fstat(fd).st_dev:
         raise PikPakStorageError("目标类型冲突或包含链接、特殊文件或其他挂载。")
+    return True
+
+
+def _existing_file(fd: int, name: str, size: int) -> bool:
+    """True when the same regular file is already there; conflict when its size differs."""
+    if not _existing(fd, name, directory=False):
+        return False
+    try:
+        existing = _stat(fd, name).st_size
+    except FileNotFoundError:
+        # Removed between the two looks: treat it as absent. The final
+        # no-replace link still refuses anything that appears later.
+        return False
+    if existing != size:
+        raise DestinationConflict(
+            f"NAS 已有同名文件，但大小不同（NAS {existing} 字节，云端 {size} 字节），没有覆盖，请先处理后再复制。"
+        )
     return True
 
 
@@ -159,7 +185,10 @@ class PikPakStorage:
     def save(
         self, parts: tuple[str, ...], size: int, download: Callable[[Path], None], *, cancelled: Callable[[], bool]
     ) -> bool:
-        """True for a new file, False for a regular file already at the destination."""
+        """True for a new file, False for the same-size regular file already at the destination.
+
+        A same-name file of a different size raises DestinationConflict.
+        """
         if type(size) is not int or size < 0:
             raise PikPakStorageError("云端文件大小无效。")
         if cancelled():
@@ -167,7 +196,7 @@ class PikPakStorage:
         with ExitStack() as stack:
             with _local_errors():
                 target, parent = self._open_parent(stack, parts)
-                if _existing(parent, target.name, directory=False):
+                if _existing_file(parent, target.name, size):
                     return False
                 token, stage = _create_stage(parent)
                 stack.callback(os.close, stage)
@@ -175,13 +204,22 @@ class PikPakStorage:
                 directory = (
                     Path("/proc/self/fd") / str(stage) if sys.platform == "linux" else target.parent / token
                 )
+            failed = True
             try:
                 download(directory / "payload")
                 with _local_errors():
-                    return self._finish(stage, parent, token, target, size, cancelled)
+                    result = self._finish(stage, parent, token, target, size, cancelled)
+                failed = False
+                return result
             finally:
-                with _local_errors():
-                    _remove_stage(parent, token, stage)
+                try:
+                    with _local_errors():
+                        _remove_stage(parent, token, stage)
+                except Exception:
+                    # Never let a cleanup failure replace the real download
+                    # error: that turned retryable failures into fatal ones.
+                    if not failed:
+                        raise
 
     def _finish(
         self, stage: int, parent: int, token: str, target: Path, size: int, cancelled: Callable[[], bool]
@@ -197,7 +235,7 @@ class PikPakStorage:
                 or not self.settings.allow_mutation
             ):
                 raise PikPakStorageError("NAS 目标目录或临时目录已变化。")
-            if _existing(live, target.name, directory=False):
+            if _existing_file(live, target.name, size):
                 return False
             info = _stat(stage, "payload")
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != os.fstat(parent).st_dev:
@@ -207,7 +245,7 @@ class PikPakStorage:
             try:
                 _publish(stage, live, target.name)
             except FileExistsError:
-                if _existing(live, target.name, directory=False):
+                if _existing_file(live, target.name, size):
                     return False
                 raise
             return True

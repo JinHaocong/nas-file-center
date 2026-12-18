@@ -22,6 +22,10 @@ from app.models import (
 from app.service import FileCenterService
 from app.worker import process_work_job
 
+# Corrupt fixtures carry a JPEG signature so the prober (which re-checks
+# before freezing deletion authority) still classifies them as damaged JPEGs.
+JPEG_SOI = b"\xff\xd8\xff"
+
 
 def _env(tmp_path: Path, *, allow_delete: bool = True):
     data = tmp_path / "data"
@@ -128,7 +132,7 @@ def _run_worker(service: FileCenterService, settings: Settings, job_id: int) -> 
 def test_corrupt_media_direct_delete_end_to_end_bypasses_quarantine(tmp_path: Path):
     client, service, settings, data, _trash = _env(tmp_path)
     source = data / "broken.jpg"
-    source.write_bytes(b"not-a-real-jpeg-but-frozen-corrupt-evidence")
+    source.write_bytes(JPEG_SOI + b"not-a-real-jpeg-but-frozen-corrupt-evidence")
     asset_id = _seed_media(service, source, status="corrupt")
 
     preview = client.post(
@@ -188,7 +192,7 @@ def test_corrupt_media_direct_delete_end_to_end_bypasses_quarantine(tmp_path: Pa
 def test_healthy_media_cannot_enter_direct_delete_plan(tmp_path: Path):
     client, service, _settings, data, _trash = _env(tmp_path)
     source = data / "healthy.jpg"
-    source.write_bytes(b"healthy-placeholder")
+    source.write_bytes(JPEG_SOI + b"healthy-placeholder")
     asset_id = _seed_media(service, source, status="healthy")
 
     preview = client.post(
@@ -204,7 +208,7 @@ def test_healthy_media_cannot_enter_direct_delete_plan(tmp_path: Path):
 def test_direct_delete_plan_requires_allow_delete(tmp_path: Path):
     client, service, _settings, data, _trash = _env(tmp_path, allow_delete=False)
     source = data / "broken.jpg"
-    source.write_bytes(b"corrupt")
+    source.write_bytes(JPEG_SOI + b"corrupt")
     asset_id = _seed_media(service, source, status="corrupt")
     preview = client.post(
         "/api/media/corrupt-delete/preview",
@@ -226,7 +230,7 @@ def test_direct_delete_plan_requires_allow_delete(tmp_path: Path):
 def test_generic_plan_api_cannot_forge_media_corrupt_delete_operation(tmp_path: Path):
     client, _service, _settings, data, _trash = _env(tmp_path)
     source = data / "x.jpg"
-    source.write_bytes(b"x")
+    source.write_bytes(JPEG_SOI + b"x")
 
     response = client.post(
         "/api/plans",
@@ -249,7 +253,7 @@ def test_generic_plan_api_cannot_forge_media_corrupt_delete_operation(tmp_path: 
 def test_source_hash_drift_blocks_execution_before_unlink(tmp_path: Path):
     client, service, settings, data, _trash = _env(tmp_path)
     source = data / "broken.jpg"
-    source.write_bytes(b"corrupt-v1")
+    source.write_bytes(JPEG_SOI + b"corrupt-v1")
     asset_id = _seed_media(service, source, status="corrupt")
 
     preview = client.post(
@@ -271,11 +275,11 @@ def test_source_hash_drift_blocks_execution_before_unlink(tmp_path: Path):
     # Same pathname is no longer the frozen object.
     previous = source.with_suffix(".old")
     source.rename(previous)
-    source.write_bytes(b"replacement")
+    source.write_bytes(JPEG_SOI + b"replacement")
 
     execute = client.post(f"/api/plans/{plan_id}/execute")
     assert execute.status_code == 409
-    assert source.read_bytes() == b"replacement"
+    assert source.read_bytes() == JPEG_SOI + b"replacement"
 
     with service.SessionLocal() as session:
         item = session.scalar(
@@ -288,7 +292,7 @@ def test_source_hash_drift_blocks_execution_before_unlink(tmp_path: Path):
 def test_non_admin_cannot_manage_corrupt_delete_plan_lifecycle(tmp_path: Path):
     client, service, _settings, data, _trash = _env(tmp_path)
     source = data / "admin-only-broken.jpg"
-    source.write_bytes(b"corrupt-admin-only")
+    source.write_bytes(JPEG_SOI + b"corrupt-admin-only")
     asset_id = _seed_media(service, source, status="corrupt")
 
     preview = client.post(
@@ -340,7 +344,7 @@ def test_non_admin_cannot_manage_corrupt_delete_plan_lifecycle(tmp_path: Path):
 def test_hash_drift_after_enqueue_cannot_create_durable_intent(monkeypatch, tmp_path: Path):
     client, service, settings, data, _trash = _env(tmp_path)
     source = data / "post-enqueue-drift.jpg"
-    source.write_bytes(b"AAAA1111")
+    source.write_bytes(JPEG_SOI + b"AAAA1111")
     asset_id = _seed_media(service, source, status="corrupt")
 
     preview = client.post(
@@ -366,7 +370,7 @@ def test_hash_drift_after_enqueue_cannot_create_durable_intent(monkeypatch, tmp_
     # Change content after enqueue while preserving the frozen pathname,
     # inode, size and mtime. Only the authoritative SHA256 can detect this.
     frozen = os.stat(source, follow_symlinks=False)
-    source.write_bytes(b"BBBB2222")
+    source.write_bytes(JPEG_SOI + b"BBBB2222")
     os.utime(
         source,
         ns=(int(frozen.st_atime_ns), int(frozen.st_mtime_ns)),
@@ -387,7 +391,7 @@ def test_hash_drift_after_enqueue_cannot_create_durable_intent(monkeypatch, tmp_
     )
 
     assert _run_worker(service, settings, job_id) is True
-    assert source.read_bytes() == b"BBBB2222"
+    assert source.read_bytes() == JPEG_SOI + b"BBBB2222"
 
     with service.SessionLocal() as session:
         journals = list(
@@ -413,7 +417,7 @@ def test_parent_symlink_rebind_after_enqueue_is_fail_closed(tmp_path: Path):
     folder = data / "album"
     folder.mkdir()
     source = folder / "broken.jpg"
-    source.write_bytes(b"corrupt-parent-rebind")
+    source.write_bytes(JPEG_SOI + b"corrupt-parent-rebind")
     asset_id = _seed_media(service, source, status="corrupt")
 
     preview = client.post(
@@ -449,7 +453,7 @@ def test_parent_symlink_rebind_after_enqueue_is_fail_closed(tmp_path: Path):
     _run_worker(service, settings, job_id)
 
     assert rebound_source.exists()
-    assert rebound_source.read_bytes() == b"corrupt-parent-rebind"
+    assert rebound_source.read_bytes() == JPEG_SOI + b"corrupt-parent-rebind"
     with service.SessionLocal() as session:
         journals = list(
             session.scalars(
@@ -466,3 +470,77 @@ def test_parent_symlink_rebind_after_enqueue_is_fail_closed(tmp_path: Path):
         assert item.state == "failed"
         assert item.reason is not None
         assert "UNSAFE_ANCESTOR" in item.reason
+
+
+def test_execution_re_probes_and_refuses_an_image_no_longer_called_corrupt(monkeypatch, tmp_path: Path):
+    """A plan frozen under older probe rules must not delete what today's prober calls unknown."""
+    from types import SimpleNamespace
+
+    client, service, settings, data, _trash = _env(tmp_path)
+    source = data / "maybe-heic.jpg"
+    source.write_bytes(JPEG_SOI + b"frozen-under-older-rules")
+    asset_id = _seed_media(service, source, status="corrupt")
+
+    preview = client.post(
+        "/api/media/corrupt-delete/preview",
+        json={"media_asset_ids": [asset_id]},
+    ).json()
+    created = client.post(
+        "/api/media/corrupt-delete/plan",
+        json={
+            "media_asset_ids": [asset_id],
+            "expected_preview_digest": preview["preview_digest"],
+            "confirmation": "DELETE_CORRUPT_FILES",
+        },
+    )
+    plan_id = int(created.json()["id"])
+    assert client.post(f"/api/plans/{plan_id}/freeze").status_code == 200
+    assert client.post(f"/api/plans/{plan_id}/validate").json()["status"] == "ready"
+    queued = client.post(f"/api/plans/{plan_id}/execute")
+    assert queued.status_code == 200
+    job_id = int(queued.json()["work_job_id"])
+
+    monkeypatch.setattr(
+        "app.media.corrupt_delete.probe_image",
+        lambda _path: SimpleNamespace(integrity_status="unknown", integrity_reason_code="IMAGE_FORMAT_UNRECOGNIZED"),
+    )
+    assert _run_worker(service, settings, job_id) is True
+    assert source.exists()
+
+    with service.SessionLocal() as session:
+        journals = list(
+            session.scalars(
+                select(OperationJournal).where(OperationJournal.operation == "media_corrupt_unlink_delete")
+            )
+        )
+        assert journals == []
+        item = session.scalar(select(BatchPlanItem).where(BatchPlanItem.plan_id == plan_id))
+        assert item is not None and item.state == "failed"
+        assert "REPROBE_MISMATCH" in (item.reason or "")
+
+
+def test_plan_creation_refuses_an_image_that_re_probes_differently(monkeypatch, tmp_path: Path):
+    from types import SimpleNamespace
+
+    client, service, settings, data, _trash = _env(tmp_path)
+    source = data / "maybe-heic2.jpg"
+    source.write_bytes(JPEG_SOI + b"stale-verdict")
+    asset_id = _seed_media(service, source, status="corrupt")
+    preview = client.post(
+        "/api/media/corrupt-delete/preview",
+        json={"media_asset_ids": [asset_id]},
+    ).json()
+    monkeypatch.setattr(
+        "app.media.corrupt_delete.probe_image",
+        lambda _path: SimpleNamespace(integrity_status="unknown", integrity_reason_code="IMAGE_FORMAT_UNRECOGNIZED"),
+    )
+    created = client.post(
+        "/api/media/corrupt-delete/plan",
+        json={
+            "media_asset_ids": [asset_id],
+            "expected_preview_digest": preview["preview_digest"],
+            "confirmation": "DELETE_CORRUPT_FILES",
+        },
+    )
+    assert created.status_code == 409
+    assert source.exists()

@@ -88,6 +88,32 @@ def _build_incomplete_plan_error_text(
     return "; ".join(parts)
 
 
+
+_DB_BUSY_RETRY_SECONDS = 60.0
+
+
+def _is_db_busy(exc: BaseException) -> bool:
+    text_value = str(exc).lower()
+    return isinstance(exc, (OperationalError, sqlite3.OperationalError)) and (
+        "database is locked" in text_value or "database is busy" in text_value
+    )
+
+
+def _retry_on_db_busy(fn, *, budget_seconds: float = _DB_BUSY_RETRY_SECONDS):
+    """Run a short write transaction, retrying SQLITE_BUSY with backoff."""
+    deadline = time.monotonic() + budget_seconds
+    delay = 0.25
+    while True:
+        try:
+            return fn()
+        except Exception as exc:
+            if not _is_db_busy(exc) or time.monotonic() + delay > deadline:
+                raise
+            logger.warning("Database busy during job bookkeeping; retrying in %.2fs", delay)
+            time.sleep(delay)
+            delay = min(delay * 2, 5.0)
+
+
 def process_work_job(
     settings: Settings,
     work_job_id: int,
@@ -105,6 +131,7 @@ def process_work_job(
             initial_admin_password=settings.initial_admin_password,
         )
 
+    handler_finished = False
     try:
         with session_factory() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -216,98 +243,104 @@ def process_work_job(
         with session_factory() as session:
             work = session.get(WorkJob, work_job_id)
             handler.run(work, ctx, settings)
+        handler_finished = True
 
-        # Finished cleanly -> completed under active lease
-        with session_factory() as session:
-            session.execute(text("BEGIN IMMEDIATE"))
-            now = utcnow()
-            if worker_id is not None:
-                assert_active_worker_lease(session, worker_id, now=now)
+        # Finished cleanly -> completed under active lease. The handler's
+        # work is already done; a busy database during this short write
+        # must be retried, not turned into a job failure.
+        def _finalize_success() -> None:
+            with session_factory() as session:
+                session.execute(text("BEGIN IMMEDIATE"))
+                now = utcnow()
+                if worker_id is not None:
+                    assert_active_worker_lease(session, worker_id, now=now)
 
-            work = session.get(WorkJob, work_job_id)
-            if work and work.status == JobState.RUNNING.value:
-                sync_scan_job_status(session, work, "completed", finished_at=now)
-                linked_plan = sync_batch_plan_status(
-                    session,
-                    work,
-                    "completed",
-                    finished_at=now,
-                )
+                work = session.get(WorkJob, work_job_id)
+                if work and work.status == JobState.RUNNING.value:
+                    sync_scan_job_status(session, work, "completed", finished_at=now)
+                    linked_plan = sync_batch_plan_status(
+                        session,
+                        work,
+                        "completed",
+                        finished_at=now,
+                    )
 
-                if (
-                    linked_plan is not None
-                    and linked_plan.status != "completed"
-                ):
-                    validate_transition(work.status, JobState.FAILED.value)
-                    work.status = JobState.FAILED.value
-                    work.finished_at = now
-                    work.heartbeat_at = now
-                    plan_items = list(
-                        session.scalars(
-                            select(BatchPlanItem)
-                            .where(BatchPlanItem.plan_id == linked_plan.id)
-                            .order_by(BatchPlanItem.sequence)
+                    if (
+                        linked_plan is not None
+                        and linked_plan.status != "completed"
+                    ):
+                        validate_transition(work.status, JobState.FAILED.value)
+                        work.status = JobState.FAILED.value
+                        work.finished_at = now
+                        work.heartbeat_at = now
+                        plan_items = list(
+                            session.scalars(
+                                select(BatchPlanItem)
+                                .where(BatchPlanItem.plan_id == linked_plan.id)
+                                .order_by(BatchPlanItem.sequence)
+                            )
                         )
-                    )
-                    work.error_text = _build_incomplete_plan_error_text(
-                        linked_plan.id,
-                        linked_plan.status,
-                        plan_items,
-                    )
-                    work.error_code = "BATCH_PLAN_NOT_COMPLETED"
-                    log_task_event(
-                        session,
-                        job_id=work_job_id,
-                        event_type="failed",
-                        message=work.error_text,
-                        level="error",
-                    )
-                else:
-                    validate_transition(work.status, JobState.COMPLETED.value)
-                    work.status = JobState.COMPLETED.value
+                        work.error_text = _build_incomplete_plan_error_text(
+                            linked_plan.id,
+                            linked_plan.status,
+                            plan_items,
+                        )
+                        work.error_code = "BATCH_PLAN_NOT_COMPLETED"
+                        log_task_event(
+                            session,
+                            job_id=work_job_id,
+                            event_type="failed",
+                            message=work.error_text,
+                            level="error",
+                        )
+                    else:
+                        validate_transition(work.status, JobState.COMPLETED.value)
+                        work.status = JobState.COMPLETED.value
+                        work.finished_at = now
+                        work.heartbeat_at = now
+                        work.error_text = None
+                        work.error_code = None
+                        log_task_event(
+                            session,
+                            job_id=work_job_id,
+                            event_type="completed",
+                            message=f"Job #{work_job_id} completed successfully",
+                            level="info",
+                        )
+                    session.commit()
+                elif work and work.status == JobState.CANCEL_REQUESTED.value:
+                    validate_transition(work.status, JobState.CANCELLED.value)
+                    work.status = JobState.CANCELLED.value
                     work.finished_at = now
                     work.heartbeat_at = now
-                    work.error_text = None
-                    work.error_code = None
+                    work.error_text = "Cancelled by user"
+
+                    sync_scan_job_status(
+                        session,
+                        work,
+                        "cancelled",
+                        finished_at=now,
+                        error_text="Cancelled by user",
+                        cleanup_partial_results=True,
+                    )
+                    sync_batch_plan_status(
+                        session,
+                        work,
+                        "cancelled",
+                        finished_at=now,
+                        error_text="Cancelled by user",
+                    )
+
                     log_task_event(
                         session,
                         job_id=work_job_id,
-                        event_type="completed",
-                        message=f"Job #{work_job_id} completed successfully",
-                        level="info",
+                        event_type="cancelled",
+                        message=f"Job #{work_job_id} cancelled (cancel requested prior to finalization)",
+                        level="warning",
                     )
-                session.commit()
-            elif work and work.status == JobState.CANCEL_REQUESTED.value:
-                validate_transition(work.status, JobState.CANCELLED.value)
-                work.status = JobState.CANCELLED.value
-                work.finished_at = now
-                work.heartbeat_at = now
-                work.error_text = "Cancelled by user"
+                    session.commit()
 
-                sync_scan_job_status(
-                    session,
-                    work,
-                    "cancelled",
-                    finished_at=now,
-                    error_text="Cancelled by user",
-                    cleanup_partial_results=True,
-                )
-                sync_batch_plan_status(
-                    session,
-                    work,
-                    "cancelled",
-                    finished_at=now,
-                    error_text="Cancelled by user",
-                )
-
-                log_task_event(
-                    session,
-                    job_id=work_job_id,
-                    event_type="cancelled",
-                    message=f"Job #{work_job_id} cancelled (cancel requested prior to finalization)",
-                    level="warning",
-                )
-                session.commit()
+        _retry_on_db_busy(_finalize_success)
         return True
 
     except JobPauseRequested:
@@ -353,54 +386,73 @@ def process_work_job(
         # Surrender immediately without mutating WorkJob status or database.
         return False
     except Exception as exc:
-        with session_factory() as session:
-            session.execute(text("BEGIN IMMEDIATE"))
-            now = utcnow()
-            if worker_id is not None:
-                try:
-                    assert_active_worker_lease(session, worker_id, now=now)
-                except JobLeaseLost:
-                    # Stale worker MUST NOT mutate database!
-                    return False
+        if handler_finished and _is_db_busy(exc):
+            # The work itself finished; only the closing bookkeeping could not
+            # be written. Recording a failure here would mark a finished job
+            # failed (and clear a finished scan's results). Leave it to
+            # recovery, as when the lease is lost.
+            logger.error(
+                "Job #%s finished but its completion could not be recorded (database busy): %s",
+                work_job_id,
+                exc,
+            )
+            return False
+        if _is_db_busy(exc):
+            logger.warning("Job #%s finalization hit a busy database: %s", work_job_id, exc)
+        def _record_failure() -> bool | None:
+            with session_factory() as session:
+                session.execute(text("BEGIN IMMEDIATE"))
+                now = utcnow()
+                if worker_id is not None:
+                    try:
+                        assert_active_worker_lease(session, worker_id, now=now)
+                    except JobLeaseLost:
+                        # Stale worker MUST NOT mutate database!
+                        return False
 
-            work = session.get(WorkJob, work_job_id)
-            if work and work.status not in (JobState.CANCELLED.value, JobState.PAUSED.value):
-                from app.tasks.batch_recycle import mark_interrupted_native_recycle
+                work = session.get(WorkJob, work_job_id)
+                if work and work.status not in (JobState.CANCELLED.value, JobState.PAUSED.value):
+                    from app.tasks.batch_recycle import mark_interrupted_native_recycle
 
-                if mark_interrupted_native_recycle(work):
-                    sync_batch_plan_status(session, work, "paused")
-                    log_task_event(session, job_id=work_job_id, event_type="paused",
-                                   message=work.progress_message, level="warning")
+                    if mark_interrupted_native_recycle(work):
+                        sync_batch_plan_status(session, work, "paused")
+                        log_task_event(session, job_id=work_job_id, event_type="paused",
+                                       message=work.progress_message, level="warning")
+                        session.commit()
+                        return True
+                    work.status = JobState.FAILED.value
+                    work.finished_at = now
+                    work.error_text = str(exc)
+                    work.error_code = getattr(exc, "error_code", "EXECUTION_ERROR")
+                    log_task_event(
+                        session,
+                        job_id=work_job_id,
+                        event_type="failed",
+                        message=f"Job #{work_job_id} failed: {exc}",
+                        level="error",
+                        context={"error": str(exc)},
+                    )
+                    sync_scan_job_status(
+                        session,
+                        work,
+                        "failed",
+                        finished_at=now,
+                        error_text=str(exc),
+                        cleanup_partial_results=True,
+                    )
+                    sync_batch_plan_status(
+                        session,
+                        work,
+                        "failed",
+                        finished_at=now,
+                        error_text=str(exc),
+                    )
                     session.commit()
-                    return True
-                work.status = JobState.FAILED.value
-                work.finished_at = now
-                work.error_text = str(exc)
-                work.error_code = getattr(exc, "error_code", "EXECUTION_ERROR")
-                log_task_event(
-                    session,
-                    job_id=work_job_id,
-                    event_type="failed",
-                    message=f"Job #{work_job_id} failed: {exc}",
-                    level="error",
-                    context={"error": str(exc)},
-                )
-                sync_scan_job_status(
-                    session,
-                    work,
-                    "failed",
-                    finished_at=now,
-                    error_text=str(exc),
-                    cleanup_partial_results=True,
-                )
-                sync_batch_plan_status(
-                    session,
-                    work,
-                    "failed",
-                    finished_at=now,
-                    error_text=str(exc),
-                )
-                session.commit()
+            return None
+
+        outcome = _retry_on_db_busy(_record_failure)
+        if outcome is not None:
+            return outcome
         return False
 
 
@@ -731,10 +783,22 @@ def worker_loop(
             except JobLeaseLost:
                 acquired = False
             except Exception:
-                # Individual job failures do not terminate the worker container
-                pass
+                # Individual job failures do not terminate the worker container,
+                # but they must be visible: an exception that escaped
+                # process_work_job usually means its failure bookkeeping also
+                # failed, and the job may still be marked running. Drop
+                # ownership so the next acquisition runs interrupted-job
+                # recovery for it.
+                logger.exception("Worker %s failed while processing job #%s", worker_id, claimed_id)
+                acquired = False
     finally:
         logger.info("Worker stopping worker_id=%s pid=%s", worker_id, os.getpid())
+        try:
+            from app.scheduler.service import release_scheduler_lease
+
+            release_scheduler_lease(SessionLocal, worker_id)
+        except Exception:
+            logger.warning("Could not release scheduler lease on shutdown", exc_info=True)
         stop_event.set()
         heartbeat_stop_event.set()
         heartbeat_thread.join(timeout=1.0)

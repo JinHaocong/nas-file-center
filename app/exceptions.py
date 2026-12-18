@@ -6,6 +6,10 @@ class StateConflictError(ValueError, RuntimeError):
     pass
 
 
+class RestoreRequiresPlanError(PermissionError):
+    """A transactional (.tx) quarantine entry can only be restored by the Worker through a bulk restore plan."""
+
+
 class PlanStaleError(StateConflictError):
     """Raised when a plan execution fails because files are modified, deleted, or replaced."""
 

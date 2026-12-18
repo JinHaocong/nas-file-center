@@ -73,7 +73,7 @@ describe('Console v2 scan history migration', () => {
       '<DirectoryPicker multiple', 'ALLOWED_ROOTS',
       'scansApi.createScan(request)', 'namePatternsText', 'excludePatternsText',
       "queryClient.invalidateQueries({ queryKey: ['scansList'] })",
-      "queryClient.invalidateQueries({ queryKey: ['workJobsList'] })",
+      "queryClient.invalidateQueries({ queryKey: ['tasksList'] })",
       "navigate('/scans/' + res.scan_job_id)",
       'createMutation.isPending', '<form', '<ConsoleCheckbox checked={values.isolate}',
     ]) assert.ok(modal.includes(token), token);

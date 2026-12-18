@@ -51,6 +51,11 @@ _NEW_ORGANIZER_TASKS = (_ORGANIZER_PREVIEW, _ORGANIZER_BATCH, ALBUM_PREVIEW_KIND
 _ORGANIZER_TASKS = (*_NEW_ORGANIZER_TASKS, *_LEGACY_ORGANIZER_HISTORY)
 
 
+# Job kinds whose queued/paused jobs can be cancelled even though the running
+# handler cannot be interrupted. Their progress is derived from the WorkJob
+# itself, so dropping a job that never started leaves nothing behind.
+_CANCEL_WHILE_WAITING_KINDS = frozenset({"index-root"})
+
 def _task_capabilities(kind: str) -> dict[str, bool]:
     caps = get_job_capabilities(kind)
     if kind in _LEGACY_ORGANIZER_HISTORY:
@@ -228,6 +233,11 @@ def filter_retry_payload(kind: str, state_json: str | None) -> str:
 
 def format_task(job: WorkJob) -> dict:
     caps = _task_capabilities(job.kind)
+    if (
+        job.kind in _CANCEL_WHILE_WAITING_KINDS
+        and job.status in (JobState.QUEUED.value, JobState.PAUSED.value)
+    ):
+        caps = {**caps, "supports_cancel": True}
     if _recycle_decision_pending(job):
         caps = dict.fromkeys(caps, False)
     curr = job.progress_current or 0
@@ -579,7 +589,12 @@ class TaskService:
         def _transition(session: Session, job: WorkJob, now: datetime):
             _require_generic_task_control(job)
             caps = _task_capabilities(job.kind)
-            if not caps.get("supports_cancel", False):
+            waiting = job.status in (JobState.QUEUED.value, JobState.PAUSED.value)
+            # Some handlers cannot stop mid-run, but a job that has not
+            # started yet can always be dropped when it owns no other state.
+            if not caps.get("supports_cancel", False) and not (
+                waiting and job.kind in _CANCEL_WHILE_WAITING_KINDS
+            ):
                 raise ValueError("Job type does not support cancel")
 
             if job.status in TERMINAL_STATES:
