@@ -131,6 +131,7 @@ def process_work_job(
             initial_admin_password=settings.initial_admin_password,
         )
 
+    handler_finished = False
     try:
         with session_factory() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -242,6 +243,7 @@ def process_work_job(
         with session_factory() as session:
             work = session.get(WorkJob, work_job_id)
             handler.run(work, ctx, settings)
+        handler_finished = True
 
         # Finished cleanly -> completed under active lease. The handler's
         # work is already done; a busy database during this short write
@@ -384,6 +386,17 @@ def process_work_job(
         # Surrender immediately without mutating WorkJob status or database.
         return False
     except Exception as exc:
+        if handler_finished and _is_db_busy(exc):
+            # The work itself finished; only the closing bookkeeping could not
+            # be written. Recording a failure here would mark a finished job
+            # failed (and clear a finished scan's results). Leave it to
+            # recovery, as when the lease is lost.
+            logger.error(
+                "Job #%s finished but its completion could not be recorded (database busy): %s",
+                work_job_id,
+                exc,
+            )
+            return False
         if _is_db_busy(exc):
             logger.warning("Job #%s finalization hit a busy database: %s", work_job_id, exc)
         def _record_failure() -> bool | None:
