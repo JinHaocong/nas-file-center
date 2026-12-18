@@ -962,6 +962,21 @@
 .pc-ledger .pc-wait-action .nfc-console-button {
   min-height: 32px;
 }
+.pc-wait-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  flex-wrap: wrap;
+  gap: 2px;
+  flex: none;
+}
+.pc-ledger .pc-wait-action .pc-remove {
+  color: var(--pc-muted);
+}
+.pc-ledger .pc-wait-action .pc-remove:not(:disabled):hover {
+  color: var(--studio-danger-ink);
+  background: var(--studio-danger-soft);
+}
 .pc-ledger .pc-status {
   white-space: nowrap;
 }

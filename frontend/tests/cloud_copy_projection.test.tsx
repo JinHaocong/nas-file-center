@@ -244,6 +244,11 @@ test('parallel pane reveals jobs and individual downloads, queue handoff, low co
   await until(() => all().includes('连续连接超时'));
   click('已结束');
   assert.ok(view.root.findAllByType('a').some(a => a.props.href?.startsWith('/dashboard?directory=')));
+  // A finished task can be removed from the list itself, without opening its details first.
+  const removals = view.root.findAll(node => node.type === 'button' &&
+    String(node.props.className ?? '').includes('pc-remove'));
+  assert.equal(removals.length, 1);
+  assert.equal(removals[0].props.disabled, false);
   click('全部来源');
   await until(() => all().includes('另一来源'));
 });

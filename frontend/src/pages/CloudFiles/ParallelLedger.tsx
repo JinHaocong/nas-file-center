@@ -274,6 +274,12 @@ export function ParallelLedger({
                       more={() => onOpen(item.id)}
                       cancel={() => cancel(item)}
                       retry={retry(item)}
+                      remove={
+                        tab === 'history' && item.can_delete
+                          ? () => requestAction({ kind: 'delete', id: item.id })
+                          : undefined
+                      }
+                      removeDisabled={acting || retryingId === item.id}
                     />
                   )
                 )}
