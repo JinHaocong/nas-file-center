@@ -105,9 +105,12 @@ async function auditTaskMonitor(page, width) {
   await page.waitForFunction(() => document.activeElement?.id === 'nfc-task-queue');
   assert.equal(new URL(page.url()).search, '?return=keep');
   const opener = width < 768 ? row.locator('[data-task-detail]') : row.getByRole('button', { name: id, exact: true });
+  // Keep the element itself: once the modal Sheet is open, Radix marks the ledger
+  // aria-hidden, so a role locator can no longer find the desktop opener.
+  const openerHandle = await opener.elementHandle();
   await opener.click();
   await sheet.getByText(expectedPath, { exact: true }).waitFor();
-  await opener.evaluate(button => { button.style.display = 'none'; });
+  await openerHandle.evaluate(button => { button.style.display = 'none'; });
   await sheet.getByRole('button', { name: '关闭详情抽屉' }).click();
   await sheet.waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.activeElement?.id === 'nfc-task-queue');
@@ -166,8 +169,10 @@ async function inspect(page, theme, width, mode) {
       ['confirm overlay', '.nfc-v2-confirm-overlay', 1300, false],
       ['confirm dialog', '.nfc-v2-confirm-dialog', 1301, true],
     ] : [
-      ['history overlay', '.nfc-v2-dialog-overlay', 1100, false],
-      ['history dialog', '.nfc-v2-history-dialog', 1101, true],
+      // History opens from the phone toolbar Sheet (1100/1101), so it uses
+      // the confirm layer (1300/1301) at every width to stay above that Sheet.
+      ['history overlay', '.nfc-v2-dialog-overlay.nfc-v2-confirm-overlay', 1300, false],
+      ['history dialog', '.nfc-v2-history-dialog', 1301, true],
     ];
     const errors = [];
     const check = (valid, why) => { if (!valid) errors.push(why); };
@@ -386,6 +391,9 @@ try {
         // The launcher is keyboard-reachable after cancel, then Escape, then X.
         await page.keyboard.press('Enter');
         await history.waitFor({ state: 'visible' });
+        // On phones the launcher sits in the toolbar Sheet. Escape must close only
+        // the history dialog and leave the Sheet and its launcher in place.
+        await page.waitForFunction(() => Boolean(document.activeElement?.closest('.nfc-v2-history-dialog')));
         await page.keyboard.press('Escape');
         await history.waitFor({ state: 'hidden' });
         await page.waitForFunction(opener => document.activeElement === opener, historyOpener);

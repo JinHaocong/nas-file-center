@@ -327,6 +327,10 @@
 [data-theme='dark'] .nfc-v2-tasks-page .nfc-v2-task-error {
   color: #ffbdc9;
 }
+/* The selected row's green tint is darker than white, so the shared danger red
+ * drops below 4.5:1 there. Use a deeper red on that row only. */
+.nfc-app-main .nfc-tasks-page .nfc-v2-task-table tr.nfc-record-selected .nfc-table-error { color: #b8364a; }
+[data-theme='dark'] .nfc-app-main .nfc-tasks-page .nfc-v2-task-table tr.nfc-record-selected .nfc-table-error { color: #ffbdc9; }
 .nfc-v2-tasks-page .nfc-row-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; white-space: nowrap; }
 .nfc-v2-tasks-page .nfc-status-badge { white-space: nowrap; }
 .nfc-v2-tasks-page .nfc-console-pagination { margin: 0; }
@@ -620,6 +624,12 @@
   .nfc-studio .nfc-app-main .nfc-workspace-frame > .nfc-page-content > .nfc-v2-tasks-page {
     row-gap: 13px !important;
   }
+  /* Rows stay 13px apart, but the heading keeps the shell's shared 16px gap.
+     The heading itself keeps no margin, so the block after it takes the rest. */
+  .nfc-studio .nfc-app-main .nfc-workspace-frame .nfc-page-content
+    .nfc-v2-tasks-page.nfc-operations-page > .nfc-page-header + * {
+    margin-block-start: calc(var(--nfc-workspace-gap, 16px) - 13px) !important;
+  }
   .nfc-studio .nfc-app-main .nfc-v2-tasks-page > .nfc-page-header {
     flex-direction: row;
     flex-wrap: nowrap;
@@ -741,7 +751,9 @@
     block-size: 31px;
     border-radius: 8px;
   }
-  .nfc-task-mobile-entry-copy { flex: 1; min-inline-size: 0; }
+  /* Long unbroken task names are cut with an ellipsis; inline-size containment
+     keeps their full width out of the list's min-content so cards fit the screen. */
+  .nfc-task-mobile-entry-copy { flex: 1; min-inline-size: 0; contain: inline-size; }
   .nfc-task-mobile-entry-copy > strong, .nfc-task-mobile-entry-meta {
     display: block;
     white-space: nowrap;

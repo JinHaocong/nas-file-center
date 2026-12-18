@@ -48,7 +48,7 @@ const DENSE_ROOT = '/visual-fixture/NAS/Very-Long-Archive-Name/Photography-2026/
 const DENSE_PAGES = [
   { path: '/plans', id: 'plans', row: '.nfc-v2-plan-table tbody tr',
     card: '.nfc-plan-mobile-card', scroll: '.nfc-v2-plan-table-scroll' },
-  { path: '/tasks', id: 'tasks', row: '.nfc-v2-task-table tbody tr',
+  { path: '/tasks', id: 'tasks', row: '.nfc-v2-task-table tbody tr[data-task-row]',
     card: '.nfc-task-mobile-card', scroll: '.nfc-v2-task-table-scroll' },
   { path: '/indexes', id: 'indexes', row: '.nfc-v2-indexes-table tbody tr',
     card: '.nfc-index-mobile-card', scroll: '.nfc-v2-indexes-table-scroll' },

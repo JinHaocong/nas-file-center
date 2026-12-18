@@ -157,7 +157,15 @@ export function ResultsWorkspace({ scan, onRescan }: { scan: ScanJob; onRescan?:
   }, [query.page, rows]);
 
   useEffect(() => {
-    if (!isMobile && group) activeRow.current?.scrollIntoView({ block: 'nearest' });
+    // Scroll only the group list. scrollIntoView also moves Chromium's Tab
+    // starting point to the row, so the first Tab skipped the skip link.
+    const row = activeRow.current;
+    const list = row?.parentElement;
+    if (isMobile || !group || !row || !list) return;
+    const rowBox = row.getBoundingClientRect();
+    const listBox = list.getBoundingClientRect();
+    if (rowBox.top < listBox.top) list.scrollTop -= listBox.top - rowBox.top;
+    else if (rowBox.bottom > listBox.bottom) list.scrollTop += rowBox.bottom - listBox.bottom;
   }, [group?.id, isMobile]);
 
   function changeTab(next: Tab) {

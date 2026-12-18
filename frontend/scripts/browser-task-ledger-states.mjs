@@ -239,6 +239,25 @@ async function inspectTableErrorPaint(page, theme, width, state) {
 }
 
 
+/** Filters live in the toolbar: a popover on desktop that applies each change,
+ * and a phone Sheet whose draft applies only from its result button. */
+async function toggleDesktopTaskFilters(page, open) {
+  const trigger = page.getByRole('button', { name: '任务筛选与更多操作', exact: true });
+  if ((await trigger.getAttribute('aria-expanded') === 'true') !== open) await trigger.click();
+  await page.locator('.nfc-task-toolbar-popover').waitFor({ state: open ? 'visible' : 'hidden' });
+}
+
+async function applyPhoneTaskFilters(page, status, jobType) {
+  const sheet = page.locator('.nfc-task-toolbar-sheet');
+  await page.getByRole('button', { name: '任务筛选与更多操作', exact: true }).click();
+  await sheet.waitFor({ state: 'visible' });
+  await sheet.locator('[data-task-status="' + status + '"]').click();
+  if (jobType) await sheet.locator('#nfc-task-type-filter').selectOption(jobType);
+  await sheet.locator('[data-task-apply]').click();
+  await sheet.waitFor({ state: 'hidden' });
+}
+
+
 /**
  * Actual mounted Tasks list-failure alert. Prior geometry/screenshots alone
  * did not test the real alert text, Retry label, or keyboard outline paint.
@@ -386,7 +405,8 @@ try {
       try {
         await page.goto(BASE + '/tasks', { waitUntil: 'domcontentloaded' });
         const cards = width < 768;
-        const row = cards ? '.nfc-task-mobile-card' : '.nfc-v2-task-table tbody tr';
+        // Skip the loading/state row so counts wait for real records.
+        const row = cards ? '.nfc-task-mobile-card' : '.nfc-v2-task-table tbody tr[data-task-row]';
         await page.locator(row).first().waitFor({ state: 'visible' });
         assert.equal(await page.locator(row).count(), 50, 'First page must contain 50 records');
         if (cards) await page.locator(row).first()
@@ -423,7 +443,8 @@ try {
         }
 
         await page.getByRole('button', { name: '下一页' }).click();
-        await page.getByRole('button', { name: '#651', exact: true }).waitFor({ state: 'visible' });
+        // Table rows and phone cards both carry the record id.
+        await page.locator('[data-task-row="651"]').waitFor({ state: 'visible' });
         assert.equal(await page.locator(row).count(), 1);
         assert.equal(await page.getByRole('button', { name: '上一页' }).isEnabled(), true);
         await assertBounds(page, theme.effective, width, 'pagination');
@@ -431,8 +452,13 @@ try {
         assert.ok(listRequests.some(q => new URLSearchParams(q).get('page') === '2'),
           'Pagination must query server page 2');
 
-        await page.locator('#nfc-task-status-filter').selectOption('failed');
-        await page.locator('#nfc-task-type-filter').selectOption('media-analysis');
+        if (cards) await applyPhoneTaskFilters(page, 'failed', 'media-analysis');
+        else {
+          await toggleDesktopTaskFilters(page, true);
+          await page.locator('#nfc-task-status-filter').selectOption('failed');
+          await page.locator('#nfc-task-type-filter').selectOption('media-analysis');
+          await toggleDesktopTaskFilters(page, false);
+        }
         await page.getByText('没有匹配的任务').waitFor({ state: 'visible' });
         assert.ok(listRequests.some(q => {
           const params = new URLSearchParams(q);
@@ -444,7 +470,12 @@ try {
         await page.screenshot({ path: resolve(OUT, 'filtered-empty-' + label + '.png') });
 
         failList = true;
-        await page.locator('#nfc-task-status-filter').selectOption('running');
+        if (cards) await applyPhoneTaskFilters(page, 'running');
+        else {
+          await toggleDesktopTaskFilters(page, true);
+          await page.locator('#nfc-task-status-filter').selectOption('running');
+          await toggleDesktopTaskFilters(page, false);
+        }
         await page.getByText('任务列表加载失败').waitFor({ state: 'visible', timeout: 25000 });
         await assertBounds(page, theme.effective, width, 'failure');
         await page.screenshot({ path: resolve(OUT, 'list-error-' + label + '.png') });

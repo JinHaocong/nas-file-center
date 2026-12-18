@@ -53,6 +53,10 @@ export const ConsoleSheet: React.FC<Props> = ({
           onEscapeKeyDown={event => {
             // Let an open secondary-actions panel consume Escape before its sheet.
             if (dismissDisabled || document.activeElement?.closest('.nfc-overflow-actions[data-open], .nfc-workspace-path-copy[data-open]')) event.preventDefault();
+            // A dialog opened from inside the sheet (history cleanup, confirms) is
+            // portaled above it. Its Escape closes only that dialog, not the sheet.
+            const owner = event.target instanceof Element ? event.target.closest('[role="dialog"], [role="alertdialog"]') : null;
+            if (owner && !owner.classList.contains('nfc-v2-sheet')) event.preventDefault();
           }}
           onPointerDownOutside={event => { if (dismissDisabled) event.preventDefault(); }}
           onOpenAutoFocus={event => {

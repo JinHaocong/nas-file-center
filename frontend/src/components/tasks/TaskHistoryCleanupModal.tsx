@@ -157,6 +157,14 @@ export const TaskHistoryCleanupModal: React.FC<Props> = ({ compact = false, onCl
               }
             }}
             onEscapeKeyDown={event => { if (cleanupMutation.isPending || submitting.current) event.preventDefault(); }}
+            onKeyDown={event => {
+              // On phones this dialog opens from the toolbar Sheet, and Radix can still
+              // treat that Sheet as the top Escape layer. The Sheet ignores an Escape
+              // that starts in here, so close this dialog directly.
+              if (event.key !== 'Escape' || cleanupMutation.isPending || submitting.current) return;
+              event.stopPropagation();
+              setOpen(false);
+            }}
             onPointerDownOutside={event => event.preventDefault()}
           >
             <header className="nfc-v2-dialog-heading">
