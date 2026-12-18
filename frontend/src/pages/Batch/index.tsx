@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { plansApi } from '../../api/domain';
@@ -53,13 +53,30 @@ export const BatchPage: React.FC = () => {
   const [validationError, setValidationError] = useState('');
   const [toolPickerOpen, setToolPickerOpen] = useState(false);
   const toolPicker = useRef<HTMLDivElement>(null);
-  const toolPickerTrigger = useRef<HTMLButtonElement>(null);
+  const toolPickerTrigger = useRef<HTMLButtonElement | null>(null);
+  // The media organizer renders the header in another tree, so a tool switch
+  // can replace the trigger button. Keep focus on whichever trigger is mounted.
+  const refocusToolPicker = useRef(false);
+  const attachToolPickerTrigger = useCallback((node: HTMLButtonElement | null) => {
+    toolPickerTrigger.current = node;
+    if (node && refocusToolPicker.current) {
+      refocusToolPicker.current = false;
+      node.focus({ preventScroll: true });
+    }
+  }, []);
   const toolPickerMenuId = useId();
   const mountedRef = useRef(true);
   const planGuard = useRef(false);
   const planMutation = useMutation({ mutationFn: plansApi.createPlan });
 
   useEffect(() => { setValidationError(''); setToolPickerOpen(false); }, [operation]);
+
+  useLayoutEffect(() => {
+    const trigger = toolPickerTrigger.current;
+    if (!refocusToolPicker.current || !trigger?.isConnected) return;
+    refocusToolPicker.current = false;
+    trigger.focus({ preventScroll: true });
+  }, [operation]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -108,6 +125,7 @@ export const BatchPage: React.FC = () => {
   const onOperationChange = (next: BatchMode) => {
     if (planGuard.current) return;
     closeToolPicker();
+    if (next !== operation) refocusToolPicker.current = true;
     setSearchParams(current => {
       const params = new URLSearchParams(current);
       for (const key of ['directory', 'execution', 'preview', 'batch', 'mode', 'album_preview', 'album_batch']) params.delete(key);
@@ -145,7 +163,7 @@ export const BatchPage: React.FC = () => {
           closeToolPicker();
         }
       }}>
-      <button type="button" className="nfc-studio-tool-picker-trigger" ref={toolPickerTrigger}
+      <button type="button" className="nfc-studio-tool-picker-trigger" ref={attachToolPickerTrigger}
         aria-expanded={toolPickerOpen} aria-controls={toolPickerOpen ? toolPickerMenuId : undefined}
         onClick={() => setToolPickerOpen(open => !open)}>
         <ConsoleIcon name="sliders" size={15} />切换文件工具<ConsoleIcon name="chevron-down" size={14} />

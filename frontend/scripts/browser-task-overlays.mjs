@@ -166,8 +166,10 @@ async function inspect(page, theme, width, mode) {
       ['confirm overlay', '.nfc-v2-confirm-overlay', 1300, false],
       ['confirm dialog', '.nfc-v2-confirm-dialog', 1301, true],
     ] : [
-      ['history overlay', '.nfc-v2-dialog-overlay', 1100, false],
-      ['history dialog', '.nfc-v2-history-dialog', 1101, true],
+      // History opens from the phone toolbar Sheet (1100/1101), so it uses
+      // the confirm layer (1300/1301) at every width to stay above that Sheet.
+      ['history overlay', '.nfc-v2-dialog-overlay.nfc-v2-confirm-overlay', 1300, false],
+      ['history dialog', '.nfc-v2-history-dialog', 1301, true],
     ];
     const errors = [];
     const check = (valid, why) => { if (!valid) errors.push(why); };

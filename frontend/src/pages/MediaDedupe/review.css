@@ -17,6 +17,8 @@
 :is(.md-review-page,.md-dialog,.md-big) svg{flex:none;stroke-width:1.8}
 .md-review-page{min-width:0;display:block;padding-bottom:3px}
 .md-review-page>.nfc-page-header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0!important;min-height:42px}
+/* Whatever follows the heading keeps the shell's shared heading gap (19px desktop, 16px below 1200px). */
+.md-review-page>.nfc-page-header+*{margin-block-start:var(--nfc-workspace-gap,19px)}
 .md-review-page .nfc-page-actions{display:flex;gap:9px}
 .md-review-page .nfc-page-actions .nfc-console-button{min-height:38px}
 .md-task,.md-task-name,.md-roots,.md-roots span,.md-next,.md-action-buttons,.md-task-name strong,.md-actions,.md-plan-total,.md-zoom,.md-options,.md-playbar,.md-confirm-row>div>span,.md-note,.md-route,.md-resolution-title,.md-run-stats,.md-run-stats>span,.md-align{display:flex;align-items:center}

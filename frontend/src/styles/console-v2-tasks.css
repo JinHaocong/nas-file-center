@@ -621,6 +621,8 @@
     row-gap: 13px !important;
   }
   .nfc-studio .nfc-app-main .nfc-v2-tasks-page > .nfc-page-header {
+    /* Rows stay 13px apart, but the heading keeps the shell's shared 16px gap. */
+    margin-block-end: calc(var(--nfc-workspace-gap, 16px) - 13px) !important;
     flex-direction: row;
     flex-wrap: nowrap;
     align-items: center;

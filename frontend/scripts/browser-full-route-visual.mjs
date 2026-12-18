@@ -1247,7 +1247,22 @@ try {
             await tab.goto(BASE + item.path, { waitUntil: 'domcontentloaded' });
             await tab.locator('#appearance').waitFor();
           }
+          const describeFocus = () => {
+            const node = document.activeElement;
+            const shell = document.querySelector('.nfc-v2-shell');
+            const skip = document.querySelector('.nfc-v2-skip-link');
+            return {
+              active: node ? [node.tagName, node.id, String(node.className).slice(0, 80),
+                node.getAttribute('aria-label') || ''].join('|') : null,
+              hasFocus: document.hasFocus(),
+              shellInert: Boolean(shell?.closest('[inert]')),
+              skipHidden: skip ? getComputedStyle(skip).visibility + '/' + getComputedStyle(skip).display : 'missing',
+              dialogs: document.querySelectorAll('[role="dialog"],[role="alertdialog"]').length,
+            };
+          };
+          const focusBeforeTab = await tab.evaluate(describeFocus);
           await tab.keyboard.press('Tab');
+          const focusAfterTab = await tab.evaluate(describeFocus);
           const focusAudit = await tab.evaluate(() => {
             const skip = document.querySelector('.nfc-v2-skip-link');
             const navToggle = document.querySelector('.nfc-header-nav-toggle');
@@ -1276,6 +1291,8 @@ try {
           if (!focusAudit.firstTabOnSkip || focusAudit.skipText !== '跳转到主要内容' ||
               focusAudit.skipHref !== '#main-content') problems.push(
             'First Tab must focus an accessible skip-to-main link');
+          if (!focusAudit.firstTabOnSkip) problems.push(
+            'Skip-link focus diagnostics: ' + JSON.stringify({ before: focusBeforeTab, after: focusAfterTab }));
           if (!focusAudit.skipVisible || !focusAudit.focusOutline) problems.push(
             'Keyboard skip link is clipped, hidden or has no visible focus outline');
           // Check focused computed colors after ALL CSS layers, not token strings.
