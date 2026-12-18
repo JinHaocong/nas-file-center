@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import signal
@@ -21,7 +22,16 @@ from app.download_verification.webdav import MAX_ENTRIES, WebDAVError, segment
 
 from .pikpak_auth import DeviceSessions, PikPakError, invalid_reply, revoked
 
+log = logging.getLogger(__name__)
+
 _COMMAND_SECONDS = 35
+# Building a large manifest runs one `ls` per directory page. A single slow or
+# rate-limited page must not fail the whole copy, so those pages get a longer
+# window and a few spaced retries. Interactive browsing keeps the short window.
+_LIST_SECONDS = 90
+_LIST_RETRY_DELAYS = (2, 5, 15, 30, 60)
+_LIMIT_MIN_DELAY = 15
+_TRANSIENT = frozenset({"PIKPAK_TIMEOUT", "PIKPAK_NETWORK", "PIKPAK_LIMIT"})
 _STALL_SECONDS = 180
 _MAX_JSON = 8 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9_][a-zA-Z0-9_-]{0,255}")
@@ -84,6 +94,18 @@ def _failure(diagnostic: bytes) -> PikPakError:
     return PikPakError("PIKPAK_NETWORK", "暂时无法访问 PikPak，请检查网络连接后重试。")
 
 
+def _cancelled() -> PikPakError:
+    return PikPakError("PIKPAK_CANCELLED", "已取消复制。")
+
+
+def _pause(seconds: float, cancelled: Callable[[], bool] | None) -> None:
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        if cancelled and cancelled():
+            raise _cancelled()
+        time.sleep(min(0.25, left))
+
+
 def _stop(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
         return
@@ -123,8 +145,10 @@ def _collect(
     partial: Path | None = None,
     cancelled: Callable[[], bool] | None = None,
     progress: Callable[[int], None] | None = None,
+    seconds: float | None = None,
 ) -> bytes:
     output, diagnostic = bytearray(), bytearray()
+    window = _STALL_SECONDS if partial else (seconds or _COMMAND_SECONDS)
     began = active = reported = time.monotonic()
     previous = 0
     with DefaultSelector() as ready:
@@ -133,7 +157,7 @@ def _collect(
         while ready.get_map() or proc.poll() is None:
             now = time.monotonic()
             if cancelled and cancelled():
-                raise PikPakError("PIKPAK_CANCELLED", "已取消复制。")
+                raise _cancelled()
             if partial is not None and progress is not None:
                 current = _byte_count(partial, proc.pid)
                 advanced = current > previous
@@ -143,7 +167,7 @@ def _collect(
                     # Keep a real zero-speed interval distinct from a missing poll.
                     progress(previous)
                     reported = now
-            if now - active > (_STALL_SECONDS if partial else _COMMAND_SECONDS) or now - began > 86400:
+            if now - active > window or now - began > 86400:
                 raise _timeout()
             for key, _ in ready.select(0.25):
                 data = os.read(key.fd, 65536)
@@ -261,9 +285,11 @@ class PikPakCLI(DeviceSessions):
             finally:
                 _stop(proc)
 
-    def _json(self, args: list[str], *, cancelled: Callable[[], bool] | None = None) -> dict:
+    def _json(
+        self, args: list[str], *, cancelled: Callable[[], bool] | None = None, seconds: float | None = None
+    ) -> dict:
         try:
-            data = json.loads(self._run(args, cancelled=cancelled))
+            data = json.loads(self._run(args, cancelled=cancelled, seconds=seconds))
         except PikPakError as exc:
             if args[:1] == ["auth"] and exc.code == "PIKPAK_TIMEOUT":
                 raise PikPakError("PIKPAK_NETWORK", str(exc)) from None
@@ -274,7 +300,24 @@ class PikPakCLI(DeviceSessions):
             raise invalid_reply()
         return data
 
-    def _list(self, folder_id: str | None, cancelled: Callable[[], bool] | None = None) -> list[dict]:
+    def _page(self, args: list[str], cancelled: Callable[[], bool] | None, patient: bool) -> dict:
+        if not patient:
+            return self._json(args, cancelled=cancelled)
+        for attempt, delay in enumerate((*_LIST_RETRY_DELAYS, None), 1):
+            try:
+                return self._json(args, cancelled=cancelled, seconds=_LIST_SECONDS)
+            except PikPakError as exc:
+                if exc.code not in _TRANSIENT or delay is None:
+                    raise
+                if exc.code == "PIKPAK_LIMIT":
+                    delay = max(delay, _LIMIT_MIN_DELAY)
+                log.warning("PikPak listing attempt %d failed (%s), retrying in %ss", attempt, exc.code, delay)
+                _pause(delay, cancelled)
+        raise AssertionError("unreachable")
+
+    def _list(
+        self, folder_id: str | None, cancelled: Callable[[], bool] | None = None, *, patient: bool = False
+    ) -> list[dict]:
         if folder_id is not None and (not isinstance(folder_id, str) or not _ID.fullmatch(folder_id)):
             raise invalid_reply()
         args = ["ls", "--raw", "--limit", "200"]
@@ -285,8 +328,8 @@ class PikPakCLI(DeviceSessions):
         token = ""
         while True:
             if cancelled and cancelled():
-                raise PikPakError("PIKPAK_CANCELLED", "已取消复制。")
-            data = self._json(args + (["--token=" + token] if token else []), cancelled=cancelled)
+                raise _cancelled()
+            data = self._page(args + (["--token=" + token] if token else []), cancelled, patient)
             files, token = data.get("files"), data.get("next_page_token")
             if not isinstance(files, list) or len(ids) + len(files) > MAX_ENTRIES:
                 raise invalid_reply()
@@ -315,7 +358,7 @@ class PikPakCLI(DeviceSessions):
     def children(self, folder_id: str, *, cancelled: Callable[[], bool] | None = None) -> list[dict]:
         """Return the entire inventory. The manifest builder rejects reserved descendants."""
         with self._reader():
-            return self._list(folder_id, cancelled)
+            return self._list(folder_id, cancelled, patient=True)
 
     def entries(self, parts: tuple[str, ...]) -> list[dict]:
         if _reserved_parts(parts):

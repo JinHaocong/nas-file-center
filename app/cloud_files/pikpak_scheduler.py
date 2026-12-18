@@ -9,7 +9,7 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
-from threading import Event
+from threading import BoundedSemaphore, Event
 from unicodedata import normalize
 
 from sqlalchemy import delete, select, text, update
@@ -30,40 +30,67 @@ _RETRY_DELAY = 15
 _FILE_ERRORS = {"PIKPAK_NETWORK", "PIKPAK_TIMEOUT", "PIKPAK_LIMIT", "PIKPAK_MISSING", "PIKPAK_INCOMPLETE"}
 
 
+# A big folder tree means hundreds of `ls` calls. Read a few subdirectories
+# ahead so the walk is not one slow round trip after another, and cap the
+# listings running across all tasks so the account is not flooded.
+_LISTING_AHEAD = 3
+_LISTINGS = BoundedSemaphore(4)
+
+
 def _manifest(cli, selected, check, cancelled):
     """Keep the selected directory level, including empty directories. Never follow aliases or cycles."""
-    pending = [((), selected)]
-    seen = set()
-    files, directories = [], []
-    while pending:
-        parent, rows = pending.pop()
-        check()
-        if len(rows) + len(seen) > MAX_ENTRIES:
-            raise PikPakStorageError("文件数量超过上限，请分批复制。")
-        names = set()
-        for item in rows:
-            name = segment(item["name"])
-            parts = (*parent, name)
-            relative = "/".join(parts)
-            key = normalize("NFC", name).casefold()
-            if (
-                key in names
-                or item["id"] in seen
-                or _reserved_parts(parts)
-                or name != name.strip()
-                or len(os.fsencode(name)) > 255
-                or len(relative) > 4096
-            ):
-                raise PikPakStorageError("云端目录含有重名、循环或无法安全保存的项目。")
-            names.add(key)
-            seen.add(item["id"])
-            if item["kind"] == "directory":
-                check()
-                directories.append(relative)
-                pending.append((parts, cli.children(item["id"], cancelled=cancelled)))
-            else:
-                files.append({"id": item["id"], "name": relative, "size": item["size"]})
-    return {"dirs": directories, "files": files}
+    abort = Event()
+
+    def stopped():
+        return abort.is_set() or cancelled()
+
+    def listing(key):
+        with _LISTINGS:
+            if stopped():
+                raise PikPakError("PIKPAK_CANCELLED", "已取消复制。")
+            return cli.children(key, cancelled=stopped)
+
+    pool = ThreadPoolExecutor(_LISTING_AHEAD, thread_name_prefix="pikpak-ls")
+    try:
+        # The walk order is unchanged; only the listings are fetched ahead.
+        pending = [((), selected)]
+        seen = set()
+        files, directories = [], []
+        while pending:
+            parent, rows = pending.pop()
+            check()
+            if isinstance(rows, Future):
+                rows = rows.result()
+            if len(rows) + len(seen) > MAX_ENTRIES:
+                raise PikPakStorageError("文件数量超过上限，请分批复制。")
+            names = set()
+            for item in rows:
+                name = segment(item["name"])
+                parts = (*parent, name)
+                relative = "/".join(parts)
+                key = normalize("NFC", name).casefold()
+                if (
+                    key in names
+                    or item["id"] in seen
+                    or _reserved_parts(parts)
+                    or name != name.strip()
+                    or len(os.fsencode(name)) > 255
+                    or len(relative) > 4096
+                ):
+                    raise PikPakStorageError("云端目录含有重名、循环或无法安全保存的项目。")
+                names.add(key)
+                seen.add(item["id"])
+                if item["kind"] == "directory":
+                    check()
+                    directories.append(relative)
+                    pending.append((parts, pool.submit(listing, item["id"])))
+                else:
+                    files.append({"id": item["id"], "name": relative, "size": item["size"]})
+        return {"dirs": directories, "files": files}
+    finally:
+        # Stop listings still in flight when the walk fails or is cancelled.
+        abort.set()
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _retry_busy(fn, attempts: int = 4, stop: Event | None = None):

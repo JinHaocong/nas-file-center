@@ -52,6 +52,15 @@ if args[:2] == ["auth","login"]:
         print(json.dumps({"status":choice or "pending"}))
     sys.exit(0)
 assert credentials.exists()
+if choice.startswith("flaky:") and args[0] == "ls":
+    count = Path("ls-count")
+    seen = int(count.read_text()) if count.exists() else 0
+    count.write_text(str(seen + 1))
+    if seen < int(choice.split(":")[1]):
+        code = "RATE_LIMITED" if seen % 2 == 0 else "DEADLINE_EXCEEDED"
+        print(json.dumps({"error": {"code": code}}), file=sys.stderr)
+        sys.exit(1)
+    choice = ""
 if choice == "revoked":
     print('{"error":{"code":"TOKEN_REFRESH_FAILED","message":"SECRET"}}', file=sys.stderr)
     sys.exit(1)
@@ -372,3 +381,64 @@ def test_login_timeout_remains_a_network_state(cli, monkeypatch):
     (cli._home / "mode").write_text("hang")
     monkeypatch.setattr(pikpak_cli, "_COMMAND_SECONDS", 0.05)
     assert cli.begin() == {"status": "network", "proxy": "WARP"}
+
+
+@pytest.fixture
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(pikpak_cli, "_LIST_RETRY_DELAYS", (0, 0, 0, 0, 0))
+    monkeypatch.setattr(pikpak_cli, "_LIMIT_MIN_DELAY", 0)
+
+
+def test_manifest_listing_retries_a_slow_or_rate_limited_page(cli, quick_retries):
+    bound = cli.bind(_link(cli))
+    count = cli._home / "ls-count"
+    # Three failed attempts in a row (rate limit, then timeout) still finish.
+    (cli._home / "mode").write_text("flaky:3")
+    rows = bound.children("zzfolder")
+    assert [row["id"] for row in rows] == ["900719925474099399", "p2"]
+    assert count.read_text() == "5"
+    # Interactive browsing still answers at once instead of waiting.
+    count.unlink()
+    (cli._home / "mode").write_text("flaky:1")
+    with pytest.raises(PikPakError) as exc:
+        bound.entries(())
+    assert exc.value.code == "PIKPAK_LIMIT"
+    assert count.read_text() == "1"
+
+
+def test_manifest_listing_gives_up_after_the_retry_budget(cli, quick_retries):
+    bound = cli.bind(_link(cli))
+    (cli._home / "mode").write_text("flaky:99")
+    with pytest.raises(PikPakError) as exc:
+        bound.children("zzfolder")
+    assert exc.value.code in ("PIKPAK_LIMIT", "PIKPAK_TIMEOUT")
+    assert (cli._home / "ls-count").read_text() == str(len(pikpak_cli._LIST_RETRY_DELAYS) + 1)
+
+
+def test_manifest_listing_does_not_retry_account_errors_and_stops_on_cancel(cli, monkeypatch):
+    bound = cli.bind(_link(cli))
+    monkeypatch.setattr(pikpak_cli, "_LIST_RETRY_DELAYS", (60, 60))
+    (cli._home / "mode").write_text("limit")
+    began = time.monotonic()
+    with pytest.raises(PikPakError) as exc:
+        bound.children("zzfolder")
+    assert exc.value.code == "PIKPAK_QUOTA"
+    count = cli._home / "ls-count"
+    (cli._home / "mode").write_text("flaky:99")
+    with pytest.raises(PikPakError) as exc:
+        bound.children("zzfolder", cancelled=count.exists)
+    assert exc.value.code == "PIKPAK_CANCELLED"
+    assert time.monotonic() - began < 20
+
+
+def test_manifest_listing_has_a_longer_window_than_browsing(cli, monkeypatch):
+    _link(cli)
+    (cli._home / "mode").write_text("hang")
+    monkeypatch.setattr(pikpak_cli, "_COMMAND_SECONDS", 0.05)
+    monkeypatch.setattr(pikpak_cli, "_LIST_SECONDS", 0.3)
+    monkeypatch.setattr(pikpak_cli, "_LIST_RETRY_DELAYS", ())
+    began = time.monotonic()
+    with pytest.raises(PikPakError) as exc:
+        cli.children("zzfolder")
+    assert exc.value.code == "PIKPAK_TIMEOUT"
+    assert time.monotonic() - began >= 0.3
