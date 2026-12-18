@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from pathlib import Path
 import stat
@@ -11,7 +10,7 @@ from sqlalchemy import text
 
 from app.batch_utilities.empty_dir_quarantine import safe_open_parent_fd
 from app.exceptions import StateConflictError
-from app.models import QuarantineEntry, utcnow
+from app.models import QuarantineEntry
 from app.quarantine.bulk import (
     _expected_historical_candidate_path,
     _matches_persisted_identity,
@@ -289,42 +288,6 @@ def _purge_slot_name(alias: dict[str, Any]) -> str:
 _PURGE_DESTROY_MARKER = "destroy-intent.json"
 
 
-def _manifest_sha256(frozen_manifest: dict[str, Any]) -> str:
-    payload = json.dumps(
-        frozen_manifest,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
-
-
-def _destroy_marker_material(
-    *,
-    entry_id: int,
-    generation: int,
-    expected_device: int | None,
-    expected_inode: int | None,
-    expected_size: int | None,
-    expected_mtime_ns: int | None,
-    expected_hash: str,
-    frozen_manifest: dict[str, Any],
-) -> dict[str, Any]:
-    aliases = list(frozen_manifest.get("aliases") or [])
-    return {
-        "schema_version": 1,
-        "entry_id": entry_id,
-        "generation": generation,
-        "device": expected_device,
-        "inode": expected_inode,
-        "original_size": expected_size,
-        "mtime_ns": expected_mtime_ns,
-        "content_hash": expected_hash.lower(),
-        "manifest_sha256": _manifest_sha256(frozen_manifest),
-        "slots": sorted(_purge_slot_name(alias) for alias in aliases),
-    }
-
-
 def _assert_no_unknown_purge_slots(
     purge_dir: Path,
     valid_roots: list[Path],
@@ -353,81 +316,6 @@ def _assert_no_unknown_purge_slots(
         )
 
 
-def _read_destroy_marker(
-    purge_dir: Path,
-    valid_roots: list[Path],
-    expected: dict[str, Any],
-) -> bool:
-    marker_path = purge_dir / _PURGE_DESTROY_MARKER
-    if not os.path.lexists(marker_path):
-        return False
-    try:
-        with safe_open_parent_fd(marker_path, valid_roots) as (dir_fd, leaf):
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-            fd = os.open(leaf, flags, dir_fd=dir_fd)
-            try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 65536:
-                    raise StateConflictError("PURGE_RECOVERY_REQUIRED: invalid destroy-intent marker type/size")
-                chunks: list[bytes] = []
-                remaining = st.st_size
-                while remaining > 0:
-                    chunk = os.read(fd, min(remaining, 65536))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    remaining -= len(chunk)
-            finally:
-                os.close(fd)
-        actual = json.loads(b"".join(chunks).decode("utf-8"))
-    except StateConflictError:
-        raise
-    except Exception as exc:
-        raise StateConflictError(f"PURGE_RECOVERY_REQUIRED: invalid destroy-intent marker: {exc}") from exc
-    if actual != expected:
-        raise StateConflictError("PURGE_RECOVERY_REQUIRED: destroy-intent marker identity mismatch")
-    return True
-
-
-def _ensure_destroy_marker(
-    session_factory: Any,
-    worker_id: str,
-    purge_dir: Path,
-    valid_roots: list[Path],
-    expected: dict[str, Any],
-) -> None:
-    marker_path = purge_dir / _PURGE_DESTROY_MARKER
-    payload = json.dumps(
-        expected,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    renew_and_assert_worker_lease(session_factory, worker_id)
-    try:
-        with safe_open_parent_fd(marker_path, valid_roots) as (dir_fd, leaf):
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-            try:
-                fd = os.open(leaf, flags, 0o600, dir_fd=dir_fd)
-            except FileExistsError:
-                fd = None
-            if fd is not None:
-                try:
-                    offset = 0
-                    while offset < len(payload):
-                        offset += os.write(fd, payload[offset:])
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-            os.fsync(dir_fd)
-    except FileExistsError:
-        pass
-    except OSError as exc:
-        raise StateConflictError(f"PURGE_RECOVERY_REQUIRED: cannot persist destroy-intent marker: {exc}") from exc
-    if not _read_destroy_marker(purge_dir, valid_roots, expected):
-        raise StateConflictError("PURGE_RECOVERY_REQUIRED: destroy-intent marker missing after creation")
-
-
 def _qualify_original_payload_fd(
     fd: int,
     *,
@@ -454,71 +342,6 @@ def _qualify_original_payload_fd(
     if digest.hexdigest().lower() != expected_hash.lower():
         raise StateConflictError(f"{failure_prefix}: payload hash mismatch")
     return st
-
-
-def _assert_zeroized_closure(
-    purge_dir: Path,
-    valid_roots: list[Path],
-    aliases: list[dict[str, Any]],
-    *,
-    expected_device: int | None,
-    expected_inode: int | None,
-) -> None:
-    _assert_no_unknown_purge_slots(purge_dir, valid_roots, aliases)
-
-    for alias in aliases:
-        captured_path = purge_dir / _purge_slot_name(alias)
-        if not os.path.lexists(captured_path):
-            raise StateConflictError(
-                f"PURGE_RECOVERY_REQUIRED: expected private tombstone is missing: {captured_path}"
-            )
-        try:
-            with safe_open_parent_fd(captured_path, valid_roots) as (dir_fd, leaf):
-                fd = os.open(leaf, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
-                try:
-                    st = os.fstat(fd)
-                finally:
-                    os.close(fd)
-        except OSError as exc:
-            raise StateConflictError(
-                f"PURGE_DESTRUCTION_FAILED: cannot inspect private tombstone {captured_path}: {exc}"
-            ) from exc
-        if not (
-            stat.S_ISREG(st.st_mode)
-            and st.st_dev == expected_device
-            and st.st_ino == expected_inode
-            and st.st_size == 0
-        ):
-            raise StateConflictError(
-                f"PURGE_DESTRUCTION_FAILED: private tombstone identity mismatch: {captured_path}"
-            )
-
-    for alias in aliases:
-        source_path = Path(str(alias.get("path") or ""))
-        if not os.path.lexists(source_path):
-            continue
-        try:
-            with safe_open_parent_fd(source_path, valid_roots) as (dir_fd, leaf):
-                fd = os.open(leaf, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
-                try:
-                    st = os.fstat(fd)
-                finally:
-                    os.close(fd)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise StateConflictError(
-                f"PURGE_DESTRUCTION_FAILED: cannot inspect frozen source tombstone {source_path}: {exc}"
-            ) from exc
-        if not (
-            stat.S_ISREG(st.st_mode)
-            and st.st_dev == expected_device
-            and st.st_ino == expected_inode
-            and st.st_size == 0
-        ):
-            raise StateConflictError(
-                f"PURGE_DESTRUCTION_FAILED: foreign object remains at frozen source: {source_path}"
-            )
 
 
 def _frozen_selected_attempt_generation(
@@ -798,7 +621,7 @@ def qualify_transactional_purge_capture(
     quarantine_root: Path | str,
     allowed_roots: list[Path | str],
 ) -> list[Path]:
-    """Fully qualify all private hard-link witnesses before irreversible zeroization."""
+    """Fully qualify all private hard-link witnesses of a captured purge. Nothing is destroyed here."""
     if not worker_id or not str(worker_id).strip():
         raise PermissionError("Transactional purge qualification requires valid worker authority")
 
