@@ -5725,9 +5725,19 @@ class FileCenterService:
 
             # Missing target check: FAIL CLOSED (cannot mark as purged!)
             if not raw_target.exists():
-                entry.state = "inconsistent"
-                entry.last_error = f"Quarantine target does not exist: {raw_target}"
-                entry.updated_at = utcnow()
+                # Only if it is still 'active': a concurrent restore may have
+                # claimed the entry and moved the file meanwhile, and its
+                # own final state must not be overwritten.
+                session.execute(
+                    update(QuarantineEntry)
+                    .where(QuarantineEntry.id == entry_id, QuarantineEntry.state == "active")
+                    .values(
+                        state="inconsistent",
+                        last_error=f"Quarantine target does not exist: {raw_target}",
+                        updated_at=utcnow(),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
                 session.commit()
                 raise StateConflictError(f"Quarantine target does not exist: {raw_target}")
 

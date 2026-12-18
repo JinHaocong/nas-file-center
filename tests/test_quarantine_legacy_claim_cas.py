@@ -49,3 +49,41 @@ def test_claim_rejects_non_active_entry(tmp_path):
     with factory() as session:
         with pytest.raises(StateConflictError):
             FileCenterService._claim_quarantine_entry(session, entry_id, "purging")
+
+
+def test_purge_of_a_missing_target_does_not_overwrite_a_concurrent_restore(tmp_path, monkeypatch):
+    from app.config import Settings
+    import app.quarantine.cleanup_gate as cleanup_gate
+
+    data = tmp_path / "data"
+    data.mkdir()
+    trash = data / ".trash"
+    trash.mkdir()
+    svc = FileCenterService(Settings(
+        config_dir=tmp_path / "config",
+        data_mount=data,
+        allowed_roots_raw=str(data),
+        quarantine_root=trash,
+        allow_mutation=True,
+        allow_delete=True,
+    ))
+    with svc.SessionLocal() as session:
+        entry = QuarantineEntry(
+            original_path=str(data / "a.txt"),
+            quarantine_path=str(trash / "a.txt"),
+            size=1,
+            state="active",
+        )
+        session.add(entry)
+        session.commit()
+        entry_id = entry.id
+
+    def restore_claims_meanwhile(_entry):
+        with svc.SessionLocal() as other:
+            FileCenterService._claim_quarantine_entry(other, entry_id, "restoring")
+
+    monkeypatch.setattr(cleanup_gate, "safe_quarantine_purge_guard", restore_claims_meanwhile)
+    with pytest.raises(StateConflictError):
+        svc.purge_quarantine_entry(entry_id, confirmation="DELETE", is_admin=True)
+    with svc.SessionLocal() as session:
+        assert session.get(QuarantineEntry, entry_id).state == "restoring"
