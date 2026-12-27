@@ -4173,7 +4173,10 @@ class FileCenterService:
 
                     total += 1
                     type_rank = 0 if is_directory else 1
-                    sort_key = (type_rank, natural_sort_key(name), name)
+                    # A global search hit must be reachable on the first filtered page,
+                    # including names with literal leading/trailing spaces.
+                    exact = bool(search and name == search)
+                    sort_key = (not exact, type_rank, natural_sort_key(name), name)
                     cand = _MaxHeapCandidate(sort_key, (name, entry.path, is_directory))
 
                     if len(heap) < limit:

@@ -2,12 +2,15 @@ import React, { useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ConsoleIcon } from './ui/ConsoleIcon';
 import { consoleNavGroups, currentDestination } from './layout/navItems';
+import { FolderShortcuts, places, type Place } from './layout/FolderShortcuts';
 import { useTheme } from '../contexts/ThemeContext';
 
 /** Search the complete tool directory, including less frequently used workflows. */
-export const Sidebar: React.FC<{ onNavigate: () => void }> = ({ onNavigate }) => {
+export const Sidebar: React.FC<{ onNavigate: () => void; onSearch?: () => void }> = ({ onNavigate, onSearch }) => {
   const location = useLocation();
-  const { mode, setMode } = useTheme();
+  const { mode: themeMode, setMode, isDark, sky } = useTheme();
+  const mode = sky === 'theme' ? themeMode : isDark ? 'dark' : 'light';
+  const [place, setPlace] = useState<Place>();
   const [query, setQuery] = useState('');
   const list = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -19,6 +22,9 @@ export const Sidebar: React.FC<{ onNavigate: () => void }> = ({ onNavigate }) =>
   })).filter(group => group.items.length);
 
   return <div className="nfc-v2-sidebar nfc-v2-sidebar-mobile nfc-studio-tool-directory">
+    {onSearch && <button type="button" className="finder-launch" onClick={onSearch}>
+      <ConsoleIcon name="search" size={16} />全局搜索文件与工具
+    </button>}
     <div className="nfc-studio-tool-search">
       <ConsoleIcon name="search" size={17} />
       <input ref={input} type="search" onKeyDown={event => {
@@ -43,6 +49,13 @@ export const Sidebar: React.FC<{ onNavigate: () => void }> = ({ onNavigate }) =>
         Math.min(links.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1));
       links[target]?.focus();
     }}>
+      {!term && <div className="paper-quick">
+        <div>{places.map(({ key, icon: Icon, label }) => <button key={key} type="button" aria-expanded={key === place}
+          onClick={() => setPlace(place === key ? undefined : key)}><Icon size={20} />{label}</button>)}
+          <Link to="/dashboard?view=overview" onClick={onNavigate}><ConsoleIcon name="activity" size={20} />运行概览</Link>
+        </div>
+        {place && <FolderShortcuts place={place} onNavigate={onNavigate} />}
+      </div>}
       {groups.map(group => <section key={group.label} className="nfc-v2-nav-group" aria-label={group.label}>
         <h2 className="nfc-v2-nav-group-title">{group.label}</h2>
         {group.items.map(item => <Link key={item.path} to={item.path} onClick={onNavigate}
@@ -61,6 +74,6 @@ export const Sidebar: React.FC<{ onNavigate: () => void }> = ({ onNavigate }) =>
             className={mode === key ? 'is-selected' : ''} onClick={() => { setMode(key); onNavigate(); }}>{label}</button>)}
       </div>
     </div>
-    <div className="nfc-v2-sidebar-footer"><small className="nfc-v2-release-version">v2.0.36</small></div>
+    <div className="nfc-v2-sidebar-footer"><small className="nfc-v2-release-version">v3.0.0</small></div>
   </div>;
 };

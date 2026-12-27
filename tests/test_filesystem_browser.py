@@ -170,8 +170,11 @@ def test_copy_formats_reject_unavailable_or_reserved_items(tmp_path):
     (inside / "原图.jpg").write_bytes(b"sample")
     special = disk / "pipe"
     os.mkfifo(special)
+    staged = disk / ".nfc-native-recycle-private"
+    staged.mkdir()
+    (staged / "照片.jpg").touch()
     client = _get_auth_client(app)
-    for path in [private, settings.quarantine_root, tmp_path, disk / "跳转", disk / "跳转/原图.jpg",
+    for path in [private, settings.quarantine_root, staged / "照片.jpg", tmp_path, disk / "跳转", disk / "跳转/原图.jpg",
                  disk / "链接", disk / "不存在", special, f"{disk}/../data", f"{disk}//作品", "SATA/Else/2611"]:
         response = client.get("/api/filesystem/path-formats", params={"path": str(path)})
         assert response.status_code == 404, (path, response.text)
@@ -403,7 +406,9 @@ def test_list_filesystem_default_root_and_custom_subroot(tmp_path: Path):
     assert "NestedFolder" in [item["name"] for item in res2["items"]]
     # Accessing outside /data is refused
     resp_outside = client2.get(f"/api/filesystem/list?path={data_dir}")
-    assert resp_outside.status_code in {400, 422}
+    assert resp_outside.status_code == 400
+    assert resp_outside.json()['error']['code'] == 'DIRECTORY_OUT_OF_SCOPE'
+    assert str(data_dir) not in resp_outside.text
 
 
 def test_list_filesystem_server_side_pagination_and_over_1000_items(tmp_path: Path):
@@ -661,3 +666,200 @@ def test_directory_picker_row_actions_are_isolated_source_contract():
     assert "<ConsoleConfirmDialog" in content
     assert "delFavMutation.mutate(confirmFavoriteId)" in content
     assert "仅删除收藏记录，不会删除 NAS 上的目录或文件" in content
+
+
+def test_search_index_scopes_limits_and_live_mounts(tmp_path: Path):
+    from app.models import IndexedPath, IndexRoot
+
+    app, root, settings = _create_test_app(tmp_path, allow_mutation=False)
+    album = root / '海岸'
+    album.mkdir()
+    private = root / 'private'
+    private.mkdir()
+    settings.config_dir = private
+    settings.quarantine_root.mkdir()
+    (album / '跳转').symlink_to(tmp_path, target_is_directory=True)
+    visible = [album / 'a_%1.JPG', album / 'A_%2.jpg', album / 'aXx3.jpg']
+    hidden = [private / '海岸.jpg', settings.quarantine_root / '海岸.jpg', tmp_path / '海岸.jpg',
+              album / '.nfc-native-recycle-private.jpg']
+    for path in [*visible, *hidden]:
+        path.write_bytes(b'image')
+    with app.state.service.SessionLocal() as session:
+        session.add(IndexRoot(root=str(root)))
+        for path in [album, *visible, *hidden, album / '消失.jpg', album / '跳转' / '海岸.jpg']:
+            session.add(IndexedPath(root_key=str(root), absolute_path=str(path), relative_path=path.name,
+                                    basename=path.name, stem=path.stem, size=5, is_dir=path == album,
+                                    scan_generation='test'))
+        session.commit()
+    route = '/api/filesystem/search'
+    assert TestClient(app).get(route).status_code == 401
+    client = _get_auth_client(app)
+    response = client.get(route, params={'q': '海岸'})
+    assert response.headers['cache-control'] == 'private, no-store'
+    assert {item['path'] for item in response.json()['items']} == {str(p) for p in [album, *visible]}
+    result = client.get(route, params={'kind': 'file', 'q': '海岸 A_%', 'limit': 1}).json()
+    assert result == {'items': [{'name': 'A_%2.jpg', 'path': str(visible[1]), 'type': 'file', 'size': 5}],
+                      'truncated': True}
+    assert len(client.get(route, params={'kind': 'directory'}).json()['items']) == 1
+    assert client.get(route, params={'limit': 1000}).status_code == 422
+    assert client.get(route, params={'q': ' '.join(map(str, range(13)))}).status_code == 400
+    assert client.get(route, params={'q': '%3'}).json()['items'] == []
+
+
+def test_search_index_refills_past_stale_rows_and_uses_live_metadata(tmp_path: Path):
+    from app.models import IndexedPath, IndexRoot
+
+    app, root, settings = _create_test_app(tmp_path, allow_mutation=False)
+    directory = root / "资料"
+    directory.mkdir()
+    file = directory / "照片.jpg"
+    file.write_bytes(b"new content")
+    changed_to_dir = root / "旧文件"
+    changed_to_dir.mkdir()
+    changed_to_file = root / "旧目录"
+    changed_to_file.touch()
+    settings.quarantine_root.mkdir()
+    hidden = settings.quarantine_root / "照片.jpg"
+    hidden.touch()
+    with app.state.service.SessionLocal() as session:
+        session.add(IndexRoot(root=str(root)))
+        # Newer dead rows fill the initial window, including a formerly valid path of each type.
+        candidates = [(directory, True), (file, False), (changed_to_dir, False), (changed_to_file, True),
+                      (hidden, False), *[(root / f"消失-{i}", False) for i in range(27)]]
+        for path, indexed_dir in candidates:
+            session.add(IndexedPath(root_key=str(root), absolute_path=str(path), relative_path=path.name,
+                                    basename=path.name, stem=path.stem, size=1, is_dir=indexed_dir,
+                                    scan_generation="previous"))
+        session.commit()
+    client = _get_auth_client(app)
+    result = client.get("/api/filesystem/search", params={"limit": 1}).json()
+    assert result == {
+        "items": [
+            {"path": str(directory), "name": directory.name, "type": "directory", "size": None},
+            {"path": str(file), "name": file.name, "type": "file", "size": len(b"new content")},
+        ],
+        "truncated": False,
+    }
+    for kind in ("file", "directory"):
+        assert client.get("/api/filesystem/search", params={"q": "旧", "kind": kind}).json()["items"] == []
+
+
+def test_search_index_bounds_stale_candidate_checks_per_kind(tmp_path: Path, monkeypatch):
+    from app.indexing import search
+    from app.models import IndexedPath, IndexRoot
+
+    app, root, _ = _create_test_app(tmp_path, allow_mutation=False)
+    folder = root / "保留目录"
+    folder.mkdir()
+    with app.state.service.SessionLocal() as session:
+        session.add(IndexRoot(root=str(root)))
+        for i in range(130):
+            path = root / f"消失-{i}" if i else folder
+            session.add(IndexedPath(root_key=str(root), absolute_path=str(path), relative_path=path.name,
+                                    basename=path.name, stem=path.stem, is_dir=path == folder,
+                                    scan_generation="previous"))
+        session.commit()
+    checked = []
+    real_stat = search.checked_entry_stat
+
+    def record_stat(value, *args, **kwargs):
+        checked.append(value)
+        return real_stat(value, *args, **kwargs)
+
+    monkeypatch.setattr(search, "checked_entry_stat", record_stat)
+    client = _get_auth_client(app)
+    for limit, budget in ((1, 32), (24, 96)):
+        checked.clear()
+        result = client.get("/api/filesystem/search", params={"limit": limit}).json()
+        assert result["items"] == [{"path": str(folder), "name": folder.name, "type": "directory", "size": None}]
+        assert result["incomplete"] is True
+        assert result["truncated"] is True
+        assert len(checked) == len(set(checked)) == budget + 1
+
+
+def test_search_hit_visible_among_similar_names(tmp_path: Path):
+    app, root, _ = _create_test_app(tmp_path)
+    for index in range(10):
+        (root / f'{index} photo.jpg ').mkdir()
+    target = root / ' photo.jpg '
+    target.touch()
+    result = _get_auth_client(app).get('/api/filesystem/list', params={
+        'path': str(root), 'directories_only': False, 'search': target.name, 'page_size': 1,
+    }).json()
+    assert result['items'][0]['path'] == str(target)
+
+
+def test_search_file_type_and_name_priority_precede_limit(tmp_path: Path):
+    from app.models import IndexedPath, IndexRoot
+
+    app, root, settings = _create_test_app(tmp_path, allow_mutation=False)
+    gallery = root / '海岸'
+    gallery.mkdir()
+    exact = root / '海岸.JPG'
+    named = root / '海岸随拍.JPG'
+    video = gallery / '延时.MOV'
+    report = gallery / '清单.PDF'
+    archive = gallery / '备份.zip'
+    private = root / 'private'
+    private.mkdir()
+    settings.config_dir = private
+    settings.quarantine_root.mkdir()
+    hidden = [private / '海岸.mov', settings.quarantine_root / '海岸.mov', tmp_path / '海岸.mov']
+    # Newer path-only matches must not exhaust either the returned limit or the NAS stat budget.
+    paths = [exact, root / '海岸.JPG 副本.jpeg', named, video, report, archive, *hidden,
+             *(gallery / f'{i}.JPG' for i in range(124))]
+    with app.state.service.SessionLocal() as session:
+        session.add(IndexRoot(root=str(root)))
+        for path in [gallery, *paths]:
+            if path != gallery:
+                path.write_bytes(b'data')
+            session.add(IndexedPath(root_key=str(root), absolute_path=str(path), relative_path=path.name,
+                                    basename=path.name, stem=path.stem, suffix='' if path == report else path.suffix,
+                                    is_dir=path == gallery, scan_generation='test'))
+        session.commit()
+    client = _get_auth_client(app)
+    route = '/api/filesystem/search'
+    for file_type, target in [('document', report), ('other', archive), ('video', video)]:
+        response = client.get(route, params={'q': '海岸', 'file_type': file_type, 'limit': 1})
+        assert response.status_code == 200
+        assert response.json() == {'items': [{'name': target.name, 'path': str(target), 'type': 'file', 'size': 4}],
+                                   'truncated': False}
+    result = client.get(route, params={'kind': 'file', 'file_type': 'image', 'q': '海岸', 'limit': 1}).json()
+    assert result['items'][0]['name'] == exact.name
+    assert result['truncated']
+    prefix = client.get(route, params={'kind': 'file', 'q': '海岸随', 'limit': 1}).json()
+    assert prefix['items'][0]['name'] == named.name
+    exact_result = client.get(route, params={'kind': 'file', 'q': '海岸.jpg', 'limit': 1}).json()
+    assert exact_result['items'][0]['name'] == exact.name
+    assert client.get(route, params={'file_type': 'unknown'}).status_code == 422
+    assert client.get(route, params={'limit': 25}).status_code == 422
+    assert client.get(route, params={'limit': 24, 'kind': 'file', 'file_type': 'image'}).status_code == 200
+
+
+def test_search_ranked_candidates_have_independent_live_check_budgets(tmp_path: Path, monkeypatch):
+    import app.indexing.search as search
+    from app.models import IndexedPath, IndexRoot
+
+    app, root, _ = _create_test_app(tmp_path, allow_mutation=False)
+    folder = root / '相册'
+    folder.mkdir()
+    with app.state.service.SessionLocal() as session:
+        session.add(IndexRoot(root=str(root)))
+        for i in range(240):
+            path = root / f'相册{i}.jpg' if i else folder
+            session.add(IndexedPath(root_key=str(root), absolute_path=str(path), relative_path=path.name,
+                                    basename=path.name, stem=path.stem, suffix=path.suffix, is_dir=not i,
+                                    scan_generation='test'))
+        session.commit()
+    checks = []
+    original = search.checked_entry_stat
+
+    def check(path, **kwargs):
+        checks.append(path)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(search, 'checked_entry_stat', check)
+    result = _get_auth_client(app).get('/api/filesystem/search', params={'q': '相', 'limit': 24}).json()
+    assert [item['path'] for item in result['items']] == [str(folder)]
+    assert result['incomplete'] and result['truncated']
+    assert len(checks) == len(set(checks)) == 97

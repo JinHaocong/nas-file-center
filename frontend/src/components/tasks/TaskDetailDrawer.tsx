@@ -26,7 +26,7 @@ import { sqliteIdText } from '../../utils/sqliteId';
 import { taskTypeLabel } from '../../utils/taskTypeLabel';
 import { taskSourceLink } from './taskRecordLinks';
 import { getTaskDeleteAvailability } from './task_cleanup';
-import { getReportedTaskSpeed, taskClockLabel } from './task_utils';
+import { getReportedTaskSpeed, taskClockLabel, TASK_STATUS_CONFIG } from './task_utils';
 import type { TaskDetail, TaskId } from '../../types/task';
 
 const LONG_ERROR_THRESHOLD = 240;
@@ -35,6 +35,8 @@ const ERROR_PREVIEW_CHARS = 160;
 interface Props {
   taskId: TaskId | null;
   open: boolean;
+  logsOnly?: boolean;
+  onOpenLogs?: (taskId: TaskId, trigger: HTMLButtonElement) => void;
   listActionPending?: boolean;
   onClose: () => void;
   onViewTask?: (taskId: TaskId) => void;
@@ -130,16 +132,31 @@ function MobileOrganizerReceipt({ task, directory, snapshotInterrupted, onDelete
 }
 
 /** Read task details, with a compact receipt for completed mobile organizer jobs. */
-export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPending, onClose, onViewTask, returnFocusFallback, returnToFiles }) => {
+export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, logsOnly, onOpenLogs, listActionPending, onClose, onViewTask, returnFocusFallback, returnToFiles }) => {
   const { isMobile } = useResponsive();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [openedRecycleReview, setOpenedRecycleReview] = useState<string | null>(null);
   const logs = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const lastTaskId = useRef<TaskId | null>(null);
+  const lastLogsOnly = useRef(false);
+  const wasOpen = useRef(false);
   useLayoutEffect(() => {
-    if (taskId !== null) lastTaskId.current = taskId;
-  }, [taskId]);
+    const transitioning = wasOpen.current && open && lastTaskId.current === taskId;
+    wasOpen.current = open;
+    if (taskId === null) return;
+    // The log reader and inspector share a Radix sheet. Restore focus on in-place transitions too.
+    if (transitioning && lastLogsOnly.current !== Boolean(logsOnly)) {
+      if (logsOnly) content.current?.closest<HTMLElement>('.nfc-paper-log-sheet')?.focus({ preventScroll: true });
+      else {
+        const details = logs.current?.closest('details');
+        if (details) details.open = true;
+        logs.current?.querySelector<HTMLButtonElement>('.nfc-paper-log-launch')?.focus();
+      }
+    }
+    lastTaskId.current = taskId;
+    lastLogsOnly.current = Boolean(logsOnly);
+  }, [taskId, logsOnly, open]);
   // Keep the last details visible during the exit without continuing to poll.
   const visibleTaskId = taskId ?? lastTaskId.current;
   const { data, dataUpdatedAt, isLoading, isError, isRefetchError, error, refetch, fetchStatus } = useQuery({
@@ -149,7 +166,7 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
     refetchInterval: (query) => {
       const status = query.state.data?.status;
       const isActive = status === 'queued' || status === 'running' || status === 'cancel_requested' ||
-        (status === 'paused' && taskRecycleBlocked(readTaskRecycle(query.state.data?.checkpoint)));
+        (status === 'paused' && (logsOnly || taskRecycleBlocked(readTaskRecycle(query.state.data?.checkpoint))));
       return isActive ? 3000 : false;
     },
   });
@@ -197,6 +214,31 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
   const DetailSections = mobileReceipt ? 'details' : 'div';
   const overview = task && <TaskRunOverview key={task.id} task={task}
     open={open} snapshotAt={snapshotInterrupted ? dataUpdatedAt : undefined} />;
+  const taskFeedback = <>
+    {isLoading && <div className="nfc-overlay-loading" role="status">正在加载任务详情…</div>}
+    <TaskConnectionNotice state={connection.state} updatedAt={dataUpdatedAt} detail
+      retrying={connection.retrying} onRetry={connection.retry}
+      returnFocus={() => content.current?.closest('.nfc-task-detail-drawer, .nfc-paper-log-sheet')
+        ?.querySelector<HTMLButtonElement>('button[aria-label="关闭详情抽屉"]') ?? null} />
+    {failed && (
+      <div className="nfc-v2-task-inline-alert" role="alert">
+        <strong>加载任务详情失败</strong>
+        <p>{error instanceof Error ? error.message : '网络请求异常'}</p>
+        <ConsoleButton size="sm" onClick={connection.retry} loading={connection.retrying}>重试</ConsoleButton>
+      </div>
+    )}
+  </>;
+
+  if (taskId === null ? lastLogsOnly.current : logsOnly) return <ConsoleSheet open={open} onClose={onClose} title="实时日志"
+    className="nfc-paper-log-sheet" focusSheetOnOpen returnFocusFallback={returnFocusFallback}
+    description={task ? `${taskTypeLabel(task.job_type)} / #${task.id}` : `任务 #${visibleTaskId}`}
+    titleAside={task && <span className="nfc-paper-log-status" data-status={task.status}>
+      {TASK_STATUS_CONFIG[task.status]?.label ?? task.status}</span>}>
+    {taskFeedback}
+    {task && <div className="nfc-paper-log-view" ref={content}>
+      <TaskLogTable key={task.id} taskId={task.id} status={task.status} timeline />
+    </div>}
+  </ConsoleSheet>;
 
   return (
     <ConsoleSheet open={open} onClose={onClose}
@@ -243,18 +285,7 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
         <><span className="nfc-v2-task-id">#{task.id}</span><StatusBadge status={task.status} /></>
       ) : visibleTaskId ? <span className="nfc-v2-task-id">#{visibleTaskId}</span> : null}
     >
-      {isLoading && <div className="nfc-overlay-loading" role="status">正在加载任务详情…</div>}
-      <TaskConnectionNotice state={connection.state} updatedAt={dataUpdatedAt} detail
-        retrying={connection.retrying} onRetry={connection.retry}
-        returnFocus={() => content.current?.closest('.nfc-task-detail-drawer')
-          ?.querySelector<HTMLButtonElement>('button[aria-label="关闭详情抽屉"]') ?? null} />
-      {failed && (
-        <div className="nfc-v2-task-inline-alert" role="alert">
-          <strong>加载任务详情失败</strong>
-          <p>{error instanceof Error ? error.message : '网络请求异常'}</p>
-          <ConsoleButton size="sm" onClick={connection.retry} loading={connection.retrying}>重试</ConsoleButton>
-        </div>
-      )}
+      {taskFeedback}
       {task && (
         <div ref={content}>
           {mobileReceipt && <MobileOrganizerReceipt task={task}
@@ -361,7 +392,8 @@ export const TaskDetailDrawer: React.FC<Props> = ({ taskId, open, listActionPend
           </section>
 
           <section ref={logs} tabIndex={-1} aria-label="任务日志" className="nfc-overlay-section nfc-overlay-section-flush nfc-task-log-target">
-            <TaskLogTable key={task.id} taskId={task.id} />
+            <TaskLogTable key={task.id} taskId={task.id} status={task.status}
+              onOpenLogs={onOpenLogs && (trigger => onOpenLogs(task.id, trigger))} />
           </section>
             </div>
           </DetailSections>

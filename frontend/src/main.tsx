@@ -89,6 +89,20 @@ import './pages/CloudFiles/pik.css';
 import './pages/CloudFiles/parallel.css';
 import './pages/Settings/pik-settings.css';
 
+import './components/paper/PaperScene.css';
+import './styles/paper.css';
+import './styles/paper-navigation.css';
+import './styles/paper-preferences.css';
+import './styles/paper-tools.css';
+import './styles/paper-files.css';
+import './styles/paper-tasks.css';
+import './styles/paper-media.css';
+import './styles/paper-scans.css';
+import './styles/paper-search.css';
+import './styles/paper-selection.css';
+import './styles/paper-logs.css';
+import './styles/paper-status.css';
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <App demo={isDemo()} />

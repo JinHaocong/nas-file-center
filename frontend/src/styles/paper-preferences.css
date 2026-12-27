@@ -1,0 +1,92 @@
+/* Sign in with the same controls and error handling on both layouts. */
+html[data-paper] .nfc-v2-login-shell.nfc-login-shell {
+  display:flex; flex-direction:column; justify-content:space-between; align-items:center; min-height:100dvh;
+  width:100%; padding:28px 4% 26px; gap:20px; color:var(--paper-ink); background:var(--paper-bg);
+  --nfc-v2-login-canvas:var(--paper-bg); --nfc-v2-login-panel:var(--paper-surface); --nfc-v2-login-line:var(--paper-line);
+  --nfc-v2-login-muted:var(--paper-sub); --nfc-v2-login-ink:var(--paper-ink);
+}
+html[data-paper] .nfc-v2-login-shell .nfc-v2-login-toolbar { width:100%; max-width:none; position:static; }
+html[data-paper] .nfc-v2-login-shell .nfc-login-brand { color:var(--paper-ink); gap:7px; }
+html[data-paper] .nfc-v2-login-shell .nfc-login-theme { border-radius:30px; background:var(--paper-surface); color:var(--paper-ink); border:1px solid var(--paper-line); }
+html[data-paper] .nfc-v2-login-shell .nfc-v2-login-layout {
+  display:grid; width:min(100%,1400px); max-width:none; grid-template-columns:minmax(0,1fr) clamp(390px,33vw,478px);
+  gap:2vw; align-items:center; overflow:visible; border:0; box-shadow:none; background:none;
+}
+html[data-paper] .nfc-login-shell .nfc-v2-login-layout .nfc-login-panel {
+  padding:clamp(32px,3vw,50px); border:1px solid var(--paper-line); background:var(--paper-surface);
+  border-radius:24px; box-shadow:0 6px 46px rgb(20 23 25 / 3%); margin:0;
+}
+html[data-paper] .nfc-v2-login-shell .nfc-v2-login-heading { color:var(--paper-ink); font-size:27px; font-weight:660; margin:0 0 28px; letter-spacing:-.025em; }
+html[data-paper] .nfc-v2-login-shell .nfc-v2-login-form { display:grid; gap:18px; }
+html[data-paper] .nfc-v2-login-shell .nfc-v2-login-field label { font-size:13px; font-weight:520; color:var(--paper-body); }
+html[data-paper] .nfc-v2-login-shell .nfc-v2-login-input-wrap {
+  display:flex; align-items:center; border-radius:12px; border:1px solid var(--paper-line); background:var(--paper-surface); min-height:49px; color:var(--paper-sub);
+}
+html[data-paper] .nfc-v2-login-shell .nfc-v2-login-input-wrap:focus-within { border-color:var(--paper-ink); box-shadow:0 0 0 3px var(--paper-selected); }
+html[data-paper] .nfc-v2-login-shell .nfc-v2-login-input-wrap input { background:none; color:var(--paper-ink); font-size:16px; min-width:0; flex:1; outline:none; }
+html[data-paper] .nfc-v2-login-shell .nfc-login-submit { width:100%; min-height:49px; margin-top:8px; border-radius:12px; font-size:15px; }
+html[data-paper] .nfc-v2-login-shell .nfc-login-footer { margin:0; font:12px/1.5 ui-monospace,monospace; color:var(--paper-muted); }
+html[data-paper] .nfc-settings-page .paper-appearance .nfc-data-panel-body { padding:0 !important; }
+.paper-preference-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); font-size:14px; }
+.paper-preference-grid section { min-width:0; padding:8px clamp(18px,2.1vw,30px) 12px; }
+.paper-preference-grid section + section { border-left:1px solid var(--paper-hair); }
+.paper-setting { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:70px; padding-block:14px; }
+.paper-setting+.paper-setting,.paper-segment+.paper-setting { border-top:1px solid var(--paper-hair); }
+.paper-setting:has(.paper-segment) { flex-wrap:wrap; }
+.paper-setting-label { display:flex; align-items:center; gap:10px; color:var(--paper-body); }
+.paper-setting-label svg { flex:none; stroke-width:1.7; }
+.paper-setting-label strong { display:block; color:var(--paper-ink); font-weight:560; }
+.paper-setting-label small,.paper-reduced { display:block; font-size:12.5px; line-height:1.55; color:var(--paper-sub); margin-top:3px; }
+.paper-segment { display:flex; gap:3px; padding:3px; min-width:0; width:100%; border-radius:12px; background:var(--paper-selected); }
+.paper-segment + .paper-setting { margin-top:16px; }
+.paper-segment > button,.paper-skies button,.paper-switch {
+  display:flex; align-items:center; justify-content:center; color:var(--paper-sub); padding:0; flex:1; background:none; border:0;
+  border-radius:9px; min-width:0; min-height:36px; font-size:13px; font-weight:510; cursor:pointer; transition:background-color .18s, color .18s;
+}
+.paper-segment > button:hover { color:var(--paper-ink); }
+.paper-segment > button[aria-pressed=true] { background:var(--paper-surface); box-shadow:0 1px 4px #0001; color:var(--paper-ink); font-weight:600; }
+.paper-switch { position:relative; border-radius:24px; flex:none; min-height:44px; width:48px; }
+.paper-switch span { display:flex; width:44px; height:26px; padding:3px; align-items:center; background:var(--paper-line); border-radius:22px; transition:background-color .19s; }
+.paper-switch span:before { display:block; content:''; width:20px; height:20px; border-radius:50%; background:var(--paper-surface); box-shadow:0 1px 3px #0002; transition:translate .26s var(--paper-ease); }
+.paper-switch[aria-checked=true] span { background:var(--paper-button); }
+.paper-switch[aria-checked=true] span:before { translate:18px; }
+.paper-intensity { display:grid; align-items:center; gap:9px; grid-template-columns:1fr auto; padding-block:12px; color:var(--paper-body); }
+.paper-intensity input { grid-column:1/-1; padding:0; margin:0; width:100%; min-height:28px; cursor:pointer; }
+.paper-intensity output { font-variant-numeric:tabular-nums; }
+.paper-intensity:has(input:disabled) { opacity:.58; }
+.paper-reduced { display:none; }
+@media(prefers-reduced-motion:reduce) { .paper-reduced { display:block; } }
+.paper-skies { display:flex; gap:12px; margin:0 2px 16px; }
+.paper-skies button { flex-direction:column; gap:7px; font-size:12px; }
+.paper-skies button span { display:grid; position:relative; place-items:center; overflow:hidden; height:58px; width:100%; border:1px solid #8883; border-radius:12px; color:#455b60; background:#f7f5ee; }
+.paper-skies button span:before,.paper-skies button span:after { position:absolute; bottom:-24px; right:-7%; left:-7%; height:40px; background:currentColor; opacity:.18; transform:rotate(8deg); border-radius:50%; content:''; }
+.paper-skies button span:after { bottom:-25px; opacity:.24; transform:rotate(-10deg); }
+.paper-skies button svg { margin-top:-10px; }
+.paper-skies button[aria-pressed=true] { color:var(--paper-ink); font-weight:630; }
+.paper-skies button[aria-pressed=true] span { outline:2px solid var(--paper-ink); outline-offset:2px; }
+.paper-skies [data-sky=day] svg { color:#de5628; }
+.paper-skies [data-sky=dawn] span { color:#40767b; background:linear-gradient(#dbebea,#ffeed4); }
+.paper-skies [data-sky=dusk] span { color:#a34833; background:linear-gradient(#efc3a0,#fae8d9); }
+.paper-skies [data-sky=night] span { color:#f3ece1; background:linear-gradient(#1a212d,#364251); }
+html[data-paper] .paper-appearance .nfc-settings-panel-footer { padding:14px 22px; border-top:1px solid var(--paper-hair); color:var(--paper-sub); }
+@media (max-width:1023px) {
+  .paper-preference-grid { grid-template-columns:minmax(0,1fr); }
+  .paper-preference-grid section + section { border-left:none; border-top:1px solid var(--paper-hair); }
+  .paper-setting { min-height:58px; padding-block:10px; }
+}
+@media (max-width:767px) {
+  html[data-paper] .nfc-login-shell.nfc-v2-login-shell { padding:calc(10px + env(safe-area-inset-top)) 0 calc(20px + env(safe-area-inset-bottom)); gap:12px; overflow-x:clip; }
+  html[data-paper] .nfc-login-shell .nfc-v2-login-toolbar { padding-inline:var(--paper-gutter); }
+  html[data-paper] .nfc-login-shell .nfc-login-brand { gap:4px; }
+  html[data-paper] .nfc-login-brand .nfc-paper-mark { width:28px; }
+  html[data-paper] .nfc-login-shell .nfc-login-brand span { font-size:24px; }
+  html[data-paper] .nfc-v2-login-shell .nfc-v2-login-layout { display:flex; flex-direction:column; gap:5px; align-items:center; width:100%; }
+  html[data-paper] .nfc-login-shell .nfc-v2-login-layout .nfc-login-panel { width:min(86%,360px); padding:0; background:none; border:none; box-shadow:none; }
+  html[data-paper] .nfc-v2-login-shell .nfc-v2-login-heading { text-align:center; font-size:24px; margin:0 0 23px; }
+  html[data-paper] .nfc-v2-login-shell .nfc-v2-login-form { gap:15px; }
+  .paper-preference-grid section { padding:5px 16px 12px; }
+  .paper-skies button span { height:52px; }
+  .paper-intensity { padding:4px 0 0; }
+  .paper-segment button { min-height:38px; }
+  html[data-paper] .paper-appearance .nfc-settings-panel-footer { padding-inline:15px; }
+}

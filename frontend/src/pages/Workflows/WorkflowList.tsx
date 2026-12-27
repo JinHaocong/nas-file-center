@@ -164,7 +164,7 @@ export const WorkflowListPage: React.FC = () => {
   return (
     <div className="nfc-operations-page nfc-workflows-page nfc-v2-workflow-list-page nfc-page-layout-ledger nfc-tool-workspace">
       <PageHeader
-        title="工作流"
+        title="工作流中心"
         description="把常用文件规则保存为工作流，按版本预览和生成计划。"
         actions={
           <ActionBar compact>

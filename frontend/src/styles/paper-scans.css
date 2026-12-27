@@ -1,0 +1,210 @@
+/* Exact scans share the same result strip between the phone list and scan detail. */
+html[data-paper] :is(.nfc-v2-scans-page,.nfc-v2-scan-detail-page,.nfc-advanced-dedupe-page) {
+  --scan-inset:20px;
+  --nfc-w2-surface:var(--paper-surface);
+  --nfc-w2-surface-soft:var(--paper-soft);
+  --nfc-w2-text-subtle:var(--paper-sub);
+}
+html[data-paper] :is(.nfc-scan-detail-page,.nfc-advanced-dedupe-page) .nfc-plan-header-meta {
+  display:flex; flex-wrap:wrap; gap:5px 8px; margin:0; color:var(--paper-sub); font-size:inherit;
+}
+html[data-paper] .nfc-paper-scan-metrics {
+  display:grid; grid-template-columns:1fr 1fr 1.12fr; gap:0; margin:0; padding:16px 0;
+  color:var(--paper-ink); font-variant-numeric:tabular-nums; line-height:1.25;
+}
+.nfc-paper-scan-metrics > div { min-width:0; }
+.nfc-paper-scan-metrics > div + div { border-inline-start:1px solid var(--paper-hair); padding-inline-start:clamp(10px,3.6vw,32px); }
+.nfc-paper-scan-metrics dt { color:var(--paper-sub); font-size:13px; font-weight:450; }
+.nfc-paper-scan-metrics dd { margin:7px 0 0; font-size:25px; font-weight:620; letter-spacing:-.025em; overflow-wrap:anywhere; }
+.nfc-paper-scan-metrics small { margin-left:4px; color:var(--paper-body); font-size:13px; font-weight:500; letter-spacing:0; }
+html[data-paper] .nfc-scan-detail-page .nfc-scan-summary { margin:0; }
+html[data-paper] .nfc-scan-detail-page .nfc-scan-summary > .nfc-data-panel-header { padding:17px var(--scan-inset) !important; }
+html[data-paper] .nfc-scan-detail-page .nfc-scan-summary :is(.nfc-data-panel-title,.nfc-data-panel-description) { overflow-wrap:anywhere; text-wrap:pretty; }
+html[data-paper] .nfc-scan-detail-page .nfc-scan-summary > .nfc-data-panel-body { padding:0 var(--scan-inset) !important; }
+.nfc-paper-scan-info { border-top:1px solid var(--paper-hair); min-width:0; }
+.nfc-paper-scan-info > summary {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  min-height:44px; font-size:13px; font-weight:550; color:var(--paper-sub); list-style:none; cursor:pointer;
+}
+.nfc-paper-scan-info > summary::-webkit-details-marker { display:none; }
+.nfc-paper-scan-info > summary svg,.nfc-scan-detail-page .nfc-v2-group-expand svg { transition:transform .22s var(--paper-ease); }
+.nfc-paper-scan-info[open] > summary svg { transform:rotate(180deg); }
+html[data-paper] .nfc-paper-scan-info .nfc-responsive-descriptions {
+  border:0 !important; box-shadow:none !important; background:transparent !important; border-radius:0 !important; margin:0;
+}
+html[data-paper] .nfc-scan-detail-page .nfc-scan-snapshot-actions { padding:10px 0; margin-top:10px; }
+html[data-paper] .nfc-paper-scan-note {
+  display:flex; align-items:flex-start; gap:6px; margin:0; padding:2px;
+  color:var(--paper-sub); font-size:12.5px; line-height:1.65; text-wrap:pretty;
+}
+.nfc-paper-scan-note > svg { flex:none; margin-top:2px; }
+html[data-paper] :is(.nfc-scan-detail-page,.nfc-advanced-dedupe-page) :is(.nfc-dedupe-location,.nfc-data-panel[id],.nfc-scan-evidence-target) {
+  scroll-margin-top:calc(var(--paper-bar) + 12px);
+}
+
+/* The detailed radio and capability warnings still come from the shared storage panel. */
+html[data-paper] .nfc-advanced-dedupe-page :is(.nfc-v2-identity-panel,.nfc-v2-storage-action) {
+  --nfc-safe-paper:var(--paper-surface); --nfc-safe-surface:var(--paper-soft); --nfc-safe-text:var(--paper-ink);
+  --nfc-safe-muted:var(--paper-sub); --nfc-safe-border:var(--paper-line); --nfc-safe-accent:var(--paper-button);
+  line-height:1.6;
+}
+html[data-paper] .nfc-advanced-dedupe-page .nfc-storage-action-header { display:none; }
+html[data-paper] .nfc-advanced-dedupe-page .nfc-v2-storage-action-options {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px; max-width:520px; margin:0;
+  padding:3px; border:0; border-radius:12px; background:var(--paper-selected);
+}
+html[data-paper] .nfc-advanced-dedupe-page .nfc-v2-storage-action-option {
+  position:relative; gap:0; padding:0 3px; min-width:0; min-height:39px; border-radius:10px; border:1px solid transparent;
+  background:transparent; color:var(--paper-sub); font-size:13px; font-weight:550; overflow-wrap:anywhere;
+  transition:background-color .2s, color .2s, box-shadow .2s;
+}
+.nfc-advanced-dedupe-page .nfc-v2-storage-action-option input { position:absolute; clip-path:inset(50%); width:1px; height:1px; }
+.nfc-advanced-dedupe-page .nfc-v2-storage-action-option:has(input:focus-visible) { outline:2px solid var(--paper-hot); outline-offset:1px; }
+html[data-paper] .nfc-advanced-dedupe-page .nfc-v2-storage-action-option.is-selected {
+  background:var(--paper-surface); color:var(--paper-ink); box-shadow:0 1px 5px #19191518; border-color:var(--paper-hair);
+}
+html[data-paper] .nfc-advanced-dedupe-page .nfc-v2-scorer-editor { gap:14px; }
+html[data-paper] .nfc-advanced-dedupe-page .nfc-v2-scorer-editor > .nfc-v2-scorer-card { border-radius:14px !important; }
+html[data-paper] .nfc-advanced-dedupe-page .nfc-v2-scorer-option { font-size:13px; border-radius:10px; }
+html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-radio-help { font-size:12px; }
+html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-config-note { color:var(--paper-sub); font-size:12.5px; }
+
+@media (min-width:768px) {
+  html[data-paper] :is(.nfc-v2-scan-table,.nfc-v2-groups-table) > thead th {
+    background:var(--paper-soft); font-size:13px; color:var(--paper-sub); font-weight:520; padding:13px 12px;
+  }
+  html[data-paper] .nfc-v2-scans-page .nfc-v2-scan-table { min-width:960px; }
+  html[data-paper] .nfc-v2-scan-table tbody td, html[data-paper] .nfc-v2-groups-table tbody tr:not(.nfc-v2-group-member-row) > td {
+    font-size:14px; font-weight:470; padding:17px 12px;
+  }
+  html[data-paper] .nfc-v2-scan-table :is(th,td):first-child { padding-left:21px; }
+  html[data-paper] .nfc-v2-scan-table :is(th,td):last-child { padding-right:21px; }
+  html[data-paper] .nfc-v2-scan-table thead th:last-child { text-align:center; }
+  html[data-paper] .nfc-v2-scan-table .nfc-v2-scan-name { font-weight:600; font-size:15px; }
+  html[data-paper] .nfc-v2-scan-table .nfc-v2-scan-id { display:inline; margin:0 0 0 7px; font-size:12px; }
+  html[data-paper] .nfc-v2-scan-table .nfc-record-path-hint { margin-left:27px; font-size:12.5px; max-width:min(24ch,20vw); }
+  html[data-paper] .nfc-v2-scan-table tbody td.nfc-v2-scan-date { font-size:13px; color:var(--paper-sub); }
+  html[data-paper] .nfc-v2-scan-table .nfc-kind-badge { font:500 12.5px var(--paper-font); white-space:nowrap; }
+  html[data-paper] .nfc-v2-scan-table .nfc-row-actions { justify-content:center; }
+  html[data-paper] .nfc-v2-scan-table .nfc-console-button, html[data-paper] .nfc-v2-groups-table .nfc-v2-group-expand { font-size:13px; }
+  html[data-paper] .nfc-v2-groups-table .nfc-v2-group-member-table tbody tr > td { padding:10px 12px; font-size:13px; }
+  html[data-paper] .nfc-scan-detail-page .nfc-paper-scan-info .nfc-responsive-descriptions { grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); }
+}
+@media (max-width:767px) {
+  html[data-paper] :is(.nfc-v2-scans-page,.nfc-v2-scan-detail-page,.nfc-advanced-dedupe-page) {
+    --scan-inset:clamp(12px,3.7vw,18px);
+  }
+  html[data-paper] .nfc-studio .nfc-app-main .nfc-workspace-frame .nfc-page-content
+    > :is(.nfc-v2-scans-page,.nfc-v2-scan-detail-page,.nfc-advanced-dedupe-page) > .nfc-page-header:not(:has(.nfc-page-actions)) {
+    margin-bottom:calc(-1 * var(--nfc-workspace-gap)) !important;
+  }
+  html[data-paper] .nfc-studio .nfc-page-content :is(.nfc-v2-scans-page > .nfc-data-panel,.nfc-scan-detail-page .nfc-v2-groups-panel),
+  html[data-paper] .nfc-studio .nfc-page-content :is(.nfc-v2-scans-page,.nfc-v2-groups-panel) :is(.nfc-mobile-record-list,.nfc-data-panel-body) {
+    padding:0 !important; margin:0; border:0 !important; background:transparent !important;
+    border-radius:0 !important; box-shadow:none !important; overflow:visible;
+  }
+  html[data-paper] :is(.nfc-v2-scans-page,.nfc-v2-groups-panel) .nfc-mobile-record-list { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); }
+  html[data-paper] .nfc-v2-scans-page > .nfc-data-panel > .nfc-data-panel-header,
+  html[data-paper] .nfc-v2-groups-panel:has(.nfc-duplicate-group-mobile-card) > .nfc-data-panel-header { display:none; }
+  html[data-paper] :is(.nfc-v2-scans-page,.nfc-v2-groups-panel) .nfc-record-controls {
+    background:transparent; padding:0 0 10px; gap:6px; border:none;
+  }
+  html[data-paper] .nfc-v2-scans-page .nfc-record-segments { flex:auto; justify-content:space-between; background:var(--paper-selected); }
+  html[data-paper] .nfc-v2-scans-page .nfc-record-segments > button { flex:auto; font-size:12.5px; gap:3px; padding-inline:4px; }
+  html[data-paper] .nfc-v2-scans-page .nfc-record-controls-label { display:none; }
+  html[data-paper] .nfc-v2-scans-page .nfc-scan-mobile-card,
+  html[data-paper] .nfc-paper-scan-related > div, html[data-paper] .nfc-v2-scan-detail-page .nfc-duplicate-member-list {
+    display:block; min-width:0; padding:0 var(--scan-inset); margin:0; border:1px solid var(--paper-line);
+    border-radius:var(--paper-radius); background:var(--paper-surface) !important; box-shadow:var(--paper-shadow);
+  }
+  html[data-paper] .nfc-paper-scan-heading {
+    display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:11px; width:100%;
+    min-height:88px; border:none; border-bottom:1px solid var(--paper-hair); padding:14px 0;
+    background:transparent; text-align:left; color:var(--paper-sub); font:inherit; cursor:pointer;
+  }
+  .nfc-paper-scan-covers { width:clamp(48px,16vw,66px); height:54px; display:grid; place-items:center; }
+  html[data-paper] .nfc-paper-scan-covers .nfc-media-thumbnail {
+    grid-area:1 / 1; width:86%; height:84%; aspect-ratio:auto; border:2px solid var(--paper-surface);
+    background:var(--paper-selected); color:var(--paper-sub); border-radius:9px; box-shadow:0 1px 5px #1112; transition:transform .22s var(--paper-ease);
+  }
+  .nfc-paper-scan-covers > :first-child:not(:only-child) { transform:translate(-9%,-7%) rotate(-9deg); }
+  .nfc-paper-scan-covers > :last-child:not(:only-child) { transform:translate(9%,7%) rotate(4deg); }
+  .nfc-paper-scan-covers > .nfc-media-thumbnail:has(img) { z-index:1; }
+  .nfc-paper-scan-heading:active .nfc-paper-scan-covers > :last-child { transform:translate(6%,0); }
+  .nfc-paper-scan-copy { display:grid; gap:6px; min-width:0; font-size:12.5px; line-height:1.45; }
+  .nfc-paper-scan-copy strong { font-size:15.5px; font-weight:620; color:var(--paper-ink); text-wrap:balance; overflow-wrap:anywhere; }
+  .nfc-paper-scan-copy > span { display:flex; align-items:center; gap:5px 8px; flex-wrap:wrap; }
+  .nfc-paper-scan-copy small { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:12px; }
+  html[data-paper] .nfc-paper-scan-copy .nfc-status-badge { background:none; border:none; padding:0; font-size:12px; min-height:0; }
+  .nfc-paper-scan-metrics dt { font-size:12.5px; }
+  .nfc-paper-scan-metrics dd { font-size:clamp(17px,5.55vw,23px); }
+  .nfc-paper-scan-metrics dd[data-digits=many] { font-size:clamp(13px,4vw,18px); }
+  .nfc-paper-scan-metrics small { font-size:12px; }
+  .nfc-paper-scan-actions { display:grid; grid-template-columns:1fr auto; align-items:center; gap:3px; border-top:1px solid var(--paper-hair); padding:3px 0; }
+  .nfc-paper-scan-actions:has(> button + button) { grid-template-columns:1fr 1fr auto; }
+  html[data-paper] .nfc-paper-scan-actions .nfc-console-button { min-height:44px; font-size:13px; padding:4px 6px; gap:5px; }
+  html[data-paper] .nfc-paper-scan-actions > button:nth-child(2) { color:var(--paper-hot); }
+  html[data-paper] .nfc-paper-scan-actions > span button { color:var(--paper-sub); }
+  html[data-paper] .nfc-v2-scans-page > .nfc-console-button-primary { min-height:45px; font-size:14px; width:100%; }
+  html[data-paper] .nfc-v2-scans-page .nfc-paper-scan-tools { display:flex; flex-direction:row; justify-content:center; gap:8px; margin-block:-6px; }
+  html[data-paper] .nfc-paper-scan-tools .nfc-console-button { min-height:44px; width:auto; color:var(--paper-sub); font-size:13px; }
+  .nfc-paper-scan-related h2 { margin:0 4px 10px; font-size:15px; font-weight:600; color:var(--paper-body); }
+  .nfc-paper-scan-related a {
+    display:grid; grid-template-columns:38px minmax(0,1fr) auto; gap:10px; align-items:center; min-height:71px;
+    padding-block:10px; text-decoration:none; font-size:14px; font-weight:600; color:var(--paper-ink);
+  }
+  .nfc-paper-scan-related a + a { border-top:1px solid var(--paper-hair); }
+  .nfc-paper-scan-related a > svg:first-child { width:38px; height:38px; padding:8px; background:var(--paper-soft); border:1px solid var(--paper-hair); border-radius:11px; }
+  .nfc-paper-scan-related a > svg:last-child { color:var(--paper-sub); }
+  .nfc-paper-scan-related a:active { color:var(--paper-hot); }
+  .nfc-paper-scan-related small { display:block; margin-top:4px; color:var(--paper-sub); font-size:12.5px; font-weight:420; }
+
+  /* Show a pair immediately. Opening the evidence reveals every path and the full content hash. */
+  html[data-paper] .nfc-v2-scan-detail-page .nfc-duplicate-group-mobile-card {
+    min-width:0; padding:0; background:none; border:0; box-shadow:none;
+  }
+  .nfc-paper-group-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 0 4px 4px; }
+  .nfc-paper-group-heading strong { font-size:14px; font-weight:590; overflow-wrap:anywhere; }
+  html[data-paper] .nfc-duplicate-group-mobile-card .nfc-v2-group-expand { min-height:44px; font-size:13px; font-weight:550; }
+  html[data-paper] .nfc-duplicate-member-list .nfc-paper-group-member {
+    grid-template-columns:clamp(39px,12vw,50px) minmax(0,1fr) auto; align-items:center; gap:10px;
+    min-width:0; margin:0; padding:14px 0;
+  }
+  .nfc-paper-group-member + .nfc-paper-group-member, .nfc-paper-group-proof { border-top:1px solid var(--paper-hair); }
+  html[data-paper] .nfc-paper-group-member .nfc-media-thumbnail { width:100%; height:40px; border-radius:9px; background:var(--paper-soft); }
+  .nfc-paper-group-member > div { min-width:0; overflow-wrap:anywhere; color:var(--paper-ink); font-size:14px; line-height:1.45; }
+  .nfc-paper-group-member small { display:block; margin-top:5px; color:var(--paper-sub); font-size:12.5px; }
+  .nfc-paper-group-member > span:last-of-type { border-radius:8px; padding:5px 7px; color:var(--paper-sub); background:var(--paper-soft); font-size:12px; }
+  .nfc-paper-member-path { grid-column:1 / -1; }
+  html[data-paper] .nfc-duplicate-member-list .nfc-paper-group-proof { margin:0; padding-block:12px; font-size:12.5px; color:var(--paper-sub); }
+  .nfc-paper-group-proof code { overflow-wrap:anywhere; user-select:all; color:var(--paper-ink); }
+  html[data-paper] .nfc-v2-scan-detail-page .nfc-paper-scan-plans { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  html[data-paper] .nfc-paper-scan-plans .nfc-console-button { min-height:45px; font-size:14px; }
+  .nfc-paper-scan-plans .nfc-console-button-ghost { grid-column:1 / -1; }
+  html[data-paper] .nfc-paper-scan-info .nfc-scan-snapshot-actions { display:flex; flex-wrap:wrap; align-items:stretch; gap:6px; }
+  .nfc-paper-scan-info .nfc-scan-evidence-link { flex-basis:100%; }
+  html[data-paper] .nfc-paper-scan-info .nfc-scan-snapshot-actions button { min-height:44px; font-size:12.5px; padding-inline:8px; }
+
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-record-evidence-navigation { gap:2px; padding:0; border:none; }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-record-evidence-navigation a { min-height:44px; font-weight:520; }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-cockpit { gap:10px; grid-template-columns:minmax(0,1fr); }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-context-rail { position:static; min-width:0; }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-paper-scan-info { padding-inline:5px; }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-strategy-stage { display:grid; gap:16px; grid-template-columns:minmax(0,1fr); }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-strategy-stage > .nfc-data-panel {
+    border:none !important; background:transparent !important; box-shadow:none !important; margin:0; overflow:visible;
+  }
+  html[data-paper] .nfc-studio .nfc-advanced-dedupe-page .nfc-dedupe-strategy-stage .nfc-data-panel > .nfc-data-panel-header {
+    padding:0 4px 10px !important; border:none !important; min-height:0;
+  }
+  html[data-paper] .nfc-studio .nfc-advanced-dedupe-page .nfc-dedupe-strategy-stage .nfc-data-panel > .nfc-data-panel-body { padding:0 !important; }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-v2-storage-action-options { max-width:none; }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-v2-storage-action-option { min-height:42px; font-size:clamp(11.5px,3.25vw,14px); }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-config-actions { display:grid; gap:8px; margin:12px 0 0; padding:0; }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-config-actions .nfc-console-button { width:100%; min-height:45px; font-size:14px; }
+  html[data-paper] .nfc-advanced-dedupe-page .nfc-dedupe-config-note { order:-1; }
+}
+@media (max-width:360px) {
+  .nfc-paper-scan-metrics dt, .nfc-paper-scan-metrics small { font-size:11.5px; }
+  html[data-paper] .nfc-paper-scan-actions .nfc-console-button { gap:4px; padding-inline:3px; font-size:12.5px; }
+}

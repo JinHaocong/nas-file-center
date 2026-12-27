@@ -41,6 +41,7 @@ import { ResponsiveDescriptions } from '../../components/ui/ResponsiveDescriptio
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { CodePath } from '../../components/ui/CodePath';
 import { useAuth } from '../../contexts/AuthContext';
+import { useResponsive } from '../../hooks/useResponsive';
 
 const parentDirectory = (path: string): string => {
   const normalized = path.replace(/\/+$/, '');
@@ -56,6 +57,7 @@ export const AdvancedDedupePage: React.FC = () => {
 
 /** A scan change starts a fresh scoring session and clears its previous preview authority. */
 const ScanDedupeWorkspace: React.FC<{ scanId: string }> = ({ scanId }) => {
+  const { isMobile } = useResponsive();
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
@@ -366,6 +368,23 @@ const ScanDedupeWorkspace: React.FC<{ scanId: string }> = ({ scanId }) => {
       emphasis: true,
     },
   ];
+  const scope = (
+    <DataPanel title="扫描范围" className="nfc-panel-flush">
+      <ResponsiveDescriptions items={scanSummary} />
+      <div className="nfc-root-list">
+        <span className="nfc-root-list-label">扫描根目录</span>
+        <div className="nfc-root-list-values">
+          {scan.roots.map((root, idx) => (
+            <CodePath value={root} key={idx} />
+          ))}
+        </div>
+      </div>
+    </DataPanel>
+  );
+  const back = (
+    <ConsoleButton variant={isMobile ? 'ghost' : 'secondary'} leadingIcon={<ConsoleIcon name="arrow-left" size={16} />}
+      onClick={() => navigate('/scans/' + scanId)}>返回扫描详情</ConsoleButton>
+  );
 
   return (
     <div className="nfc-operations-page nfc-dedupe-stage-stack nfc-advanced-dedupe-page nfc-page-layout-workbench nfc-record-workspace">
@@ -373,22 +392,15 @@ const ScanDedupeWorkspace: React.FC<{ scanId: string }> = ({ scanId }) => {
         title="高级精确去重"
         description={
           <div className="nfc-plan-header-meta">
-            <span className="nfc-mono">Scan #{scanId}</span>
-            <StatusBadge status={scan.status} />
-            <span>只读评分预览 → Draft；Preview 本身不会修改文件系统。</span>
+            <span>扫描 #{scanId} · 只读评分</span>
+            {!isMobile && <StatusBadge status={scan.status} />}
           </div>
         }
-        actions={
-          <ActionBar compact>
-            <ConsoleButton onClick={() => navigate('/scans/' + scanId)}>
-              返回扫描详情
-            </ConsoleButton>
-          </ActionBar>
-        }
+        actions={!isMobile && back}
       />
 
       <nav className="nfc-record-evidence-navigation" aria-label="高级去重配置位置">
-        <a href="#dedupe-settings"><ConsoleIcon name="folder-open" size={15} />扫描范围</a>
+        {!isMobile && <a href="#dedupe-settings"><ConsoleIcon name="folder-open" size={15} />扫描范围</a>}
         <a href="#dedupe-storage"><ConsoleIcon name="archive" size={15} />存储动作</a>
         <a href="#dedupe-strategy"><ConsoleIcon name="list-checks" size={15} />评分与预览</a>
         {previewData && <a href="#dedupe-members"><ConsoleIcon name="search" size={15} />候选文件</a>}
@@ -396,28 +408,17 @@ const ScanDedupeWorkspace: React.FC<{ scanId: string }> = ({ scanId }) => {
 
       <div id="dedupe-settings" tabIndex={-1} className="nfc-dedupe-cockpit nfc-dedupe-location">
         <div className="nfc-dedupe-context-rail">
-          <DataPanel
-        title="扫描上下文"
-        description="高级去重基于此已完成扫描快照进行评分和选择。"
-        className="nfc-panel-flush"
-      >
-        <ResponsiveDescriptions items={scanSummary} />
-        <div className="nfc-root-list">
-          <span className="nfc-root-list-label">扫描根目录</span>
-          <div className="nfc-root-list-values">
-            {scan.roots.map((root, idx) => (
-              <CodePath value={root} key={idx} />
-            ))}
-          </div>
-        </div>
-          </DataPanel>
+          {isMobile ? <details className="nfc-paper-scan-info">
+            <summary>扫描范围 · {scan.roots.length} 个目录<ConsoleIcon name="chevron-down" size={16} /></summary>
+            {scope}
+          </details> : scope}
         </div>
 
         <div className="nfc-dedupe-strategy-stage">
           <DataPanel
             id="dedupe-storage"
             title="存储动作"
-            description="Quarantine 保持默认；Hardlink / Reflink 需要显式选择，且任何动作变化都会使已有 Preview 失效。"
+            description="默认隔离。更改存储动作后，需要重新预览。"
           >
             <DedupeStorageActionPanel
               value={storageAction}
@@ -433,36 +434,37 @@ const ScanDedupeWorkspace: React.FC<{ scanId: string }> = ({ scanId }) => {
           </DataPanel>
 
           <DataPanel
-        id="dedupe-strategy"
-        title="评分策略与偏好配置"
-        description="调整评分策略后，需要重新生成预览。"
-      >
-        <DedupeScorerConfigEditor
-          value={scorerConfig}
-          onChange={handleConfigChange}
-          disabled={previewMutation.isPending || generateMutation.isPending}
-        />
+            id="dedupe-strategy"
+            title="保留偏好"
+            description="调整评分策略后，需要重新生成预览。"
+          >
+            <DedupeScorerConfigEditor
+              value={scorerConfig}
+              onChange={handleConfigChange}
+              disabled={previewMutation.isPending || generateMutation.isPending}
+            />
 
-        <ActionBar className="nfc-dedupe-config-actions">
-          <ActionBar compact>
-            <ConsoleButton variant="primary"
-              leadingIcon={<ConsoleIcon name="zap" size={16} />}
-              onClick={handleRunPreview} loading={previewMutation.isPending}
-              disabled={!validation.valid || generateMutation.isPending}>
-              运行高级预览 (Preview)
-            </ConsoleButton>
-            {isDirty && (
-              <span className="nfc-status-badge nfc-status-warning">
-                <span className="nfc-status-dot" />
-                配置已修改，需重新运行预览
+            <ActionBar className="nfc-dedupe-config-actions">
+              <ActionBar compact>
+                <ConsoleButton variant="primary"
+                  leadingIcon={<ConsoleIcon name="scan-search" size={16} />}
+                  onClick={handleRunPreview} loading={previewMutation.isPending}
+                  disabled={!validation.valid || generateMutation.isPending}>
+                  运行高级预览
+                </ConsoleButton>
+                {previewData && isDirty && (
+                  <span className="nfc-status-badge nfc-status-warning">
+                    <span className="nfc-status-dot" />
+                    配置已修改，需重新运行预览
+                  </span>
+                )}
+              </ActionBar>
+              <span className="nfc-dedupe-config-note">
+                预览只计算评分，不会创建执行计划或修改文件。
               </span>
-            )}
-          </ActionBar>
-          <span className="nfc-dedupe-config-note">
-            服务端只读计算权威预览；不会创建 BatchPlan，也不会修改真实文件。
-          </span>
-        </ActionBar>
+            </ActionBar>
           </DataPanel>
+          {isMobile && back}
         </div>
       </div>
 
@@ -494,8 +496,8 @@ const ScanDedupeWorkspace: React.FC<{ scanId: string }> = ({ scanId }) => {
                 <strong>确认并生成执行计划草案</strong>
                 <span>
                   {isDirty
-                    ? '当前 preview_digest 对应旧配置；必须重新 Preview 后才能生成计划。'
-                    : '提交当前 acceptedPreviewDigest / expected_preview_digest，原子创建 Draft。Draft 之后仍需 Freeze -> Validate -> Execute。'}
+                    ? '配置已修改，请重新运行预览后再生成计划。'
+                    : '系统会核对预览摘要并生成草案。后续仍需冻结、校验和执行（Freeze -> Validate -> Execute）。'}
                 </span>
               </div>
               <ActionBar compact>
@@ -524,8 +526,8 @@ const ScanDedupeWorkspace: React.FC<{ scanId: string }> = ({ scanId }) => {
           <div id="dedupe-members" tabIndex={-1} className="nfc-dedupe-location">
           <DataPanel
             title="候选文件与处置依据"
-            description="每个成员的 KEEP / QUARANTINE / HARDLINK / REFLINK、metadata eligibility 与阻断原因都可追溯解释。"
-            action={<span className="nfc-panel-count">{previewData.total_rows} candidates</span>}
+            description="查看每个文件的保留、隔离或链接决策，以及无法处理的原因。"
+            action={<span className="nfc-panel-count">{previewData.total_rows.toLocaleString()} 个候选文件</span>}
             className="nfc-panel-flush"
             variant="dense"
           >

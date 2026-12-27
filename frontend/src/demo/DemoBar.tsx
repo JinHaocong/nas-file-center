@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 
+import { ShieldCheck } from 'lucide-react';
 import { resetDemo } from '../api/request';
 
 const mediaHref = '/batch?' + new URLSearchParams({ operation: 'media-organize', directory: '/data/摄影素材' });
@@ -52,17 +53,14 @@ export function DemoBar() {
 
   return <>
     <section className="nfc-demo-strip" aria-label="演示模式">
-      <span className="nfc-demo-mark">演示模式</span>
-      <span className="nfc-demo-copy">使用示例文件，操作仅在演示中生效</span>
-      {actions}
       <details ref={mobileMenu} className="nfc-demo-actions-menu" onKeyDown={event => {
         if (event.key !== 'Escape' || !event.currentTarget.open) return;
         event.preventDefault();
         closeMenu();
         event.currentTarget.querySelector('summary')?.focus();
       }}>
-        <summary>演示操作</summary>
-        {actions}
+        <summary className="nfc-header-status-badge is-safe" aria-label="模拟执行，演示操作"><ShieldCheck size={15} />模拟执行</summary>
+        <div className="paper-demo-menu"><strong>演示模式</strong><p>使用示例文件，操作仅在演示中生效</p>{actions}</div>
       </details>
     </section>
     <dialog ref={dialog} className="nfc-demo-confirm" aria-labelledby="nfc-demo-reset-title"

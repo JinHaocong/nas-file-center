@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore, type RefObject } from 'react';
+import { usePaper } from '../contexts/PaperContext';
 import { animate } from 'motion/mini';
 
 const preference = '(prefers-reduced-motion: reduce)';
@@ -13,8 +14,10 @@ function subscribe(onChange: () => void) {
 
 /** Respect OS policy, including while the workspace is open. */
 export function useWorkspaceMotionEnabled(): boolean {
-  return useSyncExternalStore(subscribe, () =>
+  const { motion } = usePaper();
+  const allowed = useSyncExternalStore(subscribe, () =>
     typeof window !== 'undefined' && !window.matchMedia?.(preference).matches, () => false);
+  return allowed && motion !== 'off';
 }
 
 /** Animate route entry while preserving the pane DOM, focus, scroll, and query changes. */

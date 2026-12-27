@@ -1,0 +1,201 @@
+/* Anchoring the floating controls outside the list keeps the final row accessible. */
+.paper-bar-slot{flex:none;height:85px;width:100%;pointer-events:none}
+.paper-bar-slot[data-seat=top]{order:-1}
+.nfc-file-workspace-center:has(.paper-bar-slot[data-seat=top])>.nfc-file-workspace-toolbar{order:-3}
+.nfc-file-workspace-center:has(.paper-bar-slot[data-seat=top])>.paper-file-count{order:-2}
+.paper-dock-target,.nfc-file-check-actions.paper-pick-dock{position:fixed;inset:0 auto auto 0;box-sizing:border-box;will-change:transform;z-index:84}
+.paper-dock-target{background:color-mix(in srgb,var(--paper-hot) 7%,transparent);border:1px dashed color-mix(in srgb,var(--paper-hot) 68%,transparent);border-radius:19px;transition:none;pointer-events:none}
+html[data-paper] footer.nfc-file-check-actions.paper-pick-dock{position:fixed;inset:0 auto auto 0;display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:nowrap;margin:0;padding:9px 10px 9px 7px;font-family:var(--paper-font);color:var(--paper-on-button);background:color-mix(in srgb,var(--paper-button) 94%,transparent);min-height:60px;backdrop-filter:blur(22px) saturate(1.1);border:1px solid #ffffff13;box-shadow:0 11px 25px -8px #16171433,0 2px 4px #1212141a,inset 0 1px 1px #fff1;border-radius:19px;z-index:85;user-select:none;animation:none;visibility:hidden}
+html[data-paper] footer.paper-pick-dock[data-ready]{visibility:visible}
+html[data-paper] footer.paper-pick-dock[data-motion]{transition:box-shadow .24s}
+html[data-paper] footer.paper-pick-dock[data-dragging]{transition:box-shadow .2s;box-shadow:0 18px 32px #18151130,0 3px 10px #10101217}
+html[data-paper] footer.paper-pick-dock :is(button,.paper-rename){display:inline-flex;align-items:center;justify-content:center;flex:none;border:0;gap:7px;min-width:34px;min-height:36px;padding:0 10px;color:inherit;border-radius:11px;background:transparent;font:500 13px/1.25 var(--paper-font);white-space:nowrap;cursor:pointer;transition:background .17s,scale .22s}
+html[data-paper] footer.paper-pick-dock :is(button,.paper-rename):not(:disabled):hover{background:color-mix(in srgb,currentColor 12%,transparent)}
+html[data-paper] footer.paper-pick-dock button:disabled{opacity:.42;cursor:default}
+html[data-paper] footer.paper-pick-dock .paper-bar-grab{width:31px;min-width:28px;min-height:40px;cursor:grab;touch-action:none;padding:0;opacity:.77}
+html[data-paper] footer.paper-pick-dock .paper-bar-grab:active{cursor:grabbing}
+html[data-paper] footer.paper-pick-dock .nfc-selection-review{flex:1;min-width:96px}
+html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger{gap:6px;justify-content:start;text-align:left;padding-inline:4px;max-width:100%;width:100%;overflow:hidden}
+html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger>span{min-width:0;overflow:hidden}
+html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger strong{font-size:14px;font-weight:560}
+html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger small{margin-top:3px;font-size:11px;opacity:.73;overflow:hidden;text-overflow:ellipsis}
+html[data-paper] footer.paper-pick-dock .nfc-file-check-symbol{display:none}
+html[data-paper] footer.paper-pick-dock .paper-separator{height:21px;width:1px;flex:none;background:color-mix(in srgb,currentColor 21%,transparent);margin-inline:4px}
+html[data-paper] footer.paper-pick-dock button.paper-close{padding:0;width:35px}
+html[data-paper] footer.paper-pick-dock button.paper-copy{background:var(--paper-on-button);color:var(--paper-button);font-weight:560;padding-inline:14px}
+html[data-paper] footer.paper-pick-dock button.paper-copy:hover:not(:disabled){background:color-mix(in srgb,var(--paper-on-button) 93%,transparent)}
+html[data-paper] footer.paper-pick-dock .paper-copy[data-copied]{background:#caf2db;color:#213d30}
+html[data-paper] .paper-picked-actions .nfc-file-check-buttons>button{display:flex;justify-content:center;align-items:center;gap:7px;border:1px solid var(--paper-line);background:var(--paper-surface)}
+html[data-paper] .paper-picked-actions .nfc-file-check-buttons>:last-child{background:var(--paper-button);color:var(--paper-on-button);border-color:var(--paper-button)}
+html[data-paper] .paper-picked-actions button:disabled{opacity:.48;cursor:default}
+.paper-copy-note{display:flex;align-items:center;gap:6px;position:absolute;left:50%;translate:-50% 0;bottom:calc(100% + 8px);white-space:nowrap;background:var(--paper-surface);color:var(--paper-ink);border:1px solid var(--paper-hair);box-shadow:0 3px 15px #18171614;font-size:12.5px;font-weight:510;padding:8px 14px;border-radius:24px;animation:paper-rise .27s var(--paper-ease)}
+.paper-copy-note svg{color:var(--paper-safe)}.paper-pick-dock[data-edge=top] .paper-copy-note{bottom:auto;top:calc(100% + 8px)}
+.paper-marquee{position:fixed;pointer-events:none;z-index:78;border:1px solid var(--paper-hot);background:color-mix(in srgb,var(--paper-hot) 10%,transparent);border-radius:6px;box-shadow:inset 0 0 0 1px #fff2}
+.nfc-file-check-list ul{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.nfc-file-check-list ul[data-sweeping]{cursor:crosshair}
+.nfc-file-check-list ul[data-sweeping] .nfc-file-check-row{transition-duration:.06s}
+.paper-sweep-grip{position:absolute;inset:0 auto 0 0;z-index:1;width:45px;touch-action:none;cursor:pointer}
+.nfc-file-check-list[data-grid] .paper-sweep-grip{inset:0 0 auto auto;height:44px}
+html[data-paper] .nfc-file-workspace .nfc-file-check-row input{position:relative;z-index:2;touch-action:none;accent-color:var(--paper-button)}
+html[data-paper] .nfc-file-workspace .nfc-file-check-list[data-grid] .nfc-file-check-row input{position:absolute}
+html[data-paper] .nfc-file-workspace .nfc-file-check-row .nfc-file-check-preview{touch-action:pan-y}
+html[data-paper] .nfc-file-workspace .nfc-file-check-row[data-checked] input{animation:paper-check-in .22s cubic-bezier(.18,.8,.23,1.25)}
+@keyframes paper-check-in{from{scale:.79}70%{scale:1.12}to{scale:1}}
+@keyframes paper-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media(max-width:767px){
+ .paper-bar-slot{height:76px}
+ html[data-paper] footer.nfc-file-check-actions.paper-pick-dock{min-height:57px;border-radius:18px;gap:2px;padding:6px 7px 6px 3px}
+ html[data-paper] footer.paper-pick-dock .paper-separator{display:none}
+ html[data-paper] footer.paper-pick-dock :is(button,.paper-rename){min-width:37px;min-height:40px;padding:0;gap:2px}
+ html[data-paper] footer.paper-pick-dock button.paper-copy{padding:0;width:39px}
+ html[data-paper] footer.paper-pick-dock .paper-close{width:32px;min-width:32px}
+ html[data-paper] footer.paper-pick-dock .paper-bar-grab{width:30px;min-width:27px}
+ html[data-paper] footer.paper-pick-dock .nfc-selection-review{min-width:72px}
+ html[data-paper] footer.paper-pick-dock button:not(.nfc-selection-review-trigger)>span{display:none}
+ html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger strong{font-size:13.5px}
+ html[data-paper] .nfc-file-workspace .nfc-file-check-row input{width:19px;height:19px}
+}
+@media(max-width:360px){
+ html[data-paper] footer.nfc-file-check-actions.paper-pick-dock{gap:1px;padding-inline:4px 6px}
+ html[data-paper] footer.paper-pick-dock :is(button,.paper-rename){min-width:32px}
+ html[data-paper] footer.paper-pick-dock button.paper-bar-grab{width:27px;min-width:27px}
+ html[data-paper] footer.paper-pick-dock button.paper-close{width:32px}
+ html[data-paper] footer.paper-pick-dock .nfc-selection-review{flex:1 1 0;min-width:0}
+ html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger{padding-inline:1px}
+ html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger strong{font-size:13px;text-overflow:ellipsis;overflow:hidden}
+ html[data-paper] footer.paper-pick-dock button.paper-copy{width:36px}
+ html[data-paper] footer.paper-pick-dock .nfc-selection-review-chevron{display:none}
+}
+@media(max-width:1240px) and (min-width:768px){html[data-paper] footer.paper-pick-dock .paper-preview>span{display:none}}
+/* Previous and next use stable keys and the same bounded thumbnail queue as the file list. */
+html[data-paper] .nfc-quicklook-dialog.paper-look .paper-look-pane[data-quick-pane=active]{translate:none;isolation:isolate}
+.paper-reel,.paper-slide{position:absolute;inset:0;pointer-events:none}
+.paper-slide:not([data-frame=current]){opacity:0}
+[data-swiping] [data-quick-pane=active] .paper-reel{transform:translateX(var(--look-offset,0px));will-change:transform}
+:is([data-swiping] [data-quick-pane=active],.paper-reel[data-settling]) .paper-slide[data-frame=previous]{opacity:1;transform:translateX(-100%)}
+:is([data-swiping] [data-quick-pane=active],.paper-reel[data-settling]) .paper-slide[data-frame=next]{opacity:1;transform:translateX(100%)}
+html[data-paper] .paper-look-pane:has(.paper-slide:not([data-frame=current]) .is-unavailable):not(:has([data-frame=current] .is-unavailable)) .nfc-quicklook-unavailable{display:none}
+html[data-paper] .paper-look .paper-slide .nfc-media-thumbnail.is-cover{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;display:grid;place-items:center;margin:0;border:0;aspect-ratio:auto;pointer-events:none}
+@media(max-width:767px) and (orientation:portrait){
+ html[data-paper] .paper-look .nfc-quicklook-heading{padding-top:max(11px,env(safe-area-inset-top));height:69px}
+ html[data-paper] .paper-look .nfc-quicklook-heading:before{content:'';position:absolute;top:5px;left:50%;translate:-50% 0;height:3px;width:37px;background:#ffffff39;border-radius:6px}
+}
+.paper-feedback-note{position:fixed;display:inline-flex;align-items:center;gap:8px;padding:9px 15px;border-radius:20px;max-width:calc(100vw - 18px);font:510 13px/1.45 var(--paper-font);color:var(--paper-on-button);background:var(--paper-button);box-shadow:0 6px 26px #12110e20;pointer-events:none;z-index:3201}
+.paper-feedback-note:before{content:'';height:6px;width:6px;border-radius:50%;background:var(--paper-hot)}
+.paper-spark{display:block;position:fixed;z-index:3200;pointer-events:none;background:var(--paper-hot);border-radius:1px;will-change:transform,opacity}
+.paper-spark:nth-child(3n){background:#eda16c;border-radius:50%}
+.paper-spark:nth-child(5n){background:var(--paper-body)}
+html[data-paper] footer.paper-pick-dock button:focus-visible{outline:2px solid var(--paper-hot);outline-offset:-2px}
+@media(prefers-reduced-motion:reduce){.paper-pick-dock,.paper-pick-dock *,.paper-dock-target,.paper-marquee{transition:none!important;animation:none!important}}
+/* A folder plays only while the pointer rests there. The cover button still owns its whole hit area. */
+.paper-folder-reel{pointer-events:none;position:absolute;inset:23% 0 0;isolation:isolate;z-index:3;border-radius:4px 4px 6px 6px;overflow:hidden}
+.paper-folder-reel[data-large]{inset:0;border-radius:13px}
+.paper-folder-reel .paper-frame{position:absolute;inset:0;opacity:0;transition:opacity .34s ease-out}
+.paper-folder-reel .paper-frame[data-live]:has(img){opacity:1}
+html[data-paper] .nfc-file-workspace .paper-folder-reel .paper-frame .nfc-media-thumbnail:is(.is-cover,.is-small),html[data-paper] .nfc-file-workspace-sheet .paper-folder-reel .paper-frame .nfc-media-thumbnail:is(.is-cover,.is-small){display:block;position:absolute;inset:0;width:100%;height:100%;margin:0;aspect-ratio:auto;border-radius:0;transform:none}
+.paper-folder-reel .paper-dots{position:absolute;z-index:3;display:flex;align-items:center;justify-content:center;gap:2px;bottom:3px;left:50%;translate:-50% 0;background:#15161677;padding:2px 4px;border-radius:12px;backdrop-filter:blur(9px)}
+.paper-folder-reel i{width:3px;height:3px;border-radius:8px;background:#ffffff80;transition:width .22s}
+.paper-folder-reel i[data-live]{width:7px;background:#fff}
+.nfc-file-workspace-entries:not(.is-list) .paper-folder-reel .paper-dots,.paper-folder-reel[data-large] .paper-dots{bottom:10px;padding:4px 7px;gap:4px}
+.nfc-file-workspace-entries:not(.is-list) .paper-folder-reel i,.paper-folder-reel[data-large] i{height:4px;width:4px}
+.nfc-file-workspace-entries:not(.is-list) .paper-folder-reel i[data-live],.paper-folder-reel[data-large] i[data-live]{width:13px}
+html[data-paper] .nfc-file-workspace-detail-cover button.paper-expand{position:absolute;inset:0;width:100%;height:100%;background:none;border:none;backdrop-filter:none;z-index:4;justify-content:flex-end;align-items:flex-end;border-radius:13px;cursor:zoom-in;padding:11px}
+html[data-paper] .nfc-file-workspace-detail-cover button.paper-expand svg{box-sizing:content-box;padding:8px;width:16px;height:16px;color:white;backdrop-filter:blur(6px);background:#17171868;border:1px solid #ffffff29;border-radius:50%}
+html[data-paper] .nfc-file-workspace-detail-cover:not(:has(img)) button.paper-expand{display:none}
+html[data-motion=off] .paper-dock-target,html[data-motion=off] .paper-pick-dock *,html[data-motion=off] .paper-pick-dock{transition:none!important;animation:none!important}
+/* A viewport change must never interpolate the dock between desktop and phone coordinates. */
+html[data-paper] footer.nfc-file-check-actions.paper-pick-dock { transition-property:box-shadow;max-width:calc(100vw - 16px); }
+@media(max-width:767px){
+  html[data-paper] .nfc-file-workspace[data-multi-select]{display:flex;flex-direction:column;height:calc(100dvh - var(--paper-bar) - var(--paper-dock) - 14px);min-height:290px}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .paper-file-count{display:none}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-workspace-list-scroll{overflow-y:auto;min-height:0;scrollbar-width:thin;flex:1 1 auto}
+  html[data-paper][data-density=normal] .nfc-file-workspace[data-multi-select] .nfc-file-check-row{min-height:clamp(58px,calc((100dvh - 383px - env(safe-area-inset-top) - env(safe-area-inset-bottom))/5),81px)}
+}
+
+html[data-paper] footer.paper-pick-dock .paper-rename.nfc-file-check-rename { color:inherit; box-shadow:none; border:0; background:none; padding-inline:6px; }
+html[data-paper] .paper-picked-actions .paper-rename {display:inline-flex; align-items:center; justify-content:center; gap:7px;}
+
+/* The tablet's ordinary, document-sized list becomes a scrollable pane in selection mode. */
+@media (min-width:768px) and (max-width:1199px) {
+  html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-workspace-panes {display:flex}
+}
+
+/* A landscape phone needs file rows between the controls even when the dock sits on top. */
+@media (orientation:landscape) and (min-width:560px) and (max-width:1199px) and (max-height:540px) {
+  html[data-paper] .nfc-file-workspace[data-multi-select] {
+    --paper-cap:42px;
+    --file-head:47px;
+    height:calc(100dvh - var(--paper-bar) - 12px - env(safe-area-inset-bottom));
+    min-height:236px;
+  }
+  html[data-paper] .nfc-file-workspace[data-multi-select] .paper-file-heading {height:var(--paper-cap)}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .paper-file-title > div:first-child {display:none}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-workspace-location-bar {margin:0}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-workspace-toolbar {padding-block:5px}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-check-head {min-height:32px;z-index:4}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-check-list:not([data-grid]) .nfc-file-check-row {min-height:52px;padding-block:4px}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-check-list:not([data-grid]) .paper-file-thumb {width:43px;height:36px}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-workspace-list-scroll {scroll-padding-top:32px}
+  html[data-paper] footer.nfc-file-check-actions.paper-pick-dock {min-height:48px;padding-block:3px;border-radius:15px}
+  .paper-bar-slot {height:60px}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .paper-file-heading .nfc-paper-scene {justify-content:flex-end}
+  html[data-paper] .nfc-file-workspace[data-multi-select] .paper-file-heading .nfc-paper-scene canvas {width:min(100%,233px);right:0}
+}
+
+/* Scope follows the same set of media as the filmstrip and the step controls. */
+.paper-look .paper-look-scope {position:absolute; left:50%; translate:-50% 0; display:flex; align-items:center; isolation:isolate; padding:3px; border:1px solid #ffffff14; border-radius:13px; background:#ffffff09; color:#d6d8da;}
+.paper-look .paper-look-scope:before {content:''; position:absolute; inset:3px 50% 3px 3px; border-radius:10px; background:#ffffff20; box-shadow:0 1px 4px #0001,inset 0 1px 1px #fff1; z-index:-1;}
+.paper-look .paper-look-scope[data-picked]:before {translate:calc(100% + 1px) 0;}
+.paper-look .paper-look-scope button {width:94px; min-height:31px; padding:0; border:0; border-radius:10px; font-weight:510; gap:5px; font-size:13px;}
+.paper-look .paper-look-scope button[aria-pressed=true] {color:white; font-weight:570;}
+.paper-look .paper-look-scope small {font-size:11.5px; font-variant-numeric:tabular-nums; opacity:.79;}
+.paper-look .nfc-quicklook-heading:has(.paper-look-scope) .nfc-quicklook-index {position:static; translate:none; flex:none; white-space:nowrap; font-variant-numeric:tabular-nums;}
+.paper-look .nfc-quicklook-heading:has(.paper-look-scope) .nfc-quicklook-heading-copy {max-width:calc(50% - 174px); min-width:0;}
+@media (min-width:768px) and (max-width:905px){
+ .paper-look .nfc-quicklook-heading:has(.paper-look-scope) {padding-inline:16px; gap:9px;}
+ .paper-look .nfc-quicklook-heading:has(.paper-look-scope) .paper-look-pin kbd {display:none;}
+ .paper-look .paper-look-scope button {width:79px; font-size:12px;}
+}
+@media(max-width:767px) and (orientation:portrait){
+ html[data-paper] .paper-look .nfc-quicklook-heading:has(.paper-look-scope) {height:109px; padding-bottom:50px; position:relative;}
+ .paper-look .nfc-quicklook-heading:has(.paper-look-scope) .nfc-quicklook-heading-copy {max-width:none;}
+ .paper-look .paper-look-scope {bottom:10px;}
+ .paper-look .paper-look-scope button {width:88px; min-height:29px; font-size:12px;}
+}
+@media(max-width:767px) and (orientation:landscape){
+ .paper-look .nfc-quicklook-heading:has(.paper-look-scope) {gap:6px; padding:0 8px;}
+ .paper-look .nfc-quicklook-heading:has(.paper-look-scope) .nfc-quicklook-heading-copy {max-width:none;}
+ .paper-look .paper-look-scope {position:relative; translate:none; left:auto; flex:none;}
+ .paper-look .paper-look-scope button {width:71px; min-height:28px; font-size:11.5px;}
+}
+@media(prefers-reduced-motion:no-preference){html[data-motion=full] .paper-look .paper-look-scope:before {transition:translate .3s cubic-bezier(.22,.85,.21,1.04);}}
+.paper-folder-flight {position:fixed; pointer-events:none; z-index:63; aspect-ratio:1.48; padding:7px; border-radius:19px; display:flex; gap:3px; background:var(--paper-surface); box-shadow:0 12px 35px #1410091c,0 2px 6px #24180d0d;}
+.paper-folder-flight:empty {display:none}
+.paper-folder-flight img {flex:1; width:0; height:100%; object-fit:cover; border-radius:5px}
+.paper-folder-flight img:first-child {border-radius:12px 5px 5px 12px}
+.paper-folder-flight img:last-child {border-radius:5px 12px 12px 5px}
+.paper-folder-flight img:only-child {border-radius:12px}
+html[data-paper] [data-workspace-entry][data-search-hit] {box-shadow:inset 0 0 0 2px var(--paper-hot); border-radius:10px;}
+@media (prefers-reduced-motion:no-preference){
+ html[data-motion=full] [data-workspace-entry][data-search-hit] {animation:paper-found 1.9s ease both;}
+ html[data-motion=full] [data-workspace-entry][data-search-hit] .paper-file-thumb {animation:paper-nod .52s cubic-bezier(.17,.78,.21,1.08); transform-origin:center;}
+ html[data-motion=full] [data-workspace-entry][data-holding] {animation:paper-lift .245s .09s both cubic-bezier(.2,.72,.24,1); position:relative; z-index:3;}
+ html[data-motion=full] [data-workspace-entry][data-lifted] {scale:.98; translate:0 -3px; background:var(--paper-surface); box-shadow:0 7px 19px #130d061f; border-radius:13px;}
+ html[data-motion=full] [data-workspace-entry][data-lifted] .paper-file-thumb {scale:1.06; rotate:-3deg;}
+}
+@keyframes paper-found {0%,65% {background:color-mix(in srgb,var(--paper-hot) 13%,var(--paper-surface));box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--paper-hot) 84%, transparent)}100%{box-shadow:inset 0 0 0 2px transparent}}
+@keyframes paper-nod {0%{scale:.89}55%{scale:1.14}100%{scale:1}}
+@keyframes paper-lift {from{scale:1;translate:none;box-shadow:0 0 0 #0000}to{scale:.98;translate:0 -3px;border-radius:13px;box-shadow:0 7px 19px #130d061f;background:var(--paper-surface)}}
+.paper-flight {position:fixed;pointer-events:none;z-index:3010;object-fit:cover;isolation:isolate;border-radius:9px;box-shadow:0 5px 18px #0e0e1533,0 0 0 2px var(--paper-surface);will-change:transform,opacity}
+@property --pick-angle {syntax:'<angle>'; inherits:false; initial-value:0deg;}
+html[data-paper] footer.paper-pick-dock[data-motion] {transition:box-shadow .24s,--pick-angle .38s cubic-bezier(.2,.85,.27,1.22);transform-origin:12% center}
+html[data-paper] footer.paper-pick-dock[data-dragging][data-motion] {transition:box-shadow .18s,--pick-angle .11s ease-out}
+html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger>.paper-mini-stack {position:relative; display:grid;place-items:center;flex:0 0 31px;height:34px;overflow:visible;}
+html[data-paper] footer.paper-pick-dock .paper-mini-stack .nfc-media-thumbnail {position:absolute;width:25px;height:27px;border-radius:5px;border:1.5px solid #fff;background:var(--paper-surface);color:var(--paper-ink);box-shadow:0 1px 4px #0003;transition:transform .32s var(--paper-ease)}
+.paper-mini-stack .nfc-media-thumbnail:first-child:not(:only-child) {transform:translateX(-3px) rotate(-11deg)}
+.paper-mini-stack .nfc-media-thumbnail:nth-child(2) {transform:translateX(3px) rotate(9deg)}
+@media(max-width:373px){html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger>.paper-mini-stack {display:none}}
+@media(min-width:374px) and (max-width:401px){html[data-paper] footer.paper-pick-dock .nfc-selection-review-chevron {display:none}}
+html[data-paper] footer.paper-pick-dock .nfc-selection-review-trigger strong {overflow:hidden;text-overflow:ellipsis}
+@media(prefers-reduced-motion:no-preference){html[data-motion=full] .paper-picked-stack .nfc-media-thumbnail {transition:transform .35s cubic-bezier(.21,.74,.22,1.04);animation:paper-stack-appear .4s ease both}}
+@keyframes paper-stack-appear {0%{opacity:0;scale:.85}45%{opacity:.25}100%{opacity:1;scale:1}}

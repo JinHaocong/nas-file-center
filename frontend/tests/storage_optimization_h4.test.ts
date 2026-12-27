@@ -2,6 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { decisionFilterOptions } from '../src/components/dedupe/previewTableModel.js';
 import { classifyMemberDecision } from '../src/utils/dedupePreview.js';
 
 const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
@@ -37,8 +38,9 @@ describe('Storage Optimization H4 frontend contract', () => {
     assert.strictEqual(hardlink.label, 'HARDLINK');
     assert.strictEqual(reflink.kind, 'REFLINK');
     assert.strictEqual(reflink.label, 'REFLINK');
-    assert.match(tableSource, /Hardlink 优化/);
-    assert.match(tableSource, /Reflink 优化/);
+    assert.match(tableSource, /decisionFilterOptions\.map/);
+    assert.equal(decisionFilterOptions.find(option => option.value === hardlink.kind)?.label, 'Hardlink 优化');
+    assert.equal(decisionFilterOptions.find(option => option.value === reflink.kind)?.label, 'Reflink 优化');
   });
 
   test('hardlink warning explicitly states shared-inode future write semantics', () => {
@@ -70,7 +72,8 @@ describe('Storage Optimization H4 frontend contract', () => {
     assert.match(typesSource, /storage_metadata_compatible\?:\s*boolean \| null/);
     assert.match(typesSource, /storage_blocking_reason\?:\s*string \| null/);
     assert.match(explainSource, /Preview 只做 metadata eligibility，不执行 filesystem capability probe/);
-    assert.match(tableSource, /record\.storage_blocking_reason/);
+    assert.match(tableSource, /row\.storage_blocking_reason \|\| row\.selection_reason/);
+    assert.match(tableSource, /title=\{reason\(row\)\}[^>]*>\{reason\(row\)\}/);
     assert.match(summarySource, /storage_blocked_count/);
   });
 });

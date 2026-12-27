@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 
+import { PaperMark } from '../../components/paper/PaperMark';
+import { PaperScene } from '../../components/paper/PaperScene';
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 
@@ -11,7 +13,7 @@ import { useTitle } from '../../hooks/useTitle';
 export const LoginPage: React.FC = () => {
   useTitle('用户登录');
   const { login, isAuthenticated } = useAuth();
-  const { mode, setMode } = useTheme();
+  const { mode, setMode, sky, setSky, isDark } = useTheme();
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -47,17 +49,22 @@ export const LoginPage: React.FC = () => {
     <main className="nfc-login-shell nfc-v2-login-shell">
       <header className="nfc-v2-login-toolbar">
         <div className="nfc-login-brand">
-          <span className="nfc-login-brand-mark" aria-hidden="true">
-            <ConsoleIcon name="hard-drive" size={21} />
-          </span>
+          <PaperMark />
           <span>NAS File Center</span>
         </div>
         <div className="nfc-login-theme">
           <ConsoleIcon className="nfc-v2-login-theme-label"
-            name={mode === 'dark' ? 'moon' : mode === 'light' ? 'sun' : 'settings'} size={16} />
-          <select id="nfc-login-theme-select" value={mode}
+            name={isDark ? 'moon' : 'sun'} size={16} />
+          <select id="nfc-login-theme-select" value={sky === 'theme' ? mode : sky}
             aria-label="切换登录页主题"
-            onChange={event => setMode(event.target.value as ThemeMode)}>
+            onChange={event => {
+              if (event.target.value === 'auto') setSky('auto');
+              else setMode(event.target.value as ThemeMode);
+            }}>
+            <option value="auto">跟随时间</option>
+            {sky !== 'auto' && sky !== 'theme' && <option value={sky} disabled>
+              {{ dawn: '晨曦', day: '白昼', dusk: '黄昏', night: '星夜' }[sky]}
+            </option>}
             <option value="light">浅色模式</option>
             <option value="dark">深色模式</option>
             <option value="system">跟随系统</option>
@@ -67,7 +74,7 @@ export const LoginPage: React.FC = () => {
       </header>
 
       <div className="nfc-v2-login-layout">
-        <div className="nfc-login-storage-art" aria-hidden="true" />
+        <PaperScene variant="login" />
         <section className="nfc-login-panel" aria-labelledby="nfc-login-title">
           <h1 id="nfc-login-title" className="nfc-v2-login-heading">登录文件空间</h1>
 
@@ -118,7 +125,7 @@ export const LoginPage: React.FC = () => {
         </section>
       </div>
 
-      <footer className="nfc-login-footer">NAS File Center v2.0.36</footer>
+      <footer className="nfc-login-footer">NAS File Center v3.0.0</footer>
     </main>
   );
 };

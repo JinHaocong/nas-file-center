@@ -15,6 +15,7 @@ interface ReviewProps {
   size: string;
   mobile: boolean;
   onRemove: (file: DirectoryItem) => void;
+  onClear?: () => void;
   receipt?: RemovalReceipt;
   onUndo: (receipt: RemovalReceipt) => void;
   onExpire: (receipt: RemovalReceipt) => void;
@@ -144,7 +145,7 @@ function useRemovalExpiry(receipt: RemovalReceipt | undefined, notice: RefObject
 }
 
 /** Review the same checked files used by Quick Look, copy paths and the rename handoff. */
-export function WorkspaceSelectionReview({ files, mobile, size, onRemove, receipt, onUndo, onExpire, disabled }: ReviewProps) {
+export function WorkspaceSelectionReview({ files, mobile, size, onRemove, onClear, receipt, onUndo, onExpire, disabled }: ReviewProps) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -200,8 +201,10 @@ export function WorkspaceSelectionReview({ files, mobile, size, onRemove, receip
         onUndo(receipt);
       }}>撤销</ConsoleButton>}
   </div>;
+  const clear = files.length > 0 && onClear && <ConsoleButton size="sm" variant="ghost" onClick={() => { close(); onClear(); }}>取消选择</ConsoleButton>;
   const desktopPanel = <section ref={panel} id={id} role="region" aria-label="所选文件" className="nfc-selection-review-panel">
     <header><div><h3>所选文件</h3><small aria-live="polite">{stats}</small></div>
+      {clear}
       <ConsoleButton size="sm" variant="ghost" aria-label="收起所选文件" onClick={close} leadingIcon={<ConsoleIcon name="x" size={16} />} />
     </header>
     <div className="nfc-selection-review-scroll">{tiles}</div>
@@ -221,6 +224,9 @@ export function WorkspaceSelectionReview({ files, mobile, size, onRemove, receip
         trigger.current?.focus({ preventScroll: true });
         setOpen(current => !current);
       }}>
+      {mobile && files.length > 0 && <span className="paper-mini-stack" aria-hidden="true">
+        {files.slice(-3).map(file => <MediaThumbnail key={file.path} path={file.path} kind="file" />)}
+      </span>}
       {!mobile && <span className="nfc-file-check-symbol"><ConsoleIcon name="list-checks" size={16} /></span>}
       <span><strong>{files.length || receipt ? count : '请选择文件'}</strong>{files.length > 0 && <small>{size}</small>}</span>
       {(open || files.length > 0 || receipt) && <ConsoleIcon name="chevron-down" size={14} className="nfc-selection-review-chevron" />}
@@ -228,7 +234,7 @@ export function WorkspaceSelectionReview({ files, mobile, size, onRemove, receip
     {mobile ? <ConsoleSheet open={open} onClose={close} mobileDetents focusSheetOnOpen title="所选文件"
       className="nfc-selection-review-sheet" titleAside={<small aria-live="polite">{stats}</small>}
       returnFocusFallback={() => trigger.current}
-      footer={<>{notice}<strong>{count} · {size}</strong><ConsoleButton ref={done} variant="primary" onClick={close}>完成</ConsoleButton></>}>
+      footer={<>{notice}<strong>{count} · {size}</strong>{clear}<ConsoleButton ref={done} variant="primary" onClick={close}>完成</ConsoleButton></>}>
       {tiles}
     </ConsoleSheet> : open && (typeof document !== 'undefined' && document.body ? createPortal(desktopPanel, trigger.current?.closest('.nfc-studio') ?? document.body) : desktopPanel)}
   </div>;

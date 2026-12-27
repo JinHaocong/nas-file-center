@@ -7,7 +7,6 @@ import { settingsApi, dataLifecycleApi, auditApi, quarantineApi, resourcePolicyA
 import { authApi } from '../../api/auth';
 import { getStructuredApiError } from '../../api/errors';
 import { useAuth } from '../../contexts/AuthContext';
-import { useTheme, type ThemeMode } from '../../contexts/ThemeContext';
 import { useTitle } from '../../hooks/useTitle';
 import { formatDateTime } from '../../utils/format';
 import type { SessionInfo, ResourcePolicy, ResourcePolicyUpdate } from '../../types';
@@ -19,12 +18,13 @@ import {
 import {
   COMMON_TIMEZONES, validateResourcePolicyUpdate, getProfileDisplay,
 } from '../../components/settings/resource_policy';
+import { fileWorkspaceReturn } from '../../components/layout/navItems';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { ZSpaceAuthorization } from '../../components/settings/ZSpaceAuthorization';
 import { DatabaseMaintenance } from '../../components/settings/DatabaseMaintenance';
 import { SettingsGroup, SettingsRow, SettingsStatus } from '../../components/settings/SettingsRows';
 import { DataPanel } from '../../components/ui/DataPanel';
-import { ThumbnailSwitch } from '../../components/ui/MediaThumbnail';
+import { PaperPreferences } from './PaperPreferences';
 import { ActionBar } from '../../components/ui/ActionBar';
 import { ResponsiveDataView } from '../../components/ui/ResponsiveDataView';
 import { CodePath } from '../../components/ui/CodePath';
@@ -61,10 +61,6 @@ type SettingsSectionId = typeof settingsSections[number]['id'];
 const settingsIcons: Record<Exclude<SettingsSectionId, 'sessions'>, ConsoleIconName> = {
   appearance: 'sun', safety: 'shield-check', retention: 'archive', database: 'database', resources: 'sliders', pikpak: 'cloud',
 };
-
-const themeChoices: { mode: ThemeMode; label: string }[] = [
-  { mode: 'light', label: '浅色' }, { mode: 'dark', label: '深色' }, { mode: 'system', label: '系统' },
-];
 
 /** 用易读的浏览器和平台名显示会话，原始标识仍保留在详情中。 */
 function sessionDeviceName(agent: string) {
@@ -151,9 +147,9 @@ export const SettingsPage: React.FC = () => {
   const toast = useConsoleToast();
   const queryClient = useQueryClient();
   const { user } = useAuth();
-  const { mode: themeMode, setMode: setThemeMode } = useTheme();
   const isAdmin = user?.role === 'admin';
-  const { pathname, search, hash } = useLocation();
+  const { pathname, search, hash, state } = useLocation();
+  const returnToFiles = fileWorkspaceReturn(state);
   const navigate = useNavigate();
   const cloud = useQuery({
     queryKey: ['cloud-files', 'configuration'], queryFn: cloudFilesApi.configuration, enabled: isAdmin, retry: false,
@@ -487,8 +483,9 @@ export const SettingsPage: React.FC = () => {
 
   return (
     <div className="nfc-operations-page nfc-settings-page nfc-system-controls-page nfc-page-layout-workbench nfc-v2-settings nfc-tool-workspace nfc-settings-redesign">
-      <PageHeader title="系统设置与安全中心"
-        actions={<ConsoleButton leadingIcon={<ConsoleIcon name="refresh" size={16} />}
+      <PageHeader title={activeSection === 'appearance' ? '场景与动效' : '系统设置与安全中心'}
+        description={activeSection === 'appearance' ? '系统设置 · 界面显示' : undefined}
+        actions={activeSection !== 'appearance' && <ConsoleButton leadingIcon={<ConsoleIcon name="refresh" size={16} />}
           onClick={() => {
             void refetchSettings(); void refetchSessions(); void refetchPolicy();
             void refetchPreview(); void refetchQuarantinePolicy();
@@ -506,29 +503,7 @@ export const SettingsPage: React.FC = () => {
         <SettingsSectionNav sections={visibleSections} active={activeSection} onSelect={selectSection} />
         <div className="nfc-settings-grid" id="nfc-settings-active-panel" key={activeSection}
           role="tabpanel" aria-labelledby={'settings-tab-' + activeSection} tabIndex={0}>
-          {activeSection === 'appearance' && <DataPanel id="appearance" title="界面显示"
-            className="nfc-settings-appearance" description="在当前浏览器保存外观和媒体显示偏好。">
-            <div className="nfc-settings-groups">
-              <SettingsGroup title="外观">
-                <SettingsRow label="主题模式" description="选择浅色、深色或跟随系统。">
-                  <div className="nfc-settings-theme-choices" role="group" aria-label="主题模式">
-                    {themeChoices.map(({ mode, label }) => <button key={mode} type="button" aria-pressed={mode === themeMode}
-                      onClick={() => setThemeMode(mode)}>
-                      <span className={'nfc-settings-theme-example theme-' + mode} aria-hidden="true" />{label}
-                    </button>)}
-                  </div>
-                </SettingsRow>
-              </SettingsGroup>
-              <SettingsGroup title="文件与预览">
-                <SettingsRow label="媒体缩略图" description="应用于文件空间、媒体、目录选择和整理预览。">
-                  <ThumbnailSwitch />
-                </SettingsRow>
-              </SettingsGroup>
-            </div>
-            <div className="nfc-settings-panel-footer">
-              <span className="nfc-settings-footer-message"><ConsoleIcon name="check-circle" size={15} />偏好保存在当前浏览器</span>
-            </div>
-          </DataPanel>}
+          {activeSection === 'appearance' && <PaperPreferences />}
 
           {activeSection === 'safety' && <DataPanel id="safety" title="安全与授权"
             className="nfc-settings-panel-runtime" description="查看文件操作权限、访问范围和极空间授权状态。">
@@ -545,7 +520,9 @@ export const SettingsPage: React.FC = () => {
                   <span title="PROTECT_LAST_FILE">{settings ? settings.protect_last_file ? status('success', '已启用') : status('danger', '未启用') : '—'}</span>
                 </SettingsRow>
               </SettingsGroup>
-              <SettingsGroup title="目录与校验">
+              <SettingsGroup title="目录与校验" action={returnToFiles && <ConsoleButton size="sm" variant="ghost"
+                leadingIcon={<ConsoleIcon name="arrow-left" size={15} />} onClick={() => navigate(returnToFiles, { state: { restoreFileWorkspace: true } })}>
+                返回文件空间</ConsoleButton>}>
                 <SettingsRow label="允许访问目录">
                   <div className="nfc-settings-path-list" title="ALLOWED_ROOTS">{settings?.allowed_roots.map(root => <CodePath key={root} value={root} />)}</div>
                 </SettingsRow>

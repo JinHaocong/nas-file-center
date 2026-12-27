@@ -7,8 +7,8 @@ import tomllib
 from app.main import create_app
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-RELEASE_VERSION = "2.0.36"
-KOMODO_IMAGE_VERSION = "2.0.36"
+RELEASE_VERSION = "3.0.0"
+KOMODO_IMAGE_VERSION = "3.0.0"
 
 
 def test_fastapi_backend_version():
@@ -53,6 +53,11 @@ def test_sidebar_component_version():
         encoding="utf-8"
     )
     assert f"v{RELEASE_VERSION}" in content
+
+
+def test_workspace_navigation_version():
+    navigation = ROOT_DIR / "frontend" / "src" / "components" / "layout" / "WorkspaceNavigation.tsx"
+    assert f"v{RELEASE_VERSION}" in navigation.read_text(encoding="utf-8")
 
 
 def test_compose_yaml_version():

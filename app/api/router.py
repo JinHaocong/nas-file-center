@@ -17,6 +17,7 @@ from app.batch.media_sort import preview_media_sort
 from app.batch.directory_compare import compare_directories, verify_directory_pair
 from app.exceptions import PlanStaleError, RestoreRequiresPlanError
 from app.execution.luolcy_assignment import LUOLCY_ASSIGNMENT_KIND
+from app.indexing.search import SearchFileType, search_index
 from app.filesystem_overview import directory_overview
 from app.filesystem_location import path_formats, resolve_directory
 from app.filters.schema import FilterPreviewRequest, FilterPreviewResponse
@@ -576,10 +577,30 @@ def list_filesystem(
         )
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except UnsafePathError:
+        # Preserve the directory picker's 400 contract without echoing a resolved private path.
+        message = "目录超出允许访问范围"
+        return JSONResponse(status_code=400, content={
+            "detail": message, "error": {"code": "DIRECTORY_OUT_OF_SCOPE", "message": message},
+        }, headers={"Cache-Control": "private, no-store"})
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
+
+
+@router.get("/filesystem/search")
+def search_filesystem_index(request: Request, response: Response, q: str = Query(default="", max_length=180),
+                            kind: Literal["all", "directory", "file"] = "all",
+                            limit: int = Query(default=12, ge=1, le=24),
+                            file_type: SearchFileType = "any"):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return search_index(request.app.state.service.SessionLocal, request.app.state.settings, q, kind, limit, file_type)
+    except ValueError as exc:
+        raise HTTPException(400, "请检查关键词，最多支持 12 个") from exc
+    except OSError as exc:
+        raise HTTPException(503, "暂时无法核对索引路径，请稍后重试") from exc
 
 
 @router.get("/filesystem/resolve-directory")

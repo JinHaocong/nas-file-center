@@ -8,6 +8,7 @@ import stat
 
 from app.batch.file_rename import _DIRECTORY_FLAGS, _open_directory_nofollow
 from app.config import Settings
+from app.path_safety import is_native_recycle_stage
 
 _UNAVAILABLE = frozenset((errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.ELOOP, errno.ENAMETOOLONG))
 
@@ -34,24 +35,24 @@ def _permitted(path: Path, allowed: list[Path], excluded: tuple[Path, ...]) -> b
     return any(path.is_relative_to(root) for root in allowed) and not any(path.is_relative_to(root) for root in excluded)
 
 
-def path_formats(value: str, settings: Settings) -> dict[str, str | None] | None:
-    """Return the literal container path and its most specific configured NAS spelling."""
+def checked_entry_stat(value: str, *, allowed: list[Path], excluded: tuple[Path, ...]) -> os.stat_result | None:
+    """Check a literal entry against the current mounts, without following any path component."""
     if not value.startswith("/") or not _valid_input(value):
         return None
     path = Path(value)
-    if not _permitted(path, settings.allowed_roots, (settings.config_dir.resolve(), settings.quarantine_root.resolve())):
+    if is_native_recycle_stage(path) or not _permitted(path, allowed, excluded):
         return None
     # Resolve metadata relative to the checked parent. Never follow a link or open the file's contents.
     try:
         parent = _open_directory_nofollow(path.parent)
         try:
             name = path.name or "."
-            mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
-            directory = stat.S_ISDIR(mode)
-            if directory:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
                 os.close(os.open(name, _DIRECTORY_FLAGS, dir_fd=parent))
-            elif not stat.S_ISREG(mode) or value.endswith("/"):
+            elif not stat.S_ISREG(info.st_mode) or value.endswith("/"):
                 return None
+            return info
         finally:
             os.close(parent)
     except OSError as exc:
@@ -59,9 +60,17 @@ def path_formats(value: str, settings: Settings) -> dict[str, str | None] | None
             return None
         raise
 
+
+def path_formats(value: str, settings: Settings) -> dict[str, str | None] | None:
+    """Return the literal container path and its most specific configured NAS spelling."""
+    info = checked_entry_stat(value, allowed=settings.allowed_roots,
+                              excluded=(settings.config_dir.resolve(), settings.quarantine_root.resolve()))
+    if info is None:
+        return None
+    path = Path(value)
     # If aliases share a root, max() keeps the first one in configuration order.
     mounts = ((alias, Path(root)) for alias, root in settings.directory_mount_aliases.items())
-    folder = path if directory else path.parent
+    folder = path if stat.S_ISDIR(info.st_mode) else path.parent
     match = max((mount for mount in mounts if folder.is_relative_to(mount[1])),
                 key=lambda mount: len(mount[1].parts), default=None)
     nas_path = "/".join((match[0], *path.relative_to(match[1]).parts)) if match else None

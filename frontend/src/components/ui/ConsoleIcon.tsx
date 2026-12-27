@@ -1,11 +1,11 @@
 import React from 'react';
 import {
   Activity, Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bell, CalendarDays, Check,
-  CircleCheck, Cloud, Copy, ChevronDown, ChevronLeft, ChevronRight, Clock3, Database, Ellipsis,
+  CircleCheck, Cloud, Copy, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Database, Ellipsis,
   FileCheck2, FileSearch, FileText, Folder, FolderOpen, Folders,
   GitCompareArrows, HardDrive, History, Image, ImageOff, Info, Layers3, LayoutDashboard, Link2, ListChecks,
   LockKeyhole, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, PanelRight, Pencil, Play, Plus, RefreshCw,
-  Search, Settings, ShieldCheck, SlidersHorizontal, Star, Sun, Trash2,
+  ScanSearch, Search, Settings, ShieldCheck, SlidersHorizontal, Star, Sun, Trash2,
   Terminal, UserRound, Wifi, WifiOff, Workflow, X, Zap,
 } from 'lucide-react';
 import type { LucideIcon, LucideProps } from 'lucide-react';
@@ -23,6 +23,7 @@ const icons = {
   check: Check,
   'check-circle': CircleCheck,
   copy: Copy,
+  'chevron-up': ChevronUp,
   'chevron-down': ChevronDown,
   'chevron-left': ChevronLeft,
   'chevron-right': ChevronRight,
@@ -57,6 +58,7 @@ const icons = {
   play: Play,
   plus: Plus,
   refresh: RefreshCw,
+  'scan-search': ScanSearch,
   search: Search,
   settings: Settings,
   'shield-check': ShieldCheck,

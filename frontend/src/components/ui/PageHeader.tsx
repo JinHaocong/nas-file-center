@@ -1,4 +1,5 @@
 import React from 'react';
+import { PaperScene } from '../paper/PaperScene';
 
 interface PageHeaderProps {
   title: string;
@@ -14,7 +15,8 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   className = '',
 }) => (
   <header className={`nfc-page-header ${className}`.trim()}>
-    <div className="nfc-page-header-copy">
+    <div className="nfc-page-header-copy" data-long-title={title.length >= 6 || undefined}>
+      <PaperScene />
       <h1 className="nfc-page-title">{title}</h1>
       {description && <div className="nfc-page-description">{description}</div>}
     </div>

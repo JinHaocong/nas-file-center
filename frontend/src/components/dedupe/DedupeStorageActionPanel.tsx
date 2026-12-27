@@ -74,7 +74,9 @@ export const DedupeStorageActionPanel: React.FC<Props> = ({
             <input type="radio" name={instanceId + '-storage-action'} value={action}
               checked={value === action} disabled={disabled || (action !== 'quarantine' && !isAdmin)}
               onChange={() => chooseAction(action)} />
-            <span>{action === 'quarantine' ? 'Quarantine' : action === 'hardlink' ? 'Hardlink' : 'Reflink'}</span>
+            <span title={action === 'quarantine' ? 'Quarantine' : action === 'hardlink' ? 'Hardlink' : 'Reflink'}>
+              {action === 'quarantine' ? '隔离' : action === 'hardlink' ? '硬链接' : '写时复制'}
+            </span>
           </label>
         ))}
       </fieldset>

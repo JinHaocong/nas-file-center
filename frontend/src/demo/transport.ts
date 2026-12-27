@@ -1,5 +1,9 @@
 import coast from './images/coast.jpg';
 import woods from './images/woods.jpg';
+import city from './images/city.jpg';
+import alpine from './images/alpine.jpg';
+import valley from './images/valley.jpg';
+import lake from './images/lake.jpg';
 import { demoAlbumPreview, demoBrowse } from './browse';
 import {
   batchResults, conflictFolder, entries, ids, library, mediaFolder, photoConflict, photoLibrary,
@@ -7,8 +11,19 @@ import {
 } from './fixtures';
 import { cleanupMediaTasks, mediaDedupeRequest, mediaTasks, resetMediaDedupe } from './mediaDedupe';
 import { resetDemo as resetSession, saveDemo, session } from './session';
+import { demoTaskLogs } from './taskLogs';
+import { indexFileType } from '../api/filesystem';
+
+// The public preview keeps folder choices local, just like its job receipts.
+const favorites = new Map([[photoLibrary, { id: '1', path: photoLibrary, label: '摄影素材', exists: true }]]);
+let favoriteSequence = 1;
+let recent = [workflowFolder, mediaFolder];
 
 export function resetDemo() {
+  favorites.clear();
+  favorites.set(photoLibrary, { id: '1', path: photoLibrary, label: '摄影素材', exists: true });
+  favoriteSequence = 1;
+  recent = [workflowFolder, mediaFolder];
   resetSession();
   resetMediaDedupe();
 }
@@ -65,17 +80,32 @@ function taskRows() {
   return rows;
 }
 
+function sampleImage(path: string, side: string | null): [string, number, number] {
+  if (side === 'target' || path === photoConflict.target || path.endsWith('IMG_8202.jpg')) return [woods, 900, 1350];
+  if (side === 'source' || path === conflictFolder || path === photoConflict.source || path.endsWith('/DSC_0172.jpg')) return [lake, 1080, 720];
+  if (path.includes('/城市夜景') || path.endsWith('/家庭影片')) return [city, 1080, 721];
+  if (path.includes('/相册备份') || path.endsWith('/DSC_0193.jpg')) return [alpine, 1080, 721];
+  if (path.startsWith(workflowFolder)) return [valley, 1080, 643];
+  return [coast, 900, 583];
+}
+
+function directorySummary(path: string) {
+  const unit = previewUnits.find(item => item.unit === path);
+  if (unit && unit.total_bytes != null) return { images: unit.totals.P, videos: unit.totals.V,
+    files: unit.totals.P + unit.totals.V + unit.totals.Other, total_bytes: unit.total_bytes };
+  return path === workflowFolder ? { images: 3, videos: 0, files: 3, total_bytes: 11_850_000 } : undefined;
+}
+
 /** Serve approved sample files from the demo bundle, never from the API URL. */
 async function picture(url: URL, signal?: AbortSignal | null) {
   const path = url.searchParams.get('path') ?? '';
   if (path && (!inScope(path, library) || ['/data/项目资料', '/data/下载归档'].includes(path))) return notFound();
   if (!path && (url.searchParams.get('unit') !== conflictFolder || !session.batchStart)) return notFound();
-  const alternate = path.endsWith('/001.jpg') || path.includes('相册备份') || path.includes('城市夜景') ||
-    path.endsWith('IMG_8202.jpg') || url.searchParams.get('side') === 'target';
-  const asset = await fetch(alternate ? woods : coast, { signal });
+  const [src, width, height] = sampleImage(path, url.searchParams.get('side'));
+  const asset = await fetch(src, { signal });
   if (!asset.ok) return notFound();
   return new Response(await asset.blob(), { headers: {
-    'content-type': 'image/jpeg', 'x-image-width': '900', 'x-image-height': alternate ? '1350' : '583', 'x-image-format': 'JPEG',
+    'content-type': 'image/jpeg', 'x-image-width': String(width), 'x-image-height': String(height), 'x-image-format': 'JPEG',
   } });
 }
 
@@ -160,11 +190,39 @@ function read(url: URL, signal?: AbortSignal | null): Response | Promise<Respons
     safe_mode: false, protect_last_file: true, quarantine_root: '/demo-quarantine', verification_hash: 'sha256', fclones_binary: 'fclones' });
   if (path === '/api/media/thumbnail' || path === `${batchPath}/conflict/image`) return picture(url, signal);
   const selected = url.searchParams.get('path') || library;
+  if (path === '/api/filesystem/search') {
+    const terms = (url.searchParams.get('q') || '').toLowerCase().split(/\s+/u).filter(Boolean);
+    const kind = url.searchParams.get('kind');
+    const type = url.searchParams.get('file_type');
+    const limit = parseInt(url.searchParams.get('limit') || '12', 10);
+    if (limit > 24 || limit < 1) return Response.json({ detail: '搜索条数无效' }, { status: 422 });
+    const pending = [library];
+    const matches: ReturnType<typeof entries> = [];
+    for (const directory of pending) {
+      for (const item of entries(directory, organized(), session.workflowStart)) {
+        if (item.type === 'directory') pending.push(item.path);
+        if (type && type !== 'any' && kind !== 'directory' && (item.type !== 'file' || indexFileType(item.name) !== type)) continue;
+        if ((kind === 'all' || kind === item.type) && terms.every(word => item.path.toLowerCase().includes(word))) {
+          matches.push(item);
+        }
+      }
+    }
+    const needle = terms.join(' ');
+    const score = (name: string) => name.toLowerCase() === needle ? 3
+      : name.toLowerCase().replace(/\.[^.]+$/u, '') === needle ? 2
+        : terms.every(word => name.toLowerCase().includes(word)) ? 1 : 0;
+    matches.sort((a, b) => score(b.name) - score(a.name));
+    const items = ['directory', 'file'].flatMap(type => matches.filter(item => item.type === type).slice(0, limit));
+    return reply({ items, truncated: items.length < matches.length });
+  }
   if (path === '/api/filesystem/list') {
     if (!inScope(selected, library)) return notFound();
     const search = url.searchParams.get('search')?.toLowerCase() ?? '';
     const onlyDirs = url.searchParams.get('directories_only') === 'true';
     const files = entries(selected, organized(), session.workflowStart);
+    if (!onlyDirs && selected === photoLibrary) {
+      for (const file of files) if (file.type === 'directory') file.overview = directorySummary(file.path);
+    }
     if (onlyDirs && selected === library) {
       for (const name of ['Download', 'Else']) {
         files.push({ name, path: library + '/' + name, type: 'directory', mtime_ns: Date.parse(timestamp) * 1e6 });
@@ -178,12 +236,10 @@ function read(url: URL, signal?: AbortSignal | null): Response | Promise<Respons
   if (path === '/api/filesystem/resolve-directory') return reply({ matches: inScope(selected, library)
     ? [{ path: selected, root: library, alias: null }] : [] });
   if (path === '/api/filesystem/path-formats') return reply({ container_path: selected, nas_path: `演示存储${selected.slice(library.length)}` });
-  if (path === '/api/filesystem/directory-overview') return reply({ overview: selected === workflowFolder
-    ? { images: 3, videos: 0, files: 3, total_bytes: 11_850_000 }
-    : selected === mediaFolder ? { images: 3, videos: 2, files: 5, total_bytes: 112_530_000 } : null });
+  if (path === '/api/filesystem/directory-overview') return reply({ overview: directorySummary(selected) ?? null });
   if (path === '/api/filesystem/directory-recent-task') return reply({ task: null });
-  if (path === '/api/filesystem/favorites') return reply({ items: [{ id: '1', path: photoLibrary, label: '摄影素材', exists: true }] });
-  if (path === '/api/filesystem/recent') return reply({ items: [{ path: workflowFolder, exists: true }, { path: mediaFolder, exists: true }] });
+  if (path === '/api/filesystem/favorites') return reply({ items: Array.from(favorites.values()) });
+  if (path === '/api/filesystem/recent') return reply({ items: recent.slice(0, parseInt(url.searchParams.get('limit') ?? '20', 10)).map(path => ({ path, exists: true })) });
   if (path === '/api/tasks/worker') return reply({ status: 'online', worker_id: 'demo-worker', started_at: timestamp,
     heartbeat_at: new Date().toISOString(), heartbeat_age_seconds: 0 });
   if (path.startsWith('/api/tasks')) {
@@ -194,6 +250,13 @@ function read(url: URL, signal?: AbortSignal | null): Response | Promise<Respons
       const search = url.searchParams.get('q')?.toLowerCase() ?? '';
       return reply(paginate(url, rows.filter(row => (!status || row.status === status) && (!kind || row.job_type === kind)
         && JSON.stringify(row).toLowerCase().includes(search))));
+    }
+    const logId = /^\/api\/tasks\/(\d+)\/logs$/.exec(path)?.[1];
+    if (logId) {
+      const record = rows.find(row => row.id === logId);
+      if (!record) return notFound();
+      const level = url.searchParams.get('level');
+      return reply(paginate(url, demoTaskLogs(record).filter(event => !level || event.level === level)));
     }
     const id = /^\/api\/tasks\/(\d+)$/.exec(path)?.[1];
     if (id) { const record = rows.find(row => row.id === id); return record ? reply(record) : notFound(); }
@@ -227,6 +290,12 @@ function write(url: URL, init: RequestInit) {
     clear_media_cache: url.searchParams.get('clear_media_cache') === 'true',
     clear_media_ignores: url.searchParams.get('clear_media_ignores') === 'true',
   }) ?? unavailable();
+  if (init.method === 'DELETE' && path.startsWith('/api/filesystem/favorites/')) {
+    const item = Array.from(favorites.values()).find(favorite => favorite.id === path.split('/').pop());
+    if (!item) return notFound();
+    favorites.delete(item.path);
+    return reply({ status: 'deleted', deleted_id: item.id });
+  }
   if (init.method !== 'POST') return unavailable();
   const body: Record<string, unknown> = typeof init.body === 'string' ? JSON.parse(init.body) : {};
   if (path === '/api/tasks/clear-history') {
@@ -240,7 +309,19 @@ function write(url: URL, init: RequestInit) {
       clear_media_ignores: body.clear_media_ignores === true,
     }) ?? unavailable();
   }
-  if (path === '/api/filesystem/recent') return read(url);
+  if (path === '/api/filesystem/favorites' && typeof body.path === 'string' && inScope(body.path, library)) {
+    const item = favorites.get(body.path) ?? { id: String(++favoriteSequence), path: body.path,
+      label: body.path.split('/').pop() || body.path, exists: true };
+    favorites.set(item.path, item);
+    return reply(item);
+  }
+  if (path === '/api/filesystem/recent') {
+    if (Array.isArray(body.paths)) {
+      const added = body.paths.filter((value): value is string => typeof value === 'string' && inScope(value, library));
+      recent = [...new Set([...added, ...recent])].slice(0, 20);
+    }
+    return read(url);
+  }
   if (path.startsWith(`${workflowPath}/`)) return workflowWrite(path, body);
   if (path === `${organizer}/previews` && typeof body.selection === 'string' && inScope(body.selection, library)) {
     if (session.batchStart && body.selection !== session.previewScope) return Response.json({ detail: '重置演示后可重新选择整理范围。' }, { status: 409 });

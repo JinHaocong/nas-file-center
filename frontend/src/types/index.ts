@@ -232,12 +232,21 @@ export interface OrganizerProposal {
   changed: boolean;
 }
 
+export interface DirectoryOverview {
+  images: number;
+  videos: number;
+  files: number;
+  total_bytes: number;
+}
+
 export interface DirectoryItem {
   name: string;
   path: string;
   type: 'directory' | 'file' | 'symlink';
   size?: number | null;
   mtime_ns?: number;
+  /** Optional, only when the listing already knows the directory totals. */
+  overview?: DirectoryOverview | null;
 }
 
 export interface DirectoryListResponse {

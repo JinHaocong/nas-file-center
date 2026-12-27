@@ -116,8 +116,8 @@ class ApiClient {
     }
   }
 
-  public get<T>(url: string): Promise<T> {
-    return this.request<T>(url, { method: 'GET' });
+  public get<T>(url: string, signal?: AbortSignal): Promise<T> {
+    return this.request<T>(url, { method: 'GET', signal });
   }
 
   public post<T>(url: string, body?: any): Promise<T> {

@@ -15,6 +15,9 @@ const owned = readdirSync(root)
   .map(name => 'console-v2:' + name);
 for (const name of [
   'workspace.css', 'file-workspace.css', 'workspace-quicklook.css', 'records-workspaces.css', 'tool-workspaces.css',
+  'paper.css', 'paper-navigation.css', 'paper-preferences.css', 'paper-tools.css',
+  'paper-files.css', 'paper-media.css', 'paper-scans.css', 'paper-tasks.css',
+  'paper-search.css', 'paper-selection.css', 'paper-logs.css', 'paper-status.css',
   'component-details.css', 'overlay-forms.css', 'overlay-maintenance.css', 'overlay-reading.css',
 ]) {
   owned.push('workspace:' + name);

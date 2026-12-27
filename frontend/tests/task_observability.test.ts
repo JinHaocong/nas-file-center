@@ -17,6 +17,7 @@ import {
   formatElapsed,
   formatHeartbeatAge,
 } from '../src/utils/format';
+import { toConfirm, mergeOutcomes, resultSignal, taskOutcome, type QueueOutcome } from '../src/utils/taskReceipts';
 import { taskSourceLink } from '../src/components/tasks/taskRecordLinks';
 
 test('a completed cloud copy opens verification with its exact source and destination', () => {
@@ -521,5 +522,43 @@ describe('Task and scan record navigation', () => {
     } finally {
       api.get = originalGet;
     }
+  });
+});
+
+describe('task notifications for concurrent queue updates', () => {
+  const progress = { current: 1, total: 2, message: null, percent: 50 };
+  const tasks = ['9007199254740992', '9007199254740993', '9007199254740994'].map(id => ({
+    id, job_type: 'cloud-copy', status: 'running' as const, progress,
+  }));
+  const receipt = (id: string, attention: boolean): QueueOutcome => ({
+    id, attention, title: id, href: `/tasks?task=${id}`, detail: id, label: '查看任务',
+  });
+  test('verifies every missing ID even when a busy queue truncates the active list', () => {
+    assert.deepEqual(toConfirm(tasks, { items: [tasks[0]], total: 21 }), tasks.slice(1));
+    assert.deepEqual(toConfirm(tasks, { items: [tasks[0]], total: 1 }), tasks.slice(1));
+    assert.deepEqual(toConfirm(tasks, { items: [], total: 0 }), tasks);
+  });
+  test('a late success neither replaces nor reorders unresolved issues, and reports replace their own ID', () => {
+    const [a, b, c] = tasks;
+    const prior = [receipt(a.id, true), receipt(b.id, true)];
+    const group = mergeOutcomes(prior, [receipt(c.id, false)]);
+    assert.deepEqual(group, [...prior, receipt(c.id, false)]);
+    assert.equal(resultSignal(group, [receipt(c.id, false)], true), undefined);
+    assert.equal(resultSignal(group, prior, false), 'conflict');
+    assert.equal(resultSignal([], [receipt(c.id, false)], true), 'success');
+    assert.deepEqual(mergeOutcomes(group, [receipt(a.id, false)]).map(row => row.id), [b.id, a.id, c.id]);
+    const long = mergeOutcomes(group, Array.from({ length: 24 }, (_, i) => receipt(String(i + 10), false)));
+    assert.equal(long.length, 20);
+    assert.deepEqual(long.slice(0, 2), prior);
+  });
+  test('requires a matching terminal result and preserves the complete task ID in its destination', () => {
+    const [task, other] = tasks;
+    assert.equal(taskOutcome(task.id, task), undefined);
+    assert.equal(taskOutcome(task.id, { ...other, status: 'completed' }), undefined);
+    assert.equal(taskOutcome(task.id, { ...task, status: 'failed' })?.attention, true);
+    assert.equal(taskOutcome(task.id, { ...task, status: 'cancelled' })?.attention, true);
+    const success = taskOutcome(task.id, { ...task, status: 'completed' });
+    assert.equal(success?.attention, false);
+    assert.equal(success?.href, `/tasks?task=${task.id}`);
   });
 });

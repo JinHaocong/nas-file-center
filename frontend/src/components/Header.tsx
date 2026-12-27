@@ -8,10 +8,15 @@ import { WorkerStatusBadge } from './WorkerStatusBadge';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import { ConsoleIcon } from './ui/ConsoleIcon';
 import { WorkflowRunActivityButton } from './workflows/WorkflowRunActivityButton';
-import { navLabel } from './layout/navItems';
+import { consoleNavGroups, currentDestination, navLabel } from './layout/navItems';
+import { PaperMark } from './paper/PaperMark';
+import { usePaper } from '../contexts/PaperContext';
+import { DemoBar } from '../demo/DemoBar';
 
 interface Props {
   isMobile: boolean;
+  compact?: boolean;
+  onToggleCompact?: () => void;
   navigationOpen: boolean;
   onOpenNavigation: React.MouseEventHandler<HTMLButtonElement>;
 }
@@ -24,11 +29,31 @@ function dismissMenu(menu: HTMLDetailsElement | null, restoreFocus = false) {
 }
 
 /** Keep location, search, session controls and live safety indicators in the top row. */
-export const Header: React.FC<Props> = ({ isMobile, navigationOpen, onOpenNavigation }) => {
+export const Header: React.FC<Props> = ({ isMobile, navigationOpen, onOpenNavigation, compact, onToggleCompact }) => {
   const { user, logout } = useAuth();
   const demo = isDemo();
-  const { mode, setMode } = useTheme();
+  const { mode: themeMode, setMode, isDark, sky } = useTheme();
+  const mode = sky === 'theme' ? themeMode : isDark ? 'dark' : 'light';
+  const { autoHide } = usePaper();
   const location = useLocation();
+  const current = currentDestination(location.pathname, location.search);
+  const section = consoleNavGroups.find(group => group.items.some(item => item.path === current));
+  const [pinned, setPinned] = useState('');
+  useEffect(() => {
+    if (!isMobile || !autoHide) { setPinned(''); return; }
+    const pane = document.getElementById('main-content');
+    const update = () => {
+      const collapsed = Math.max(pane?.scrollTop ?? 0, window.scrollY) > 80;
+      setPinned(collapsed ? pane?.querySelector('h1')?.textContent?.trim() || navLabel(location.pathname, location.search) : '');
+    };
+    update();
+    window.addEventListener('scroll', update, { passive: true });
+    pane?.addEventListener('scroll', update, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', update);
+      pane?.removeEventListener('scroll', update);
+    };
+  }, [autoHide, isMobile, location]);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const header = useRef<HTMLElement>(null);
 
@@ -64,29 +89,36 @@ export const Header: React.FC<Props> = ({ isMobile, navigationOpen, onOpenNaviga
   return <>
     <header className="nfc-header nfc-v2-header" ref={header}>
       <div className="nfc-header-left nfc-v2-header-left">
-        <Link className="nfc-studio-brand" to="/dashboard" aria-label="NAS File Center 文件空间">
-          <span className="nfc-studio-mark"><ConsoleIcon name="hard-drive" size={18} /></span>
-          <strong>NAS File Center</strong>
-        </Link>
+        {pinned ? <button type="button" className="paper-pinned-title" onClick={() => {
+          window.scrollTo({ top: 0 });
+          document.getElementById('main-content')?.scrollTo({ top: 0 });
+        }} aria-label={pinned + '，返回顶部'}><span>{pinned}</span><ConsoleIcon name="chevron-up" size={14} /></button> :
+          <Link className="nfc-studio-brand" to="/dashboard" aria-label="NAS File Center 文件空间">
+            <PaperMark /><strong>NAS File Center</strong>
+          </Link>}
+        {onToggleCompact && <button type="button" className="paper-toggle-rail" aria-label={compact ? '展开主导航' : '收起主导航'}
+          aria-controls="nfc-workspace-navigation-links" aria-expanded={!compact} onClick={onToggleCompact}>
+          <ConsoleIcon name={compact ? 'panel-left-open' : 'panel-left-close'} size={19} />
+        </button>}
         <div className="nfc-v2-breadcrumb">
-          <ConsoleIcon name="chevron-right" size={13} />
+          <span>{section?.label ?? '我的文件'}</span><i aria-hidden="true">/</i>
           <strong>{navLabel(location.pathname, location.search)}</strong>
         </div>
       </div>
       <div className="nfc-header-command-cluster">
         {!isMobile && <WorkflowRunActivityButton />}
         <div className="nfc-header-status" aria-label="系统安全与任务状态">
-          {demo ? <span className="nfc-header-status-badge is-safe" title="操作仅影响当前演示">模拟执行</span>
+          {demo ? <DemoBar />
             : <SafeModeBadge />}
           <WorkerStatusBadge isMobile={isMobile} blocked={navigationOpen} />
         </div>
         <button type="button" className="nfc-v2-icon-button nfc-header-nav-toggle" onClick={onOpenNavigation}
-          aria-label="打开导航菜单" aria-haspopup="dialog" aria-expanded={navigationOpen} aria-keyshortcuts="Control+K Meta+K" title="所有工具">
-          <ConsoleIcon name="search" size={16} /><span>查找工具</span><kbd aria-hidden="true">{typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
+          aria-label={isMobile ? '打开导航菜单' : '搜索文件与工具'} aria-haspopup="dialog" aria-expanded={navigationOpen} aria-keyshortcuts="Control+K Meta+K" title={isMobile ? '所有工具' : '全局搜索'}>
+          <ConsoleIcon name={isMobile ? 'menu' : 'search'} size={isMobile ? 21 : 16} /><span>搜索文件与工具</span><kbd aria-hidden="true">{typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
         </button>
         <details className="nfc-v2-dropdown">
           <summary className="nfc-v2-icon-button" aria-label="切换界面主题" title="切换主题">
-            <ConsoleIcon name={mode === 'dark' ? 'moon' : 'sun'} size={17} />
+            <ConsoleIcon name={isDark ? 'moon' : 'sun'} size={17} />
           </summary>
           <div className="nfc-v2-menu">
             {([['light', '浅色模式', 'sun'], ['dark', '深色模式', 'moon'],
@@ -98,6 +130,8 @@ export const Header: React.FC<Props> = ({ isMobile, navigationOpen, onOpenNaviga
                 <ConsoleIcon name={icon} size={16} />{label}
                 {mode === key && <ConsoleIcon className="nfc-v2-selected-check" name="check" size={15} />}
               </button>)}
+            <Link to="/settings#appearance" onClick={event => dismissMenu(event.currentTarget.closest('details'))}>
+              <ConsoleIcon name="settings" size={16} />场景与动效</Link>
           </div>
         </details>
         <details className="nfc-v2-dropdown nfc-v2-user-dropdown">

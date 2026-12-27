@@ -10,6 +10,7 @@ import { ConsoleSheet } from '../src/components/ui/ConsoleSheet';
 import { MediaThumbnail } from '../src/components/ui/MediaThumbnail';
 import { useMobileSheetDetents } from '../src/components/ui/useMobileSheetDetents';
 import { DashboardPage } from '../src/pages/Dashboard';
+import { useQuickLookSwipe } from '../src/pages/Dashboard/useQuickLookSwipe';
 import { WorkspaceEntries } from '../src/pages/Dashboard/WorkspaceEntries';
 import { WorkspaceQuickLook } from '../src/pages/Dashboard/WorkspaceQuickLook';
 
@@ -766,6 +767,24 @@ test('picks made in quick look join the file list selection and survive closing 
   assert.deepEqual(selectedPaths(), [photos[1].path]);
   act(() => view.root.findByProps({ type: 'button', 'aria-label': '快速查看所选文件' }).props.onClick());
   assert.equal(viewer().path, photos[1].path, 'resume at a checked media file on this page');
+  assert.equal(viewer().pickedOnly, true);
+  assert.deepEqual(viewer().entries, [photos[1]]);
+  act(() => viewer().onScope(false));
+  assert.deepEqual(viewer().entries, photos);
+  act(() => viewer().onSelect(photos[2]));
+  act(() => viewer().onTogglePick(photos[2]));
+  act(() => viewer().onScope(true));
+  assert.deepEqual(viewer().entries, photos.slice(1));
+  assert.equal(viewer().path, photos[2].path);
+  // A refreshed list can supply a different object for the same literal path.
+  act(() => viewer().onTogglePick({ ...photos[2] }));
+  assert.equal(viewer().path, photos[1].path);
+  assert.deepEqual(viewer().entries, [photos[1]]);
+  act(() => viewer().onTogglePick({ ...photos[1] }));
+  assert.equal(viewer().pickedOnly, false, 'empty selections stay in the viewer on the same image');
+  assert.equal(viewer().path, photos[1].path);
+  assert.deepEqual(viewer().entries, photos);
+  assert.equal(viewer().pickedCount, 0);
 });
 
 test('checked files survive pagination and an explicit rename return, and a changed type drops out on refresh', async t => {
@@ -807,6 +826,13 @@ test('checked files survive pagination and an explicit rename return, and a chan
   await waitForRenderedFile(view, second.name);
   act(() => check(second));
   const rename = () => view.root.findByProps({ to: '/rename?mode=selected' });
+  assert.deepEqual(rename().props.state.workspaceRename.paths, [first.path, second.path]);
+  const viewer = () => view.root.findByType(WorkspaceQuickLook).props;
+  act(() => view.root.findByProps({ type: 'button', 'aria-label': '快速查看所选文件' }).props.onClick());
+  assert.deepEqual(viewer().entries, [second], 'only verified media from the current page enters quick look');
+  assert.equal(viewer().pickedCount, 1);
+  assert.equal(viewer().pickedFiles.size, 2, 'the bulk action selection retains other pages');
+  act(() => viewer().onClose());
   assert.deepEqual(rename().props.state.workspaceRename.paths, [first.path, second.path]);
   const click = (href: string) => view.root.findByProps({ href }).props.onClick({ button: 0, defaultPrevented: false, preventDefault() {} });
   act(() => click('/rename?mode=selected'));
@@ -912,4 +938,160 @@ test('sibling navigation stays inside the nearest allowed root and keeps generic
   act(() => options[0].props.onClick());
   await waitForRenderedFile(view, '海岸.jpg');
   assert.equal(view.root.findByType('h1').children[0], '海边 & 旅行 ');
+});
+
+test('global search locates an exact off-page file, then removes cached rows on explicit access denial', async t => {
+  const file = { name: ' 沿岸 #42 & 夕阳.jpg ', path: album + '/ 沿岸 #42 & 夕阳.jpg ', type: 'file' as const };
+  const reads: (string | undefined)[] = [];
+  let denied = false;
+  t.mock.method(filesystemApi, 'listDirectory', async (_path?: string, _only?: boolean, _page?: number, _size?: number, search?: string) => {
+    reads.push(search);
+    if (denied) throw { status: 400, detail: { error: { code: 'DIRECTORY_OUT_OF_SCOPE', message: '无权访问' } } };
+    return { path: album, items: search === file.name ? [file] : [], page: 1, page_size: 50,
+      total: search ? 1 : 62, has_more: !search, allowed_roots: [root] };
+  });
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  t.mock.method(filesystemApi, 'listRecent', async () => ({ items: [] }));
+  t.mock.method(filesystemApi, 'directoryOverview', async () => ({ overview: null }));
+  t.mock.method(filesystemApi, 'directoryRecentTask', async () => ({ task: null }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 1440 }) });
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    query.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  const search = '?' + new URLSearchParams({ directory: album, selected: file.path });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={[{ pathname: '/dashboard', search, state: { fromIndexSearch: true } }]}>
+      <QueryClientProvider client={query}><DashboardPage /></QueryClientProvider>
+    </MemoryRouter>);
+  });
+  await waitForRenderedFile(view, '文件详情');
+  assert.ok(reads.includes(file.name));
+  assert.ok(view.root.findAllByType('h2').some(node => node.children.includes(file.name)));
+  denied = true;
+  await act(async () => { await query.invalidateQueries({ queryKey: ['filesystem', 'workspace'] }); await settle(); });
+  assert.equal(view.root.findAllByProps({ 'data-workspace-entry': file.path }).length, 0);
+  assert.equal(view.root.findAllByType('h2').some(node => node.children.includes(file.name)), false);
+  assert.ok(view.root.findByProps({ to: '/settings#safety' }));
+});
+
+test('quick look resists the first edge, zooms at the tapped point and keeps the scale on rotation', t => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { querySelector: () => null } });
+  const values = new Map<string, string>();
+  const motions: number[] = [];
+  const steps: number[] = [];
+  const track = {
+    dataset: {},
+    animate: (_frames: unknown, { duration }: { duration: number }) => {
+      motions.push(duration);
+      return { cancel() {}, finished: Promise.resolve() };
+    },
+  };
+  const surface = {
+    style: {
+      getPropertyValue: (key: string) => values.get(key),
+      setProperty: (key: string, value: string) => values.set(key, value),
+      removeProperty: (key: string) => values.delete(key),
+    },
+    dataset: {}, setPointerCapture() {}, closest: () => ({ style: {} }),
+    querySelector: () => track, querySelectorAll: () => [track],
+  };
+  const pane = { dataset: { quickPane: 'active' }, getBoundingClientRect: () => ({ width: 400, height: 500, left: 0, top: 0 }) };
+  function Viewer({ path, motion = true }: { path: string; motion?: boolean }) {
+    const swipe = useQuickLookSwipe({ path, reference: '/pinned.jpg', motion, previous: false, next: true,
+      onStep: direction => steps.push(direction), onDismiss: () => assert.fail('unexpected dismissal') });
+    return <div ref={swipe.surface} data-percent={swipe.percent} {...swipe.handlers} />;
+  }
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  act(() => { view = TestRenderer.create(<Viewer path="/first.jpg" />, { createNodeMock: () => surface }); });
+  const node = () => view.root.findByType('div').props;
+  const pointer = (kind: 'Down' | 'Move' | 'Up', clientX: number) => act(() => {
+    node()['onPointer' + kind]({ type: 'pointer' + kind.toLowerCase(), currentTarget: surface,
+      target: { closest: () => pane }, pointerId: 1, button: 0, clientX, clientY: 250 });
+  });
+  pointer('Down', 20);
+  pointer('Move', 390);
+  const edgeOffset = parseFloat(values.get('--look-offset')!);
+  assert.ok(edgeOffset > 0 && edgeOffset < 54);
+  pointer('Up', 390);
+  assert.equal(values.has('--look-offset'), false);
+  assert.equal(motions.length, 1, 'edge drag springs back without changing the current photo');
+  assert.deepEqual(steps, []);
+  function doubleTap() {
+    for (let i = 0; i < 2; i++) { pointer('Down', 100); pointer('Up', 100); }
+  }
+  doubleTap();
+  assert.equal(node()['data-percent'], 200);
+  assert.equal(values.get('--look-transform'), 'translate(25%, 0%) scale(2)');
+  act(() => { window.dispatchEvent(new Event('resize')); });
+  act(() => view.update(<Viewer path="/second.jpg" />));
+  assert.equal(node()['data-percent'], 200, 'rotation and browsing while pinned retain synchronized zoom');
+  doubleTap();
+  assert.equal(node()['data-percent'], 100);
+  act(() => view.update(<Viewer path="/second.jpg" motion={false} />));
+  const count = motions.length;
+  pointer('Down', 290);
+  pointer('Move', 140);
+  pointer('Up', 140);
+  assert.deepEqual(steps, [1]);
+  assert.equal(motions.length, count, 'reduced motion still allows navigation');
+});
+
+test('access revocation clears a highlighted search result, its viewer and its bulk actions', async t => {
+  const photo = { name: '海边 & 旅行.jpg', path: `${root}/海边 & 旅行.jpg`, type: 'file' as const };
+  let denied = false;
+  t.mock.method(filesystemApi, 'listDirectory', async () => {
+    if (denied) throw { status: 403, detail: '无权访问' };
+    return { path: root, items: [photo], page: 1, page_size: 50, total: 1, has_more: false, allowed_roots: [root] };
+  });
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), { innerWidth: 1440 }) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    client.clear();
+    Reflect.deleteProperty(globalThis, 'document');
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  const row = { dataset: { workspaceEntry: photo.path, searchHit: undefined as string | undefined }, focus() {}, scrollIntoView() {} };
+  const search = '?' + new URLSearchParams({ directory: root, selected: photo.path });
+  await act(async () => {
+    view = TestRenderer.create(<MemoryRouter initialEntries={[{ pathname: '/dashboard', search, state: { fromIndexSearch: true } }]}>
+      <QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>
+    </MemoryRouter>, { createNodeMock: element => element.props['data-workspace-entry'] === photo.path ? row : null });
+    await settle();
+  });
+  await waitForRenderedFile(view, photo.name);
+  await act(settle);
+  assert.equal(row.dataset.searchHit, 'true');
+  const viewer = () => view.root.findByType(WorkspaceQuickLook).props;
+  act(() => view.root.findByProps({ 'data-workspace-entry': photo.path }).props.onDoubleClick({}));
+  act(() => viewer().onTogglePick(photo));
+  assert.equal(row.dataset.searchHit, undefined, 'leaving the original list clears the highlight');
+  assert.equal(viewer().path, photo.path);
+  assert.equal(viewer().pickedFiles.size, 1);
+  denied = true;
+  await act(async () => { await client.invalidateQueries({ queryKey: ['filesystem', 'workspace'] }); await settle(); });
+  assert.equal(viewer().path, null);
+  assert.deepEqual(viewer().entries, []);
+  assert.equal(viewer().pickedFiles, null);
+  assert.equal(view.root.findAllByProps({ to: '/rename?mode=selected' }).length, 0);
+  assert.ok(view.root.findByProps({ to: '/settings#safety' }));
 });

@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
+import { feedbackNote } from './workspaceFeedback';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { filesystemApi } from '../../api/filesystem';
 import { getStructuredApiError } from '../../api/errors';
@@ -70,7 +71,9 @@ export function WorkspaceCopyPath({ path, account }: { path: string; account: Us
       writer: readClipboardWriter(() => navigator.clipboard),
       fallback: value => copyUsingSelection(value, region.current ?? undefined),
     });
-    if (ticket === attempt.current) setFeedback({ action, text, ok: copied === 'copied' });
+    if (ticket !== attempt.current) return;
+    setFeedback({ action, text, ok: copied === 'copied' });
+    if (copied === 'copied') feedbackNote(region.current, action === 'nas' ? '已复制 NAS 路径' : '已复制容器路径');
   }
 
   /** Use native tab order and support moving between the two rows with arrow keys. */

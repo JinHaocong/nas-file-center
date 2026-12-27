@@ -98,7 +98,7 @@ export function StorageScene({ onReady, pointerArea }: StorageSceneProps) {
 
     /** Follow the surrounding workspace while staying neutral at the card center. */
     function tilt(event: PointerEvent) {
-      if (event.pointerType === 'touch') return;
+      if (event.pointerType === 'touch' && !host?.hasAttribute('data-interactive')) return;
       const card = host!.getBoundingClientRect();
       const bounds = area.getBoundingClientRect();
       if (!card.width || !card.height || !bounds.width || !bounds.height) return;
@@ -131,6 +131,7 @@ export function StorageScene({ onReady, pointerArea }: StorageSceneProps) {
     else window.addEventListener('resize', resize);
     area.addEventListener('pointermove', tilt, { passive: true });
     area.addEventListener('pointerleave', reset);
+    area.addEventListener('pointerup', reset);
     area.addEventListener('pointercancel', reset);
     window.addEventListener('blur', reset);
     canvas.addEventListener('webglcontextlost', showFallback);
@@ -143,6 +144,7 @@ export function StorageScene({ onReady, pointerArea }: StorageSceneProps) {
       if (pending) cancelAnimationFrame(pending);
       area.removeEventListener('pointermove', tilt);
       area.removeEventListener('pointerleave', reset);
+      area.removeEventListener('pointerup', reset);
       area.removeEventListener('pointercancel', reset);
       window.removeEventListener('blur', reset);
       canvas.removeEventListener('webglcontextlost', showFallback);

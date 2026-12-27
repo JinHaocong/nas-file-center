@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
 import { DirectoryPicker } from '../../components/DirectoryPicker';
@@ -117,7 +117,7 @@ function isActive(status?: TaskStatus): boolean {
 }
 
 /** Switch between the two organizers without mixing their saved task links. */
-export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader: ReactNode }) {
+export function MediaOrganizerBatchEditor({ workspaceHeader, workspaceActions }: { workspaceHeader: ReactNode; workspaceActions: ReactNode }) {
   const [params, setParams] = useSearchParams();
   const { state: routeState } = useLocation();
   const album = params.get('mode') === 'album';
@@ -128,7 +128,7 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
     setParams(current => {
       const query = new URLSearchParams(current);
       for (const key of ['preview', 'batch', 'execution', 'compare_batch', 'previous_rescan',
-        'view', 'result', 'result_date', 'album_preview', 'album_batch']) query.delete(key);
+        'view', 'result', 'result_date', 'preview_filter', 'album_preview', 'album_batch']) query.delete(key);
       query.set('operation', 'media-organize');
       if (next) query.set('mode', 'album');
       else query.delete('mode');
@@ -137,15 +137,16 @@ export function MediaOrganizerBatchEditor({ workspaceHeader }: { workspaceHeader
   }
 
   return album ? <AlbumOrganizerEditor workspaceHeader={workspaceHeader} onChangeMode={changeMode} />
-    : <OrdinaryMediaOrganizer workspaceHeader={workspaceHeader} onChangeMode={changeMode} />;
+    : <OrdinaryMediaOrganizer workspaceActions={workspaceActions} onChangeMode={changeMode} />;
 }
 
 /** Select an organizing scope, review its preview, then submit the entire scope once. */
-function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
-  workspaceHeader: ReactNode; onChangeMode: (album: boolean) => void;
+function OrdinaryMediaOrganizer({ workspaceActions, onChangeMode }: {
+  workspaceActions: ReactNode; onChangeMode: (album: boolean) => void;
 }) {
   const [params, setParams] = useSearchParams();
   const { state: routeState } = useLocation();
+  const queryClient = useQueryClient();
   const savedPreviewId = organizerJobId(params, 'preview');
   const batchId = organizerJobId(params, 'batch');
   const compareBatchId = organizerJobId(params, 'compare_batch');
@@ -211,7 +212,9 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
   // The batch determines whether its historical preview can still be read.
   const previewId = batchId && !showingAcceptedConfirmation && (!result || result.report_cleanup_status)
     ? null : savedPreviewId ?? result?.preview_job_id ?? null;
-  const filter = previewFilter && previewFilter.job === previewId ? previewFilter.value : 'all';
+  const linkedConflict = !batchId && Boolean(savedPreviewId) && params.get('preview_filter') === 'blocked';
+  const filter: MediaPreviewFilter = linkedConflict ? 'blocked'
+    : previewFilter && previewFilter.job === previewId ? previewFilter.value : 'all';
   const previewQuery = useQuery({
     queryKey: ['mediaOrganizerPreview', previewId, previewPage.page, previewPage.size, filter],
     queryFn: () => mediaOrganizerBatchApi.getPreview(previewId!, previewPage.page, previewPage.size, filter),
@@ -292,6 +295,7 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
       const next = new URLSearchParams(current);
       next.set('operation', 'media-organize');
       next.delete('execution');
+      next.delete('preview_filter');
       next.delete('directory');
       next.delete('preview');
       next.delete('batch');
@@ -341,7 +345,9 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
     const receipt = await mediaOrganizerBatchApi.startPreview(path);
     if (signal.aborted) return;
     setPreviewPage({ page: 1, size: 25 });
-    watchedScan.current = receipt.job_id;
+    // The queue keeps following the accepted job if the user leaves this page.
+    queryClient.setQueryData(['organizerQueueWatch'], { id: receipt.job_id, kind: 'preview', submittedAt: Date.now() });
+    watchedScan.current = isActive(receipt.status) ? receipt.job_id : null;
     setPreviewFilter(undefined);
     setInspectedUnit(null);
     setDetails(null);
@@ -385,6 +391,7 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
     void runAction('confirm', '无法开始整理', async signal => {
       const receipt = await mediaOrganizerBatchApi.startBatch(previewId);
       if (signal.aborted) return;
+      queryClient.setQueryData(['organizerQueueWatch'], { id: receipt.job_id, kind: 'batch', submittedAt: Date.now() });
       setConfirmation({ ...confirmation, receipt: { jobId: receipt.job_id, status: receipt.status } });
       showJobs(previewId, receipt.job_id);
     });
@@ -478,6 +485,11 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
     setDetails(null);
     setInspectedUnit(null);
     setPreviewFilter({ job: previewId, value: nextFilter });
+    if (linkedConflict) setParams(current => {
+      const next = new URLSearchParams(current);
+      next.delete('preview_filter');
+      return next;
+    }, { replace: true, state: routeState });
     setPreviewPage(previous => ({ ...previous, page: 1 }));
   }
 
@@ -513,14 +525,17 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
         {comparing && <StatusBadge status="completed" label="复扫完成" />}
         {(comparing || !result?.report_cleanup_status) && <ConsoleButton variant="secondary" size="sm" disabled={busy}
           leadingIcon={<ConsoleIcon name="refresh" size={16} />} onClick={rescanResult}>重新扫描</ConsoleButton>}
-      </>} /> : workspaceHeader}
+      </>} /> : <PageHeader title="智能媒体整理" description={<span className="nfc-paper-scope-path" title={selection}>
+        <ConsoleIcon name="folder-open" size={16} /><span>{selection || '选择目录以预览整理方案'}</span>
+      </span>} />}
       {!showingFinishedResult && !comparing && <section className="nfc-organizer-scope" aria-label="整理目录">
         <AlbumOrganizerMode album={false} onChange={onChangeMode} disabled={busy} />
+        {workspaceActions}
         <div className="nfc-organizer-scope-controls">
           <strong><ConsoleIcon name="folder-open" size={16} />整理范围</strong>
           <DirectoryPicker value={selection} onChange={chooseDirectory} disabled={busy}
             allowManualInput={false} placeholder="选择媒体所在的目录" />
-          {selection && <ConsoleButton variant="secondary" disabled={busy}
+          {selection && <ConsoleButton variant="secondary" disabled={busy} leadingIcon={<ConsoleIcon name={suggestedValid && !currentPreview ? 'play' : 'refresh'} size={16} />}
             onClick={() => chooseDirectory(selection)}>{suggestedValid && !currentPreview ? '预览' : '重新扫描'}</ConsoleButton>}
           {viewingLinkedPreview && !showingAcceptedConfirmation && result &&
             <ConsoleButton variant="secondary" onClick={() => showLinkedPreview(false)}>
@@ -529,12 +544,24 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
         {!batchId && compareBatchId && currentPreview?.status === 'completed' && <ConsoleButton variant="secondary"
           onClick={() => showLinkedPreview(false)}>查看复扫变化</ConsoleButton>}
         </div>
-        {!selection && <p className="nfc-form-note">选择文件夹后自动扫描子目录。</p>}
+
         {invalidLink && <p className="nfc-v2-batch-error" role="alert">整理任务编号无效</p>}
         {suggestedPaths.length > 0 && !suggestedValid &&
           <p className="nfc-v2-batch-error" role="alert">目录入口无效，请重新选择目录。</p>}
         {problem && !confirmationOpen && <p className="nfc-v2-batch-error" role="alert">{problem}</p>}
       </section>}
+      {!selection && !previewId && !batchId && !invalidLink && !problem && <section className="nfc-paper-organizer-empty">
+        <ConsoleIcon name="folders" size={31} />
+        <h2>选择要整理的目录</h2>
+        <p>选择文件夹后自动扫描子目录。预览会列出路径变化和冲突，确认前不会修改文件。</p>
+      </section>}
+      {suggestedValid && !previewId && !batchId && !invalidLink && selection && !problem && !readingPreview && (
+        <section className="nfc-paper-organizer-empty">
+          <ConsoleIcon name="folder-open" size={31} />
+          <h2>{selection.split('/').filter(Boolean).pop() || selection}</h2>
+          <p>点击“预览”扫描此目录，核对分类、重命名和目标冲突。预览不会修改文件。</p>
+        </section>
+      )}
       {(showingFinishedResult || comparing) && problem && <p className="nfc-v2-batch-error" role="alert">{problem}</p>}
       {comparing && <OrganizerRescanReport key={previewId!} batchId={compareBatchId!} previewId={previewId!}
         previousPreviewId={previousRescanId ?? undefined} />}
@@ -580,7 +607,7 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
 
       {!showingFinishedResult && !comparing && currentPreview?.status === 'completed' && currentPreview.summary && (
         <MediaOrganizerPreviewReport key={'report/' + previewId} preview={currentPreview} selected={currentUnit} onSelect={inspectUnit} onDetails={openDetails}
-          scanHandoff={liveHandoff} fillWorkspace={!batchId || viewingLinkedPreview}
+          inspectConflict={linkedConflict && filter === 'blocked'} scanHandoff={liveHandoff} fillWorkspace={!batchId || viewingLinkedPreview}
           detail={detailReport} onDismissDetails={() => setDetails(null)} pending={previewQuery.isPlaceholderData}
           detailBusy={assignmentBusy} confirmationOpen={confirmationOpen}
           onRescan={selection && !busy ? () => chooseDirectory(selection) : undefined}
@@ -591,7 +618,7 @@ function OrdinaryMediaOrganizer({ workspaceHeader, onChangeMode }: {
               onClick={event => {
                 event?.currentTarget.focus({ preventScroll: true });
                 reviewBatch(true);
-              }}>{recycleCount ? '确认整理与回收' : '确认整理全部'}</ConsoleButton>
+              }}>{recycleCount ? '确认整理与回收' : `核对 ${currentPreview.summary.ready_count.toLocaleString()} 个目录`}</ConsoleButton>
           )}
           footer={currentPreview.filtered_total > pageSizes[0] && <ConsolePagination page={previewPage.page} pageSize={previewPage.size}
             total={currentPreview.filtered_total} pageSizes={pageSizes}

@@ -59,8 +59,53 @@ type OpenUnitDetails = (row: MediaBatchPreviewUnit, opener: HTMLButtonElement) =
 type ConflictDirection = -1 | 1;
 type ComparisonReturn = { atUnit: string; unit: string; direction: ConflictDirection; page: number };
 
+/** Older previews may only name the destination. Never guess the source from the folder. */
+function PreviewConflict({ row, conflict, previewId }: {
+  row: MediaBatchPreviewUnit;
+  conflict: MediaBatchPreviewUnit['conflicts'][number];
+  previewId: OrganizerJobId;
+}) {
+  const { showThumbnails } = useDisplayPreferences();
+  const [side, setSide] = useState<ConflictImageSide>();
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const target = conflict.target ?? conflict.directory;
+  const source = 'source' in conflict && typeof conflict.source === 'string' ? conflict.source : undefined;
+  const image = (path?: string): MediaConflictEntry | undefined =>
+    path?.startsWith('/') && mediaThumbnailKind(path) === 'image' ? { path, name: unitName(path), type: 'file' } : undefined;
+  const from = image(source);
+  const to = image(conflict.target);
+  const pair = showThumbnails && conflict.reason === 'target_path_exists' && from && to
+    ? { source: from, target: to } : undefined;
+  const reason = conflictLabels[conflict.reason] ?? conflict.reason;
+  if (!pair) return <div className="nfc-v2-batch-error">
+    <span>{reason}</span>
+    {source && <CodePath value={source} />}
+    {target && <CodePath value={target} />}
+    {!!conflict.existing?.length && <small>{conflict.existing.join('、')}</small>}
+  </div>;
+
+  function open(next: ConflictImageSide, button: HTMLButtonElement) {
+    opener.current = button;
+    setSide(next);
+  }
+  return <div className="nfc-paper-conflict">
+    <div className="nfc-organizer-result-conflict-note">
+      <ConsoleIcon name="info" size={18} />
+      <div><strong>{reason}</strong><p>整理时将跳过此目录，两个文件均保留在原位。</p></div>
+    </div>
+    <div className="nfc-organizer-conflict-pair">
+      <ConflictEntry role="source" entry={pair.source} unit={row.unit} onCompare={open} />
+      <ConflictEntry role="target" entry={pair.target} unit={row.unit} onCompare={open} />
+    </div>
+    {side && <OrganizerConflictCompare job={previewId} unit={row.unit} pair={pair} covers initialSide={side}
+      navigation={{ position: 1, total: 1 }} loading={false}
+      returnFocus={() => opener.current} onClose={() => setSide(undefined)} />}
+  </div>;
+}
+
 /** Render each unit's destinations, reasons and detail actions in either layout. */
-function PreviewUnitDetails({ row, onDetails, groupsShown = false }: {
+function PreviewUnitDetails({ row, onDetails, groupsShown = false, previewId }: {
+  previewId: OrganizerJobId;
   row: MediaBatchPreviewUnit; onDetails: OpenUnitDetails; groupsShown?: boolean;
 }) {
   const reason = ['blocked', 'needs_assignment', 'skipped'].includes(row.status) ? row.reason : null;
@@ -73,16 +118,9 @@ function PreviewUnitDetails({ row, onDetails, groupsShown = false }: {
         <summary>查看全部目标分类（{row.groups.length.toLocaleString()}）</summary>
         <OrganizerDestinations groups={row.groups} />
       </details>}
-      {row.conflicts.length > 0 ? row.conflicts.map((conflict, index) => {
-        const target = conflict.target ?? conflict.directory;
-        return (
-          <p className="nfc-v2-batch-error" key={index}>
-            <span>{conflictLabels[conflict.reason] ?? conflict.reason}</span>
-            {target && <> <CodePath value={target} /></>}
-            {!!conflict.existing?.length && <> <small>{conflict.existing.join('、')}</small></>}
-          </p>
-        );
-      }) : reason && <p>{reason}</p>}
+      {row.conflicts.length > 0 ? row.conflicts.map((conflict, index) => (
+        <PreviewConflict key={index} row={row} conflict={conflict} previewId={previewId} />
+      )) : reason && <p>{reason}</p>}
       {row.loose_id && (
         <ConsoleButton size="sm" variant="secondary" onClick={event => onDetails(row, event.currentTarget)}>
           查看散件并选择归属
@@ -145,10 +183,13 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
   onClose?: () => void;
   closeDisabled: boolean;
 }) {
-  const samples = row.sample_moves?.filter(move => move.source !== move.target).slice(0, 3) ?? [];
+  const complete = row.total_proposals <= 5 && row.total_proposals === row.sample_moves?.length;
+  const samples = row.sample_moves?.filter(move => move.source !== move.target).slice(0, complete ? 5 : 3) ?? [];
   const paths = usePathPrefix(commonDirectoryPrefix(samples.flatMap(move => [move.source, move.target])));
   const archiveLift = row.operation === 'promote_repeated_archive_children';
   const hasFacts = row.status === 'ready' && !row.recycle_reason && samples.length > 0;
+  const compactStructure = hasFacts && row.groups.length > 0 && row.groups.length <= 4 &&
+    !row.wrapper_cleanup_count && !row.preserved_directory_paths?.length && !archiveLift;
   const mappingAction = row.mapping_id && (
     <ConsoleButton size="sm" variant="ghost" onClick={event => onDetails(row, event.currentTarget)}>
       查看完整映射（{row.total_proposals.toLocaleString()}）
@@ -176,20 +217,29 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
         </div>
       </header>
       {organized ? <OrganizerCurrentStructure previewId={previewId} unit={row.unit} cursor={row.contents_cursor} /> : <>
-      <OrganizerStructure unit={row} previewId={previewId} />
+      {compactStructure ? <div className="nfc-paper-groups">
+        {row.groups.map(group => <div key={group.destination}>
+          <ConsoleIcon name={group.kind === 'P' ? 'image' : group.kind === 'V' ? 'play' : 'folder'} size={19} />
+          <div><strong>{group.kind ? mappingKindLabels[group.kind] : '目标分类'}</strong>
+            <span>{group.count.toLocaleString()} {group.kind === 'P' ? '张' : '个'}</span>
+            <small title={group.destination}>{group.name}/</small></div>
+        </div>)}
+      </div> : <OrganizerStructure unit={row} previewId={previewId} />}
       {samples.length > 0 && <section className="nfc-organizer-path-samples">
         <div className="nfc-organizer-path-samples-heading">
-          <h4>{archiveLift ? '目录上提示例' : '路径变化示例'}</h4>
+          <h4>{archiveLift ? '目录上提示例' : complete ? '路径变化' : '路径变化示例'}</h4>
           {mappingAction}
         </div>
         <div className="nfc-organizer-sample-list">
           <PathPrefixDisclosure {...paths} compact />
+          <div className="nfc-paper-map-heading" aria-hidden="true"><span>整理前</span><span>整理后</span><span>大小</span></div>
           <ul aria-label="源路径与目标路径">
             {samples.map(sample => (
               <li className="nfc-organizer-sample-row" key={sample.source}>
                 <CodePath value={sample.source} displayValue={paths.displayPath(sample.source)} />
                 <ConsoleIcon className="nfc-organizer-sample-arrow" name="arrow-right" size={13} />
                 <CodePath value={sample.target} displayValue={paths.displayPath(sample.target)} />
+                <span className="nfc-paper-map-size">{sample.kind === 'Directory' ? '—' : formatBytes(sample.bytes)}</span>
               </li>
             ))}
           </ul>
@@ -198,7 +248,8 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
       {samples.length === 0 && mappingAction}
       {hasFacts ? (
         <details className="nfc-organizer-unit-facts">
-          <summary>更多整理信息</summary>
+          <summary>{compactStructure ? '目录结构与整理信息' : '更多整理信息'}</summary>
+          {compactStructure && <OrganizerStructure unit={row} previewId={previewId} />}
           <CodePath value={row.unit} />
           <div className="nfc-unit-facts">
             <span>移动 {row.needed_moves.toLocaleString()} · 改名 {row.renamed_count.toLocaleString()}</span>
@@ -212,7 +263,7 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
           </>}
         </details>
       ) : <div className="nfc-organizer-unit-path"><CodePath value={row.unit} /></div>}
-      <PreviewUnitDetails row={row} onDetails={onDetails} groupsShown={hasFacts} />
+      <PreviewUnitDetails previewId={previewId} row={row} onDetails={onDetails} groupsShown={hasFacts} />
       </>}
     </section>
   );
@@ -221,7 +272,8 @@ function UnitInspection({ row, previewId, onDetails, onClose, closeDisabled }: {
 /** Display a preview's aggregated totals and the current page of independent units. */
 export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDetails, action, children, footer,
   detail, onDismissDetails, onRescan, confirmationOpen = false, pending = false, detailBusy = false, scanHandoff = false,
-  fillWorkspace = false }: {
+  fillWorkspace = false, inspectConflict = false }: {
+  inspectConflict?: boolean;
   preview: MediaBatchPreview;
   selected?: MediaBatchPreviewUnit;
   onSelect: (row: MediaBatchPreviewUnit) => void;
@@ -249,6 +301,14 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
   const sheetOpen = isMobile && selectedKey !== null && selectedKey === selectionKey && !collapsed && !confirmationOpen;
   const desktopOpen = !isMobile && selected !== undefined && !collapsed;
   const [reviewFromSheet, setReviewFromSheet] = useState(false);
+  const followedConflict = useRef(false);
+  useEffect(() => {
+    if (!inspectConflict) { followedConflict.current = false; return; }
+    if (followedConflict.current || pending || !selectedKey || selected?.status !== 'blocked') return;
+    followedConflict.current = true;
+    setCollapsed(false);
+    if (isMobile) setSelectionKey(selectedKey);
+  }, [inspectConflict, selectedKey, selected?.status, isMobile, pending]);
 
   // Do not nest two open Radix focus scopes. Restore this sheet only when
   // cancelling the review and the same unit is still selected.
@@ -309,7 +369,7 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
           <header className="nfc-organizer-preview-header">
             <div className="nfc-organizer-preview-heading">
               <h2>整理预览</h2>
-              {scanHandoff && <small className="nfc-organizer-handoff-total">共 {summary.unit_count.toLocaleString()} 个单元</small>}
+              <small className="nfc-organizer-handoff-total">共 {summary.unit_count.toLocaleString()} 个单元</small>
               <details className="nfc-organizer-preview-options">
                 <summary aria-label="预览显示与统计" title="预览显示与统计">
                   <ConsoleIcon name="sliders" size={15} />
@@ -350,7 +410,7 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
                 row.sample_moves?.find(move => move.kind === 'V');
               return (
                 <li key={preview.job_id + '/' + row.unit}>
-                  <button type="button" className="nfc-unit-card" aria-pressed={selected?.unit === row.unit && (!scanHandoff || !collapsed)}
+                  <button type="button" className="nfc-unit-card" data-unit-status={row.status} aria-pressed={selected?.unit === row.unit && (!scanHandoff || !collapsed)}
                     disabled={detailBusy}
                     ref={selected?.unit === row.unit ? selectedCard : undefined}
                     title={row.unit} aria-haspopup={isMobile ? 'dialog' : undefined}
@@ -376,7 +436,7 @@ export function MediaOrganizerPreviewReport({ preview, selected, onSelect, onDet
         {desktopOpen && <aside key={selectedKey} className="nfc-organizer-workspace-inspector" aria-label="整理详情">{inspector}</aside>}
       </div>
       {isMobile && selectionKey !== null && <ConsoleSheet open={sheetOpen} onClose={closeInspection} title="整理详情"
-        className="nfc-organizer-workspace-sheet" dismissDisabled={detailBusy} returnFocusFallback={() => confirmationOpen ? null : selectedCard.current}
+        className="nfc-organizer-workspace-sheet" mobileDetents dismissDisabled={detailBusy} returnFocusFallback={() => confirmationOpen ? null : selectedCard.current}
         footer={<div className="nfc-organizer-sheet-actions">
           <ConsoleButton onClick={closeInspection} disabled={detailBusy}>{organized ? '关闭' : '返回列表'}</ConsoleButton>
           {sheetAction}
@@ -490,7 +550,7 @@ function ConflictEntry({ role, entry, unit, onCompare }: {
         onClick={event => onCompare(role, event.currentTarget)}>
         {thumbnail}<ConsoleIcon name="search" size={15} />
       </button> : <div className="nfc-organizer-conflict-file-preview">{thumbnail}</div>}
-      <strong>{entry.name}</strong>
+      <strong>{entry.name.lastIndexOf('.') > 0 ? <><mark>{entry.name.slice(0, entry.name.lastIndexOf('.'))}</mark>{entry.name.slice(entry.name.lastIndexOf('.'))}</> : entry.name}</strong>
       <CodePath value={entry.path} displayValue={displayPath} />
       <small>{entry.type === 'directory' ? '目录' : entry.bytes === undefined ? '文件' : formatBytes(entry.bytes)}</small>
     </> : <p>暂无可核对的文件</p>}

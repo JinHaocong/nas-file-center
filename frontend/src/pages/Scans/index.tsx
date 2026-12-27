@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { scansApi } from '../../api/domain';
 import type { ScanJob } from '../../types';
 import { useTitle } from '../../hooks/useTitle';
+import { useResponsive } from '../../hooks/useResponsive';
 import { formatBytes, formatDateTime } from '../../utils/format';
 import { ScanCreateModal } from '../../components/scans/ScanCreateModal';
 import { useConsoleToast } from '../../components/ui/ConsoleToast';
@@ -18,7 +19,9 @@ import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsolePagination } from '../../components/ui/ConsolePagination';
 import { ConsoleEmpty } from '../../components/ui/ConsoleEmpty';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
+import { MediaThumbnail } from '../../components/ui/MediaThumbnail';
 import { DedupeDiagnosticModal } from '../../components/dedupe/DedupeDiagnosticModal';
+import { ScanMetrics } from './ScanMetrics';
 
 type ScanView = 'all' | 'active' | 'completed';
 
@@ -28,7 +31,8 @@ function isActiveScan(scan: ScanJob): boolean {
 }
 
 export const ScansPage: React.FC = () => {
-  useTitle('扫描去重');
+  useTitle('精确去重');
+  const { isMobile } = useResponsive();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useConsoleToast();
@@ -83,33 +87,43 @@ export const ScansPage: React.FC = () => {
   };
   const count = (value: number | null | undefined) =>
     value === null || value === undefined ? '—' : value.toLocaleString();
+  const onlyScan = pageItems.length === 1 && data?.total === 1;
+  const mobileSummary = hasActiveScan
+    ? `${activeScans.length} 次进行中 · 自动刷新`
+    : completedScans.length === pageItems.length
+      ? `${completedScans.length} 次扫描已完成` : `${pageItems.length} 次扫描`;
+  const newScan = (
+    <ConsoleButton variant="primary" leadingIcon={<ConsoleIcon name="plus" size={16} />}
+      onClick={() => setIsModalOpen(true)}>新建扫描</ConsoleButton>
+  );
+  const tools = (
+    <ActionBar compact className="nfc-paper-scan-tools">
+      <ConsoleButton loading={isFetching} variant={isMobile ? 'ghost' : 'secondary'}
+        leadingIcon={<ConsoleIcon name="refresh" size={16} />}
+        onClick={() => refetch()}>刷新</ConsoleButton>
+      <ConsoleButton variant={isMobile ? 'ghost' : 'secondary'} leadingIcon={<ConsoleIcon name="search" size={16} />}
+        onClick={() => setDiagnosticOpen(true)}>重复诊断</ConsoleButton>
+      {!isMobile && newScan}
+    </ActionBar>
+  );
 
   return (
     <div className="nfc-operations-page nfc-scans-page nfc-v2-scans-page nfc-page-layout-ledger nfc-record-workspace">
       <PageHeader
-        title="扫描去重"
-        description="选择目录查找重复文件，完成后可逐组核对。"
-        actions={
-          <ActionBar compact>
-            <ConsoleButton loading={isFetching}
-              leadingIcon={<ConsoleIcon name="refresh" size={16} />}
-              onClick={() => refetch()}>刷新</ConsoleButton>
-            <ConsoleButton leadingIcon={<ConsoleIcon name="search" size={16} />}
-              onClick={() => setDiagnosticOpen(true)}>重复诊断</ConsoleButton>
-            <ConsoleButton variant="primary"
-              leadingIcon={<ConsoleIcon name="file-search" size={16} />}
-              onClick={() => setIsModalOpen(true)}>新建扫描</ConsoleButton>
-          </ActionBar>
-        }
+        title="精确去重"
+        description={isMobile && pageItems.length
+          ? `${(data?.total ?? 0) > pageItems.length ? '本页 ' : ''}${mobileSummary}`
+          : '选择目录查找重复文件，完成后可逐组核对。'}
+        actions={isMobile ? null : tools}
       />
+      {isMobile && !onlyScan && (pageItems.length > 0 || isError || isLoading) && newScan}
       <DataPanel title="扫描历史"
-        description="查看扫描状态、重复组规模与快照可释放容量。"
         action={<div className="nfc-v2-scan-panel-meta">
           {hasActiveScan && <span className="nfc-v2-scan-live-label">进行中 · 自动刷新</span>}
-          <span className="nfc-panel-count">{isError ? '—' : (data?.total ?? 0).toLocaleString()} 条记录</span>
+          <span className="nfc-panel-count">{isError || isLoading ? '—' : (data?.total ?? 0).toLocaleString()} 条记录</span>
         </div>}
         className="nfc-panel-flush" variant="dense">
-        {!isError && !isLoading && pageItems.length > 0 && (
+        {!isError && !isLoading && pageItems.length > 0 && (!isMobile || !onlyScan || view !== 'all') && (
           <div className="nfc-record-controls">
             <span className="nfc-record-controls-label">本页状态</span>
             <div className="nfc-record-segments" role="group" aria-label="筛选本页扫描">
@@ -167,14 +181,15 @@ export const ScansPage: React.FC = () => {
                         </small>}
                       </td>
                       <td><span className="nfc-kind-badge">
-                        {scan.mode === 'isolate' ? 'A/B isolate' : 'standard'}
+                        {scan.mode === 'isolate' ? '跨目录隔离' : '标准'}
                       </span></td>
                       <td><StatusBadge status={scan.status} /></td>
                       <td className="nfc-v2-scan-number">{count(scan.total_groups)}</td>
                       <td className="nfc-v2-scan-number">{count(scan.total_files_in_groups)}</td>
                       <td className="nfc-v2-scan-number">
                         <span className={scan.reclaimable_bytes > 0 ? 'nfc-data-emphasis' : 'nfc-table-muted'}>
-                          {scan.reclaimable_bytes > 0 ? formatBytes(scan.reclaimable_bytes) : '—'}
+                          {scan.reclaimable_bytes != null && (scan.reclaimable_bytes > 0 || scan.status === 'completed')
+                            ? formatBytes(scan.reclaimable_bytes) : '—'}
                         </span>
                       </td>
                       <td className="nfc-v2-scan-date">{formatDateTime(scan.created_at)}</td>
@@ -194,28 +209,30 @@ export const ScansPage: React.FC = () => {
               <div className="nfc-mobile-record-list">
                 {items.map(scan => (
                   <article className="nfc-scan-mobile-card" key={scan.id}>
-                    <div className="nfc-mobile-record-heading">
-                      <div className="nfc-plan-mobile-heading-copy">
-                        <button type="button" className="nfc-mobile-record-title"
-                          onClick={() => openScan(scan.id)}>{scan.name}</button>
-                        <span className="nfc-kind-badge">
-                          {scan.mode === 'isolate' ? 'A/B isolate' : 'standard'}
+                    <button type="button" className="nfc-paper-scan-heading" onClick={() => openScan(scan.id)}>
+                      <span className="nfc-paper-scan-covers" aria-hidden="true">
+                        {scan.roots?.length ? scan.roots.slice(0, 2).map(root =>
+                          <MediaThumbnail key={root} kind="directory" path={root} />) : <ConsoleIcon name="layers" />}
+                      </span>
+                      <span className="nfc-paper-scan-copy">
+                        <strong>{scan.name}</strong>
+                        <span>
+                          <time title={formatDateTime(scan.created_at)}>{formatDateTime(scan.created_at).split(' ')[0]}</time>
+                          <StatusBadge status={scan.status} />
                         </span>
-                      </div>
-                      <StatusBadge status={scan.status} />
-                    </div>
-                    {scan.roots?.length > 0 && <small className="nfc-record-path-hint" title={scan.roots.join('\n')}>
-                      {scan.roots[0]}{scan.roots.length > 1 && ` · 另有 ${scan.roots.length - 1} 个根目录`}
-                    </small>}
-                    <div className="nfc-mobile-record-facts nfc-mobile-record-facts-3">
-                      <span>重复组 <b>{count(scan.total_groups)}</b></span>
-                      <span>重复文件 <b>{count(scan.total_files_in_groups)}</b></span>
-                      <span>可释放 <b>{scan.reclaimable_bytes > 0 ? formatBytes(scan.reclaimable_bytes) : '—'}</b></span>
-                      <span>创建 <b>{formatDateTime(scan.created_at)}</b></span>
-                    </div>
-                    <div className="nfc-mobile-record-actions">
-                      <ConsoleButton size="sm" variant="ghost"
+                        {!onlyScan && <small title={scan.roots?.join('\n')}>
+                          {scan.mode === 'isolate' ? '跨目录隔离' : '标准'} · {scan.roots?.[0] || `#${scan.id}`}
+                        </small>}
+                      </span>
+                      <ConsoleIcon name="chevron-right" size={17} />
+                    </button>
+                    <ScanMetrics scan={scan} />
+                    <div className="nfc-paper-scan-actions">
+                      <ConsoleButton variant="ghost" leadingIcon={<ConsoleIcon name="list-checks" size={15} />}
                         onClick={() => openScan(scan.id)}>查看详情</ConsoleButton>
+                      {scan.status === 'completed' && scan.total_groups > 0 &&
+                        <ConsoleButton variant="ghost" leadingIcon={<ConsoleIcon name="sliders" size={15} />}
+                          onClick={() => navigate('/scans/' + scan.id + '/dedupe')}>高级去重</ConsoleButton>}
                       <ScanDeleteButton key={scan.id} scan={scan}
                         onDelete={() => deleteScanMutation.mutateAsync(scan.id)}
                         loading={deletingId === scan.id} type="text" size="middle" />
@@ -226,12 +243,31 @@ export const ScansPage: React.FC = () => {
             }
           />
         )}
-        {!isError && !isLoading && (data?.total || 0) > 0 && (
+        {!isError && !isLoading && (data?.total || 0) > (isMobile && page === 1 ? 10 : 0) && (
           <ConsolePagination page={page} pageSize={pageSize}
             total={data?.total || 0} pageSizes={[10, 20, 50, 100]}
             onChange={changePage} />
         )}
       </DataPanel>
+      {isMobile && <>
+        {onlyScan && newScan}
+        {tools}
+        <nav className="nfc-paper-scan-related" aria-label="更多核对方式">
+          <h2>更多核对方式</h2>
+          <div>
+            <Link to="/media-dedupe">
+              <ConsoleIcon name="image" />
+              <span>智能媒体去重<small>核对画面相似的照片与视频</small></span>
+              <ConsoleIcon name="chevron-right" size={15} />
+            </Link>
+            <Link to="/directory-diff">
+              <ConsoleIcon name="git-compare" />
+              <span>双目录差异<small>对比两个目录的文件和路径</small></span>
+              <ConsoleIcon name="chevron-right" size={15} />
+            </Link>
+          </div>
+        </nav>
+      </>}
 
       <ScanCreateModal open={isModalOpen} onClose={() => setIsModalOpen(false)} />
 

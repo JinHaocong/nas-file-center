@@ -1,0 +1,181 @@
+@font-face {
+  font-family:'Paper Lettering';
+  src:local('SignPainter-HouseScriptSemibold'),local('SignPainter-HouseScript');
+}
+/* One palette on the document so dialogs and sheets rendered through portals share the page theme. */
+html[data-paper] {
+  --paper-bg: #f8f7f3;
+  --paper-rail: #f4f3ee;
+  --paper-surface: #fffefa;
+  --paper-soft: #f8f8f5;
+  --paper-selected: #efeee8;
+  --paper-ink: #1b1b1b;
+  --paper-body: #343533;
+  --paper-sub: #646560;
+  --paper-muted: #6c6d66;
+  --paper-line: #dcdcd5;
+  --paper-hair: #e8e8e1;
+  --paper-hot: #c04420;
+  --paper-safe: #207755;
+  --paper-shadow: 0 3px 16px rgb(35 36 29 / 3%);
+  --paper-button: #1b1b1b;
+  --paper-on-button: #fffefa;
+  --paper-ease: cubic-bezier(.18,.8,.21,1);
+  --paper-font: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --paper-brand: 'Paper Lettering', SignPainter, 'Brush Script MT', cursive;
+  --paper-cap: 148px;
+  --paper-gutter: 32px;
+  --paper-bar: 68px;
+  --paper-radius: 16px;
+  --paper-dock: 0px;
+  font-family: var(--paper-font);
+  background: var(--paper-bg);
+}
+html[data-paper='dawn'] {
+  --paper-bg:#f5f7f5; --paper-rail:#f1f4f2; --paper-surface:#fffffd; --paper-soft:#f5f8f7;
+  --paper-selected:#ebf1ef; --paper-line:#d9dfdd; --paper-hair:#e6ece9; --paper-hot:#b84e2b;
+}
+html[data-paper='dusk'] {
+  --paper-bg:#fbf6ef; --paper-rail:#f6f1ea; --paper-surface:#fffdf9; --paper-soft:#faf7f1;
+  --paper-selected:#f3eee7; --paper-line:#e1dbd2; --paper-hair:#eee8df;
+}
+html[data-paper='night'] {
+  --paper-bg:#14161b; --paper-rail:#17191e; --paper-surface:#1e2025; --paper-soft:#23262d;
+  --paper-selected:#2e323a; --paper-ink:#f2f1ec; --paper-body:#dcdfdf; --paper-sub:#b4b8bf;
+  --paper-muted:#a6abb2; --paper-line:#393c43; --paper-hair:#31343b; --paper-hot:#fc9168;
+  --paper-safe:#73cea6; --paper-shadow:0 5px 18px rgb(0 0 0 / 11%);
+  --paper-button:#f4f3ef; --paper-on-button:#181a1e;
+}
+/* Existing console controls and page-specific tools inherit the same semantic colors. */
+html[data-paper], html[data-paper] .nfc-v2-shell {
+  --studio-ground: var(--paper-bg);
+  --studio-paper: var(--paper-surface);
+  --studio-ink: var(--paper-ink);
+  --studio-muted: var(--paper-sub);
+  --studio-soft: var(--paper-selected);
+  --studio-line: var(--paper-line);
+  --studio-font: var(--paper-font);
+  --studio-success-ink: var(--paper-safe);
+  --nfc-canvas: var(--paper-bg);
+  --nfc-surface-1: var(--paper-surface);
+  --nfc-surface-2: var(--paper-soft);
+  --nfc-surface-raised: var(--paper-surface);
+  --nfc-overlay-surface-bg: var(--paper-surface);
+  --nfc-nav-surface: var(--paper-rail);
+  --nfc-text: var(--paper-ink);
+  --nfc-text-muted: var(--paper-sub);
+  --nfc-text-subtle: var(--paper-muted);
+  --nfc-accent: var(--paper-button);
+  --nfc-accent-soft: var(--paper-selected);
+  --nfc-tint: var(--paper-ink);
+  --nfc-tint-fill: var(--paper-button);
+  --nfc-tint-hover: color-mix(in srgb, var(--paper-button) 88%, var(--paper-surface));
+  --nfc-tint-on-fill: var(--paper-on-button);
+  --nfc-tint-soft: var(--paper-selected);
+  --nfc-tint-line: var(--paper-line);
+  --nfc-border-soft: var(--paper-hair);
+  --nfc-border-strong: var(--paper-line);
+  --nfc-hairline: var(--paper-hair);
+  --nfc-hairline-strong: var(--paper-line);
+  --nfc-material-solid: var(--paper-surface);
+  --nfc-material-bg: var(--paper-surface);
+  --nfc-material-line: var(--paper-line);
+  --nfc-radius-control: 10px;
+  --nfc-panel-radius: var(--paper-radius);
+  --nfc-overlay-radius: 20px;
+  --nfc-motion-ease: var(--paper-ease);
+  --v2-canvas: var(--paper-bg);
+  --v2-paper: var(--paper-surface);
+  --v2-text: var(--paper-ink);
+  --v2-muted: var(--paper-sub);
+  --v2-subtle: var(--paper-muted);
+  --v2-line: var(--paper-hair);
+  --v2-indigo: var(--paper-ink);
+  --v2-indigo-soft: var(--paper-selected);
+  --v2-sidebar: var(--paper-rail);
+  --v2-sidebar-surface: var(--paper-selected);
+  --v2-sidebar-muted: var(--paper-sub);
+  --v2-sidebar-line: var(--paper-line);
+}
+html[data-paper] body { background:var(--paper-bg); color:var(--paper-ink); font-family:var(--paper-font); -webkit-font-smoothing:antialiased; }
+html[data-paper] .nfc-studio {
+  --nfc-workspace-inline:var(--paper-gutter);
+  --nfc-workspace-top:0px;
+  --nfc-workspace-bottom:calc(26px + var(--paper-dock));
+  --nfc-workspace-gap:16px;
+  --studio-gutter:var(--paper-gutter);
+  --paper-rail-width:238px;
+}
+html[data-paper] .nfc-studio[data-rail=compact] { --paper-rail-width:66px; }
+html[data-paper] .nfc-v2-main { --nfc-shell-card-shadow:var(--paper-shadow); }
+html[data-paper] :is(button,input,textarea,select,summary) { font-family:inherit; }
+html[data-paper] :is(input,select,textarea) { accent-color:var(--paper-button); }
+html[data-paper] :is(button,a,input,select,summary,textarea,[tabindex]):focus-visible {
+  outline:2px solid var(--paper-hot); outline-offset:2px;
+}
+html[data-paper] :is(.nfc-console-button, .nfc-mobile-dock-item, .nfc-v2-icon-button, .nfc-v2-user-button, .paper-toggle-rail) {
+  transition: background-color .18s, border-color .18s, color .18s, scale .23s var(--paper-ease);
+}
+html[data-paper] :is(.nfc-console-button, .nfc-mobile-dock-item, .nfc-v2-icon-button, .nfc-v2-user-button, .paper-toggle-rail):active:not(:disabled) { scale:.965; transition-duration:.08s; }
+html[data-paper] .nfc-console-button:not(.nfc-console-button-sm) { border-radius:11px; font-weight:550; }
+html[data-paper] .nfc-console-button.nfc-console-button-primary:not(:disabled) {
+  background-color:var(--paper-button); border-color:var(--paper-button); color:var(--paper-on-button);
+}
+html[data-paper] .nfc-console-button.nfc-console-button-primary:not(:disabled):hover { background-color:var(--nfc-tint-hover); }
+html[data-paper] .nfc-console-button.nfc-console-button-secondary:not(:disabled) { background-color:var(--paper-surface); border-color:var(--paper-line); color:var(--paper-ink); }
+html[data-paper] .nfc-console-button:is(.nfc-console-button-secondary,.nfc-console-button-ghost):not(:disabled):hover { background-color:var(--paper-selected); }
+html[data-paper] :is(.nfc-v2-sheet,.nfc-v2-dialog,.nfc-overlay-drawer,.nfc-v2-menu) { background:var(--paper-surface); border-color:var(--paper-line); color:var(--paper-ink); }
+html[data-paper] .nfc-v2-dialog-overlay { background:rgb(13 15 17 / 30%); backdrop-filter:blur(2px); }
+html[data-paper] .nfc-v2-sheet .nfc-v2-sheet-header { border-bottom-color:var(--paper-hair); }
+/* The illustration shares the title row. Controls keep their own flow, even when labels wrap. */
+html[data-paper] .nfc-studio .nfc-workspace-frame .nfc-page-content .nfc-page-header:has(.nfc-paper-scene) {
+  display:flex; flex-direction:column; flex-wrap:nowrap; justify-content:flex-start; align-items:stretch;
+  flex:none; gap:0; padding:0 !important; margin:0 !important; width:100%; max-width:none;
+  background:transparent; border:none; box-shadow:none; min-width:0; min-height:auto;
+}
+html[data-paper] .nfc-studio .nfc-page-content .nfc-page-header .nfc-page-header-copy:has(.nfc-paper-scene) {
+  position:relative; display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
+  gap:7px; flex:none; min-height:var(--paper-cap); width:100%; max-width:none; min-width:0; padding:0;
+}
+html[data-paper] .nfc-studio .nfc-workspace-frame .nfc-page-content .nfc-page-header .nfc-page-title {
+  position:relative; z-index:1; font-size:clamp(26px,2.15vw,32px) !important; font-weight:670;
+  line-height:1.3; letter-spacing:-.02em; margin:0; padding:0; max-width:49%; overflow-wrap:anywhere; text-wrap:balance; color:var(--paper-ink);
+}
+html[data-paper] .nfc-studio .nfc-page-header .nfc-page-description {
+  position:relative; z-index:1; font-size:13px; line-height:1.6; margin:0; color:var(--paper-sub); max-width:min(45%,520px); text-wrap:pretty;
+}
+html[data-paper] .nfc-page-header-copy:has(.nfc-page-description) { --paper-scene-width:min(62%,790px); }
+html[data-paper] .nfc-studio .nfc-page-content .nfc-page-header .nfc-page-actions {
+  align-self:stretch; display:flex; flex-wrap:wrap; min-width:0; gap:9px; align-items:center; justify-content:flex-start; margin:0;
+}
+html[data-paper] .nfc-studio .nfc-page-content .nfc-page-header:not(:has(.nfc-page-actions)) { margin-bottom:calc(-1 * var(--nfc-workspace-gap)) !important; }
+@media (min-width:1200px) and (max-width:1320px) {
+  html[data-paper] .nfc-studio[data-rail=full] { --paper-rail-width:213px; }
+  html[data-paper] { --paper-gutter:24px; }
+}
+@media (max-width:1199px) {
+  html[data-paper] { --paper-gutter:20px; --paper-cap:128px; --paper-bar:60px; }
+}
+@media (min-width:768px) and (max-height:780px) {
+  html[data-paper] { --paper-cap:112px; --paper-bar:58px; }
+  html[data-paper] .nfc-paper-scene[data-variant=header] canvas { max-width:660px; }
+}
+@media (max-width:767px) {
+  html[data-paper] { --paper-gutter:16px; --paper-cap:104px; --paper-bar:calc(56px + env(safe-area-inset-top)); --paper-radius:17px; --paper-dock:calc(71px + env(safe-area-inset-bottom)); }
+  html[data-paper] .nfc-studio { --nfc-workspace-gap:12px; --nfc-workspace-bottom:calc(18px + var(--paper-dock)); }
+  html[data-paper] .nfc-studio .nfc-workspace-frame .nfc-page-content .nfc-page-header .nfc-page-title { font-size:clamp(21px,6.35vw,26px) !important; max-width:52%; }
+  html[data-paper] .nfc-studio .nfc-workspace-frame .nfc-page-content .nfc-page-header [data-long-title] .nfc-page-title { font-size:clamp(18px,5.3vw,23px) !important; }
+  html[data-paper] .nfc-studio .nfc-page-header .nfc-page-description { font-size:12.5px; max-width:52%; }
+  html[data-paper] .nfc-page-header-copy:has(.nfc-page-description), html[data-paper] .nfc-page-header-copy[data-long-title] { --paper-scene-width:54%; }
+  html[data-paper] .nfc-page-header .nfc-paper-scene[data-variant=header] { right:calc(-1 * var(--paper-gutter)); }
+  html[data-paper] .nfc-page-header .nfc-page-actions > :is(.nfc-console-button,.nfc-action-bar) { flex:auto; }
+  html[data-paper] .nfc-page-header .nfc-page-actions .nfc-console-button { min-height:44px; }
+  html[data-paper] .nfc-v2-sheet { border-radius:24px 24px 0 0; padding-bottom:env(safe-area-inset-bottom); }
+  html[data-paper] .nfc-v2-sheet .nfc-v2-sheet-body { overscroll-behavior:contain; }
+  html[data-paper] :is(.nfc-v2-sheet,.nfc-studio,.nfc-v2-dialog) :is(input,select,textarea):not([type=checkbox],[type=radio],[type=range]) { font-size:16px; }
+}
+@media (max-width:370px) { html[data-paper] { --paper-gutter:12px; --paper-cap:92px; } }
+@media (prefers-reduced-motion:reduce) {
+  html[data-paper] *,html[data-paper] *::before,html[data-paper] *::after { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; scroll-behavior:auto !important; }
+}
+html[data-motion=off] :is(.nfc-studio,.nfc-login-shell,.nfc-v2-sheet,.nfc-studio-tools-dialog) * { transition-duration:0s !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; scroll-behavior:auto !important; }

@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  Columns2, GripVertical, Maximize2, Minus, Plus, Scan, SquareSplitHorizontal, X,
+  ArrowLeftRight, Columns2, Maximize2, Minus, Plus, Scan, SquareSplitHorizontal, X,
 } from 'lucide-react';
 
 import type { Entry, Group } from '../../api/mediaDedupe';
+import { useResponsive } from '../../hooks/useResponsive';
 import { compareImages, projection, type Difference } from './difference';
 import { versionLetter } from './reviewModel';
 
@@ -54,8 +55,11 @@ function DifferenceLayer({ entry, diff, large, watermark }: {
 }
 
 export function PhotoPreview({ group, focus }: { group: Group; focus: number }) {
-  const [mode, setMode] = useState<Mode>('side');
-  const [split, setSplit] = useState(55);
+  const { isMobile } = useResponsive();
+  // Follow the viewport only until a reviewer explicitly chooses a comparison mode.
+  const [selectedMode, setMode] = useState<Mode>();
+  const mode = selectedMode ?? (isMobile && typeof window !== 'undefined' ? 'slide' : 'side');
+  const [split, setSplit] = useState(50);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState([0, 0]);
   const [large, setLarge] = useState(false);
@@ -65,6 +69,8 @@ export function PhotoPreview({ group, focus }: { group: Group; focus: number }) 
   const launcher = useRef<HTMLButtonElement>(null);
   const first = group.versions[0];
   const second = group.versions[focus];
+  const leftLabel = versionLetter(group, 0);
+  const rightLabel = versionLetter(group, focus);
   const watermark = Boolean(diff?.region && (first.note === '含水印' || second.note === '含水印'));
 
   useEffect(() => {
@@ -122,10 +128,12 @@ export function PhotoPreview({ group, focus }: { group: Group; focus: number }) 
     </div>) : <div className="md-frame md-combined" onPointerDown={begin} onPointerMove={move}>
       {mode === 'slide' ? <>
         {art(second)}<div className="md-clipped" style={{ clipPath: 'inset(0 ' + (100 - split) + '% 0 0)' }}>{art(first)}</div>
-        <span className="md-frame-tag">{versionLetter(group, 0)}</span>
-        <span className="md-frame-tag right">{versionLetter(group, focus)}</span>
-        <div className="md-split-mark" style={{ left: split + '%' }}><GripVertical size={18} /></div>
+        <span className="md-frame-tag">{leftLabel}</span>
+        <span className="md-frame-tag right">{rightLabel}</span>
+        <div className="md-split-mark" aria-hidden style={{ left: split + '%' }}><ArrowLeftRight size={17} /></div>
+        <span className="md-split-reading" aria-hidden>{leftLabel} {split}% · {rightLabel} {100 - split}%</span>
         <input type="range" className="md-range-split" value={split} min="1" max="99" aria-label="左右滑动比较图片"
+          aria-valuetext={`${leftLabel} 占画面 ${split}%，${rightLabel} 占画面 ${100 - split}%`}
           style={{ clipPath: zoom > 1 ? 'inset(0 calc(' + (100 - split) + '% - 25px) 0 calc(' + split + '% - 25px))' : undefined }}
           onPointerDown={event => event.stopPropagation()} onChange={event => setSplit(event.target.valueAsNumber)} />
       </> : <>

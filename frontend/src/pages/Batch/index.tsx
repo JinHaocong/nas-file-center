@@ -128,7 +128,7 @@ export const BatchPage: React.FC = () => {
     if (next !== operation) refocusToolPicker.current = true;
     setSearchParams(current => {
       const params = new URLSearchParams(current);
-      for (const key of ['directory', 'execution', 'preview', 'batch', 'mode', 'album_preview', 'album_batch']) params.delete(key);
+      for (const key of ['directory', 'execution', 'preview', 'preview_filter', 'batch', 'mode', 'album_preview', 'album_batch']) params.delete(key);
       if (next === 'quarantine') params.delete('operation');
       else params.set('operation', next);
       return params;
@@ -163,10 +163,10 @@ export const BatchPage: React.FC = () => {
           closeToolPicker();
         }
       }}>
-      <button type="button" className="nfc-studio-tool-picker-trigger" ref={attachToolPickerTrigger}
+      <button type="button" className="nfc-studio-tool-picker-trigger" aria-label="切换文件工具" title="切换文件工具" ref={attachToolPickerTrigger}
         aria-expanded={toolPickerOpen} aria-controls={toolPickerOpen ? toolPickerMenuId : undefined}
         onClick={() => setToolPickerOpen(open => !open)}>
-        <ConsoleIcon name="sliders" size={15} />切换文件工具<ConsoleIcon name="chevron-down" size={14} />
+        <ConsoleIcon name="sliders" size={15} /><span>切换文件工具</span><ConsoleIcon name="chevron-down" size={14} />
       </button>
       {toolPickerOpen && (
         <div id={toolPickerMenuId} className="nfc-v2-batch-operations nfc-studio-tool-picker-panel" role="group" aria-label="操作类型">
@@ -193,17 +193,18 @@ export const BatchPage: React.FC = () => {
       )}
     </div>
   );
-  const workspaceHeader = <PageHeader title={tool?.title ?? '批量处理'} actions={<ActionBar compact>
+  const workspaceActions = <ActionBar compact>
         {returnToFiles && <Link className="nfc-console-button nfc-console-button-secondary nfc-console-button-sm"
-          to={returnToFiles} state={{ restoreFileWorkspace: true }}>
-          <ConsoleIcon name="arrow-left" size={16} />返回文件空间
+          aria-label="返回文件空间" title="返回文件空间" to={returnToFiles} state={{ restoreFileWorkspace: true }}>
+          <ConsoleIcon name="arrow-left" size={16} /><span>返回文件空间</span>
         </Link>}
         {organizerTask && <Link className="nfc-console-button nfc-console-button-ghost nfc-console-button-sm"
-          to={'/tasks?' + new URLSearchParams({ task: organizerTask })} state={{ fileWorkspaceReturn: returnToFiles }}>
-          <ConsoleIcon name="activity" size={16} />查看任务
+          aria-label="查看任务" title="查看任务" to={'/tasks?' + new URLSearchParams({ task: organizerTask })} state={{ fileWorkspaceReturn: returnToFiles }}>
+          <ConsoleIcon name="activity" size={16} /><span>查看任务</span>
         </Link>}
         {toolChooser}
-      </ActionBar>} />;
+      </ActionBar>;
+  const workspaceHeader = <PageHeader title={tool?.title ?? '批量处理'} actions={workspaceActions} />;
 
   return (
     <div className="nfc-operations-page nfc-batch-page nfc-page-layout-workbench nfc-v2-batch"
@@ -268,7 +269,7 @@ export const BatchPage: React.FC = () => {
         </DataPanel>
       </div>}
       {operation === 'media-sort' && <MediaSortEditor />}
-      {operation === 'media-organize' && <MediaOrganizerBatchEditor workspaceHeader={workspaceHeader} />}
+      {operation === 'media-organize' && <MediaOrganizerBatchEditor workspaceHeader={workspaceHeader} workspaceActions={workspaceActions} />}
     </div>
   );
 };

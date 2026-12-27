@@ -172,7 +172,7 @@ export const SchedulerPage: React.FC = () => {
           正在读取计划任务…
         </div>}
         {!isError && !isLoading && items.length === 0 && (schedules.length === 0
-          ? <ConsoleEmpty title="暂无计划任务" description="可以由管理员创建定时任务。" />
+          ? <ConsoleEmpty title="暂无计划任务" description={isAdmin ? '按时区安排索引、扫描或工作流预览。' : '可以由管理员创建定时任务。'} />
           : <ConsoleEmpty title={visibility === 'enabled' ? '暂无启用计划' : '暂无停用计划'}
               description="可切换筛选查看其他状态的计划任务。" />)}
         {!isError && !isLoading && items.length > 0 && (

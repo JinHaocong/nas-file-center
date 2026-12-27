@@ -7,6 +7,7 @@ import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
 import { ConflictHoldButton } from './ConflictHoldButton';
 
+import { requestResponse } from '../../api/request';
 import { getStructuredApiError } from '../../api/errors';
 import { loadConflictImage, type ConflictImageSide, type MediaConflictEntry, type OrganizerJobId } from '../../api/mediaOrganizerBatch';
 
@@ -38,15 +39,26 @@ function photoGeometry(image: Size, viewport: Size, view: View) {
   return { width, height, xLimit, yLimit, x: view.x * xLimit, y: view.y * yLimit };
 }
 
+/** A pending preview has no execution ID. Use the same authenticated cover as the browser. */
+async function previewCover(path: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ path, kind: 'file' });
+  const response = await requestResponse('/api/media/thumbnail?' + params, { credentials: 'same-origin', signal });
+  if (!response.ok || response.headers.get('content-type')?.split(';', 1)[0] !== 'image/jpeg') {
+    throw new Error('封面暂不可用');
+  }
+  return { blob: await response.blob(), dimensions: '', format: '' };
+}
+
 /** Load the comparison only while its dialog is mounted and release decoded data on close. */
-function useConflictImage(job: OrganizerJobId, unit: string, side: ConflictImageSide) {
+function useConflictImage(job: OrganizerJobId, unit: string, side: ConflictImageSide, cover?: string) {
   const [image, setImage] = useState<ImageLoad>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     let url = '';
     setImage(undefined);
-    void loadConflictImage(job, unit, side, controller.signal).then(async ({ blob, ...details }) => {
+    const image = cover ? previewCover(cover, controller.signal) : loadConflictImage(job, unit, side, controller.signal);
+    void image.then(async ({ blob, ...details }) => {
       if (controller.signal.aborted) return;
       url = URL.createObjectURL(blob);
       const decoder = new Image();
@@ -62,7 +74,7 @@ function useConflictImage(job: OrganizerJobId, unit: string, side: ConflictImage
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [attempt, job, side, unit]);
+  }, [attempt, job, side, unit, cover]);
   return {
     image,
     retry: () => setAttempt(previous => previous + 1),
@@ -224,10 +236,11 @@ export interface ConflictComparisonPair {
 type PhotoControls = Pick<PhotoPanelProps, 'onHold' | 'onZoom' | 'onPan' | 'onSelect'>;
 
 /** Scope both image requests, their decoded URLs and pointer state to the current pair. */
-function ComparisonPhotos({ job, unit, pair, active, linked, views, heldSide, mobile, ...controls }: PhotoControls & {
+function ComparisonPhotos({ job, unit, pair, active, linked, views, heldSide, mobile, covers, ...controls }: PhotoControls & {
   job: OrganizerJobId;
   unit: string;
   pair: ConflictComparisonPair;
+  covers?: boolean;
   active: ConflictImageSide;
   linked: boolean;
   views: Record<ConflictImageSide, View>;
@@ -235,8 +248,8 @@ function ComparisonPhotos({ job, unit, pair, active, linked, views, heldSide, mo
   mobile: boolean;
 }) {
   const images = {
-    source: useConflictImage(job, unit, 'source'),
-    target: useConflictImage(job, unit, 'target'),
+    source: useConflictImage(job, unit, 'source', covers ? pair.source.path : undefined),
+    target: useConflictImage(job, unit, 'target', covers ? pair.target.path : undefined),
   };
   return <div className="nfc-conflict-compare-photos">
     {sides.map(side => <ComparisonPhoto key={side} unit={unit} images={images} held={heldSide === side}
@@ -250,6 +263,7 @@ interface CompareProps {
   job: OrganizerJobId;
   unit: string;
   pair?: ConflictComparisonPair;
+  covers?: boolean;
   initialSide: ConflictImageSide;
   navigation: { position?: number; total?: number; onPrevious?: () => void; onNext?: () => void };
   loading: boolean;
@@ -260,7 +274,7 @@ interface CompareProps {
 }
 
 /** Keep both rendered frames in one comparison, with one shared view while synchronization is enabled. */
-export function OrganizerConflictCompare({ job, unit, pair, initialSide, navigation, loading, error, onRetry,
+export function OrganizerConflictCompare({ job, unit, pair, covers, initialSide, navigation, loading, error, onRetry,
   returnFocus, onClose }: CompareProps) {
   const { isMobile } = useResponsive();
   const pairKey = pair ? JSON.stringify([job, unit, pair.source.path, pair.target.path]) : null;
@@ -320,7 +334,7 @@ export function OrganizerConflictCompare({ job, unit, pair, initialSide, navigat
         <header className="nfc-conflict-compare-heading">
           <span className="nfc-conflict-compare-icon"><Images size={22} strokeWidth={1.8} aria-hidden="true" /></span>
           <div className="nfc-conflict-compare-title">
-            <Dialog.Title>对比冲突图片</Dialog.Title><Dialog.Description>{unitName}</Dialog.Description>
+            <Dialog.Title>{covers ? '对比冲突封面' : '对比冲突图片'}</Dialog.Title><Dialog.Description>{unitName}</Dialog.Description>
           </div>
           <div className="nfc-conflict-compare-heading-actions">
             <div className="nfc-conflict-compare-navigation" role="group" aria-label="切换冲突">
@@ -346,7 +360,7 @@ export function OrganizerConflictCompare({ job, unit, pair, initialSide, navigat
             {side === 'source' ? '拟移动的图片' : '目标已有的图片'}
           </button>)}
         </div>}
-        {pair ? <ComparisonPhotos key={pairKey} job={job} unit={unit} pair={pair} active={active} linked={linked}
+        {pair ? <ComparisonPhotos key={pairKey} job={job} unit={unit} pair={pair} covers={covers} active={active} linked={linked}
           views={views} heldSide={heldSide} mobile={isMobile} onPan={changeView} onSelect={setActive} onHold={onHold} onZoom={zoom} />
           : <div className="nfc-conflict-compare-placeholder" role={error ? 'alert' : 'status'}>
             <ConsoleIcon name={loading ? 'image' : 'image-off'} size={23} />

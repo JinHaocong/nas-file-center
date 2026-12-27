@@ -1,0 +1,46 @@
+/* Shared form and ledger geometry for the file tools. Keep the existing native table and disclosure semantics. */
+html[data-paper] .nfc-studio .nfc-page-content :is(.nfc-tool-workspace,.nfc-record-workspace,.nfc-v2-dashboard) {
+  --tool-space:16px; --nfc-detail-gap:16px;
+  font-size:14px; line-height:1.5; color:var(--paper-ink);
+}
+html[data-paper] .nfc-studio .nfc-page-content .nfc-data-panel {
+  --nfc-shell-card-radius:var(--paper-radius);
+  --nfc-shell-card-shadow:var(--paper-shadow);
+  border-color:var(--paper-line); border-radius:var(--paper-radius); background-color:var(--paper-surface);
+}
+html[data-paper] .nfc-studio .nfc-page-content :is(.nfc-data-panel-title,.nfc-metric-title) { font-weight:610; letter-spacing:-.012em; }
+html[data-paper] .nfc-studio .nfc-page-content .nfc-data-panel > .nfc-data-panel-header { border-bottom-color:var(--paper-hair); }
+html[data-paper] .nfc-studio :is(.nfc-tool-workspace,.nfc-record-workspace) :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea) { border-color:var(--paper-line); border-radius:10px; }
+html[data-paper] .nfc-studio .nfc-page-content .nfc-operations-page :is(.nfc-data-panel-description,.nfc-page-alert,.nfc-form-hint) { line-height:1.6; }
+html[data-paper] .nfc-studio :is(.nfc-v2-table,.nfc-data-table) th { background:var(--paper-soft); color:var(--paper-sub); font-weight:550; }
+html[data-paper] .nfc-studio :is(.nfc-v2-table,.nfc-data-table) td { border-color:var(--paper-hair); color:var(--paper-body); }
+html[data-paper] .nfc-studio :is(.nfc-v2-table,.nfc-data-table) tr:hover td { background-color:var(--paper-soft); }
+html[data-paper] .nfc-studio :is(.nfc-settings-section-nav,.nfc-metric-grid,.nfc-metric-card) { background-color:var(--paper-surface); border-color:var(--paper-line); }
+html[data-paper] .nfc-studio .nfc-settings-section-nav [aria-selected=true] { background:var(--paper-selected); color:var(--paper-ink); box-shadow:none; }
+html[data-paper] .nfc-studio .nfc-tool-workspace .nfc-panel-count { background:var(--paper-selected); font-weight:540; }
+html[data-paper] .nfc-studio .nfc-page-content .nfc-tool-workspace .nfc-data-panel-header:has(.nfc-data-panel-action) { align-items:center; }
+html[data-paper] .nfc-studio .nfc-operations-page :is(.nfc-data-panel-description,.nfc-data-panel-title,.nfc-page-title) { text-wrap:pretty; }
+html[data-paper] .nfc-studio .nfc-page-content .nfc-page-header .nfc-page-header-copy:has(.nfc-paper-scene) { isolation:isolate; }
+html[data-paper] .nfc-studio .nfc-page-content .nfc-page-header .nfc-page-header-copy:has(.nfc-paper-scene) .nfc-page-description a { color:var(--paper-hot); }
+@media(min-width:768px) {
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-settings-page .nfc-settings-section-nav { padding:7px; border-radius:15px; }
+  html[data-paper] .nfc-studio .nfc-settings-section-nav button { min-height:43px; border-radius:10px; font-size:14px; }
+  html[data-paper] .nfc-studio .nfc-settings-page .paper-appearance .nfc-data-panel-header { min-height:68px; padding-block:13px !important; }
+}
+@media(max-width:767px) {
+  html[data-paper] .nfc-studio .nfc-page-content :is(.nfc-tool-workspace,.nfc-record-workspace) { --tool-space:12px; --nfc-detail-inset:15px; --nfc-detail-gap:12px; }
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-settings-page .paper-appearance .nfc-data-panel-header {
+    flex-flow:row nowrap; align-items:center; justify-content:space-between; padding:10px 14px !important; min-height:56px;
+  }
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-settings-page .paper-appearance .nfc-data-panel-header > * { width:auto; flex:none; }
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-settings-page .paper-appearance .nfc-console-button { border-color:transparent; background:none; font-size:13px; }
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-settings-section-nav { scroll-snap-type:x proximity; overscroll-behavior-x:contain; border-radius:14px; }
+  html[data-paper] .nfc-settings-section-nav button { scroll-snap-align:start; }
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-data-panel-title { font-size:16px; }
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-data-panel-description { font-size:12.5px; }
+  html[data-paper] .nfc-v2-mobile-nav-dialog.nfc-studio-tools-dialog { max-height:min(93dvh, calc(100dvh - env(safe-area-inset-top) - 12px)); border-radius:23px 23px 0 0; }
+  html[data-paper] .nfc-studio-tool-directory .nfc-v2-nav-group { padding:4px 12px; border:1px solid var(--paper-line); border-radius:16px; background:var(--paper-surface); }
+  html[data-paper] .nfc-studio-tool-directory .nfc-v2-nav-group-title { padding:9px 4px; }
+  html[data-paper] .nfc-studio-tool-directory .nfc-v2-nav-group .nfc-v2-nav-item { padding:0 5px; min-height:46px; font-size:14px; font-weight:510; }
+  html[data-paper] .nfc-studio-tool-directory .nfc-v2-nav-item + .nfc-v2-nav-item { border-top:1px solid var(--paper-hair); }
+}

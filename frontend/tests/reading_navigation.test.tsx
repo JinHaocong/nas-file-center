@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import * as Dialog from '@radix-ui/react-dialog';
 import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router-dom';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
 import { tasksApi } from '../src/api/tasks';
+import { filesystemApi, type IndexHit } from '../src/api/filesystem';
+import { GlobalSearch } from '../src/components/layout/GlobalSearch';
 import { authApi } from '../src/api/auth';
 import { TaskLogTable } from '../src/components/tasks/TaskLogTable';
 import { TaskDetailDrawer } from '../src/components/tasks/TaskDetailDrawer';
@@ -115,13 +118,14 @@ test('pagination validates jumps on Enter within forms and synchronizes size and
 });
 
 /** Mount the real reading components with a fresh query cache and desktop layout. */
-function mountTaskReader(t: TestContext, content: React.ReactNode, initialUrl = '/tasks') {
+function mountTaskReader(t: TestContext, content: React.ReactNode, initialUrl = '/tasks',
+  mockNode?: (node: React.ReactElement<any>) => unknown) {
   const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const pane = Object.assign(new EventTarget(), { scrollTop: 0 });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { title: '' }) });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), {
-    innerWidth: 1440,
+    innerWidth: 1440, setTimeout, clearTimeout,
     scrollY: 0,
     scrollTo({ top }: ScrollToOptions) { this.scrollY = top ?? 0; },
     requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 0),
@@ -133,7 +137,7 @@ function mountTaskReader(t: TestContext, content: React.ReactNode, initialUrl = 
   </MemoryRouter>;
   let view!: ReactTestRenderer;
   act(() => { view = TestRenderer.create(wrapper(content), {
-    createNodeMock: node => node.props.className?.includes('nfc-record-workspace') ? { closest: () => pane } : null,
+    createNodeMock: node => node.props.className?.includes('nfc-record-workspace') ? { closest: () => pane } : mockNode?.(node) ?? null,
   }); });
   t.after(() => {
     act(() => view.unmount());
@@ -574,4 +578,237 @@ test('event context disclosure only references a mounted target', async t => {
   assert.ok(view.root.findByProps({ id: trigger.props['aria-controls'] }).findByType('pre'));
   act(() => trigger.props.onClick());
   assert.equal(trigger.props['aria-controls'], undefined);
+});
+
+test('live log links preserve the exact task ID and close back into the filtered ledger', async t => {
+  const id = String(taskItem.id);
+  const requested: string[] = [];
+  t.mock.method(sheets, 'ConsoleSheet', (props: React.ComponentProps<typeof ConsoleSheet>) =>
+    props.open ? <section aria-label={props.title}>{props.children}</section> : null);
+  t.mock.method(tasksApi, 'listTasks', async () => ({ items: [taskItem], total: 1, page: 1, page_size: 50 }));
+  t.mock.method(tasksApi, 'getWorkerStatus', async () => ({ status: 'online' }));
+  t.mock.method(tasksApi, 'getTaskDetail', async () => ({ ...taskItem, id: 90_071_992_547_409_936, checkpoint: {}, payload: {} }));
+  t.mock.method(tasksApi, 'getTaskLogs', async taskId => {
+    requested.push(taskId);
+    return { items: [taskLog], page: 1, page_size: 50, total: 1 };
+  });
+  const { view } = mountTaskReader(t, <TasksPage />, `/tasks?task=${id}&view=logs&q=海岸`);
+  const reader = () => view.root.findByType(TaskDetailDrawer);
+  await waitForReader(() => view.root.findAllByProps({ 'aria-label': '任务事件' }).length > 0, 'direct task log link');
+  assert.equal(reader().props.logsOnly, true);
+  assert.equal(reader().findByType(TaskLogTable).props.taskId, id);
+  assert.deepEqual(requested, [id]);
+  act(() => reader().props.onClose());
+  assert.equal(reader().props.open, false);
+  assert.equal(view.root.findByProps({ 'aria-label': '搜索全部任务历史' }).props.value, '海岸');
+  act(() => view.root.findByProps({ className: 'nfc-paper-log-launch' }).props.onClick({ currentTarget: { focus() {} } }));
+  assert.equal(reader().props.taskId, id);
+  assert.equal(reader().props.logsOnly, true);
+  act(() => reader().props.onClose());
+  assert.equal(reader().props.open, false);
+});
+
+test('following reaches the last page, preserves disclosures while reading and counts events across page boundaries', async t => {
+  const id = String(taskItem.id);
+  let total = 99;
+  t.mock.method(tasksApi, 'getTaskLogs', async (_, { page, pageSize }) => ({
+    items: [{ ...taskLog, id: page, message: `日志页 ${page}`, level: 'warning',
+      context: { source: 'DSC_0198.jpg', nested: [{ api_key: 'must-not-display' }] } }], page, page_size: pageSize, total,
+  }));
+  const { view, query } = mountTaskReader(t, <TaskLogTable taskId={id} status="running" timeline />);
+  const output = () => JSON.stringify(view.toJSON());
+  const panel = () => view.root.findByProps({ 'aria-label': '任务事件' });
+  const refresh = async () => { await act(async () => { await query.invalidateQueries({ queryKey: ['taskLogs', id] }); }); };
+  await waitForReader(() => output().includes('日志页 2'), 'most recent log page');
+  act(() => panel().findByProps({ 'aria-expanded': false }).props.onClick());
+  assert.match(output(), /REDACTED/);
+  assert.doesNotMatch(output(), /must-not-display/);
+  total = 102;
+  await refresh();
+  await waitForReader(() => output().includes('新增 3 条 · 回到最新'), 'indicator of unread events');
+  assert.match(output(), /日志页 2/);
+  assert.match(output(), /DSC_0198/);
+  act(() => view.root.findByProps({ className: 'nfc-paper-log-return' }).props.onClick());
+  await waitForReader(() => output().includes('日志页 3'), 'return to last page');
+  assert.doesNotMatch(output(), /DSC_0198/);
+  act(() => panel().props.onScroll({ currentTarget: { scrollHeight: 1000, clientHeight: 400, scrollTop: 210 } }));
+  total++;
+  await refresh();
+  await waitForReader(() => output().includes('新增 1 条 · 回到最新'), 'manual scroll suspension');
+  act(() => view.root.findByProps({ className: 'nfc-paper-log-return' }).props.onClick());
+  total = 151;
+  await refresh();
+  await waitForReader(() => output().includes('日志页 4'), 'follow across page rollover');
+});
+
+test('mobile logs retain a temporary offline snapshot but discard it after permission loss', async t => {
+  t.mock.method(responsive, 'useResponsive', () => ({ isMobile: true, isDesktop: false, isTablet: false }));
+  let failure = 0;
+  t.mock.method(tasksApi, 'getTaskLogs', async () => {
+    if (failure) throw Object.assign(new Error('服务异常'), { status: failure });
+    return { items: [taskLog], page: 1, page_size: 50, total: 1 };
+  });
+  const { view, query } = mountTaskReader(t, <TaskLogTable taskId={taskItem.id} status="running" timeline />);
+  const text = () => JSON.stringify(view.toJSON());
+  await waitForReader(() => text().includes('第一页日志'), 'first log snapshot');
+  const refresh = async () => { await act(async () => { await query.invalidateQueries({ queryKey: ['taskLogs'] }); }); };
+  failure = 503;
+  await refresh();
+  await waitForReader(() => text().includes('更新中断'), 'offline message');
+  assert.match(text(), /第一页日志/);
+  failure = 403;
+  await refresh();
+  await waitForReader(() => text().includes('加载日志失败'), 'permission failure');
+  assert.doesNotMatch(text(), /第一页日志/);
+});
+
+test('global search prefers exact filenames, then recent directories, and filters on the server before truncation', async (t) => {
+  const hit = (path: string): IndexHit => ({ path, type: 'file', name: path.split('/').pop()!, size: 32 });
+  const image = hit('/data/海岸.jpg/01.jpg');
+  const recent = hit('/data/最近/海岸.JPG');
+  const other = hit('/data/归档/海岸.jpg');
+  const requests: string[] = [];
+  t.mock.method(filesystemApi, 'listRecent', async () => ({ items: [{ path: '/data/最近', exists: true }] }));
+  t.mock.method(filesystemApi, 'listFavorites', async () => ({ items: [] }));
+  t.mock.method(filesystemApi, 'searchIndex', async (q, kind, limit, _signal, type) => {
+    assert.ok(limit > 0 && limit <= 24);
+    requests.push(`${kind}/${type}/${q}`);
+    if (type === 'video') return { items: [hit('/data/海岸.jpg/步道.MOV')], truncated: false };
+    return { items: [image, other, recent], truncated: true };
+  });
+  const list = {
+    scrollTop: 0,
+    scrollTo: (_x: number, y: number) => {
+      list.scrollTop = y;
+    },
+  };
+  let focused = 0;
+  const { view } = mountTaskReader(
+    t,
+    <Dialog.Root open>
+      <GlobalSearch close={() => {}} />
+    </Dialog.Root>,
+    '/dashboard',
+    (node) =>
+      node.props.className === 'finder-results'
+        ? list
+        : node.type === 'input'
+          ? {
+              focus() {
+                focused++;
+              },
+            }
+          : null,
+  );
+  const input = view.root.findByType('input');
+  act(() => input.props.onChange({ target: { value: '海岸.jpg' } }));
+  const hits = () => view.root.findAllByProps({ role: 'option' });
+  await waitForReader(() => requests.includes('all/any/海岸.jpg') && hits().length === 3, 'ranked index matches');
+  assert.deepEqual(
+    hits().map((row) => row.findByType('small').children[0].props.text),
+    ['/data/最近', '/data/归档', '/data/海岸.jpg'],
+  );
+  const files = view.root
+    .findByProps({ 'aria-label': '搜索范围' })
+    .findAllByType('button')
+    .find((b) => b.children.join('') === '文件')!;
+  act(() => files.props.onClick());
+  await waitForReader(() => hits().length === 3 && requests.includes('file/any/海岸.jpg'), 'all files');
+  const video = view.root.findByProps({ 'data-type': 'video' });
+  assert.equal(video.findAllByType('span').length, 0, 'a truncated result must not imply that no videos exist');
+  list.scrollTop = 89;
+  act(() => video.props.onClick());
+  await waitForReader(() => requests.includes('file/video/海岸.jpg') && hits().length === 1, 'remote video filter');
+  assert.equal(list.scrollTop, 0);
+  assert.match(JSON.stringify(view.toJSON()), /步道.MOV/);
+  act(() => view.root.findByProps({ 'data-type': 'any' }).props.onClick());
+  await waitForReader(() => list.scrollTop === 89, 'scroll restored after category switch');
+  assert.ok(focused >= 4);
+});
+
+test('older logs preserve the visible row and disclosure, and copying uses only redacted values', async (t) => {
+  const id = String(taskItem.id);
+  let insertedHeight = () => 0;
+  let copied = '';
+  const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      clipboard: {
+        writeText: async (text: string) => {
+          copied = text;
+        },
+      },
+    },
+  });
+  t.after(() => {
+    if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  });
+  const current = {
+    ...taskLog,
+    id: 51,
+    message: '核对任务 token=hidden-inline',
+    context: { session: 'hidden-id', source: '001.jpg', nested: [{ api_key: 'hidden-key' }] },
+  };
+  const old = Array.from({ length: 50 }, (_, i) => ({ ...taskLog, id: i + 1 }));
+  t.mock.method(tasksApi, 'getTaskLogs', async (key, { page, pageSize }) => {
+    assert.equal(key, id);
+    assert.equal(pageSize, 50);
+    return { items: page === 1 ? old : [current], total: 51, page, page_size: pageSize };
+  });
+  const row = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ top: insertedHeight() + 50, bottom: insertedHeight() + 100 }),
+  };
+  const pane = {
+    scrollTop: 0,
+    scrollHeight: 100,
+    getBoundingClientRect: () => ({ top: 0, bottom: 100 }),
+    style: { removeProperty() {} },
+    querySelectorAll: () => [row],
+    querySelector: () => row,
+  };
+  const { view } = mountTaskReader(t, <TaskLogTable taskId={id} status="completed" timeline />, '/tasks', (node) => {
+    return node.props.className === 'nfc-paper-log-timeline' ? pane : null;
+  });
+  const earlier = () => view.root.findByProps({ className: 'nfc-paper-log-earlier' });
+  await waitForReader(() => view.root.findAllByProps({ 'data-event': 51 }).length === 1, 'last log page');
+  const open = view.root.findByProps({ 'data-event': 51 }).findByProps({ 'aria-expanded': false });
+  act(() => open.props.onClick());
+  const copy = view.root.findByProps({ className: 'nfc-paper-log-copy' });
+  await act(async () => {
+    copy.props.onClick({ currentTarget: {} });
+  });
+  assert.match(copied, /001.jpg/);
+  assert.match(copied, /已脱敏/);
+  assert.doesNotMatch(copied, /hidden-(id|key|inline)/);
+  assert.equal(copy.props['data-state'], 'copied');
+  pane.scrollTop = 0;
+  // Mock the same element's offset before and after the React commit.
+  insertedHeight = () => (view.root.findAllByType('li').length > 1 ? 1800 : 0);
+  await act(async () => {
+    earlier().props.onClick();
+  });
+  assert.equal(view.root.findAllByType('li').length, 51);
+  assert.equal(open.props['aria-expanded'], true);
+  assert.equal(pane.scrollTop, 1800);
+  assert.equal(view.root.findAllByProps({ className: 'nfc-paper-log-earlier' }).length, 0);
+});
+
+test('an older-page permission denial clears already visible logs and prevents further copies', async (t) => {
+  let first = true;
+  t.mock.method(tasksApi, 'getTaskLogs', async (_, { page }) => {
+    if (page === 1 && !first) throw Object.assign(new Error('权限已变更'), { status: 403 });
+    first = false;
+    return { items: [{ ...taskLog, id: page, message: '受保护的记录' }], total: 51, page, page_size: 50 };
+  });
+  const { view } = mountTaskReader(t, <TaskLogTable taskId={taskItem.id} status="completed" timeline />);
+  await waitForReader(() => view.root.findAllByProps({ 'data-event': 2 }).length === 1, 'last log page');
+  act(() => view.root.findByProps({ 'data-event': 2 }).findByType('button').props.onClick());
+  await act(async () => {
+    view.root.findByProps({ className: 'nfc-paper-log-earlier' }).props.onClick();
+  });
+  assert.match(JSON.stringify(view.toJSON()), /权限已变更/);
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /受保护的记录|复制脱敏详情/);
 });

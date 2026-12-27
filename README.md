@@ -4,7 +4,7 @@
 
 <a href="https://jinhaocong.github.io/nas-file-center/"><img src="README.assets/demo-button.svg" alt="在线体验" width="104" height="37" align="absmiddle"></a>&nbsp;&nbsp; 免登录 · 可点击操作 · 使用示例文件
 
-**已发布镜像 `kerwinjhc/nas-file-center:2.0.36`** · `linux/amd64`
+**版本镜像 `kerwinjhc/nas-file-center:3.0.0`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -12,7 +12,7 @@
 
 ## 界面预览
 
-文件空间截图来自当前源码的生产构建。整理、工作流、任务和设置截图来自 `2.0.0` 的本地生产构建。所有画面使用演示数据。
+3.0.0「纸船」将文件浏览、选片和任务核对放到同一套桌面与手机界面中。下方截图来自 3.0.0 演示构建，使用内置示例文件。
 
 ### 文件空间
 
@@ -38,8 +38,28 @@
 #### 手机文件列表和详情
 
 <p>
-  <img src="README.assets/file-space-mobile.webp" alt="手机文件空间的两行工具、目录与文件分组" width="310">
+  <img src="README.assets/file-space-mobile.webp" alt="手机文件空间的目录导航、文件列表与底部工具栏" width="310">
   <img src="README.assets/file-space-mobile-detail.webp" alt="手机目录详情抽屉，展示封面、路径和预览整理入口" width="310">
+</p>
+
+</details>
+
+### 搜索与选片
+
+按 `⌘K` 或 `Ctrl+K` 搜索工具、目录和索引文件。手机从「更多」打开全局搜索。切换到「文件」后可按图片、视频和文档筛选，点选文件会定位到所在目录。
+
+![全局搜索按文件类型筛选海岸素材](README.assets/file-search.webp)
+
+<details>
+<summary>查看多选、参考图与手机快览</summary>
+
+桌面可框选并拖动工具栏换边停靠。手机沿复选框滑动即可连续挑选。快览可在本页的已选媒体与全部媒体间切换，固定参考图后，两张照片同步缩放。
+
+![桌面选片与浮动操作栏](README.assets/multi-desktop.webp)
+
+<p>
+  <img src="README.assets/multi-mobile.webp" alt="手机选片和可拖动操作栏" width="310">
+  <img src="README.assets/compare-mobile.webp" alt="手机固定参考图并对照主图" width="310">
 </p>
 
 </details>
@@ -57,13 +77,13 @@
 
 在手机上选中整理单元，可从详情抽屉查看路径变化和分桶结果。
 
-<img src="README.assets/media-organizer-mobile.webp" alt="手机深色整理详情，显示源路径、目标路径及图片和视频桶" width="310">
+<img src="README.assets/media-organizer-mobile.webp" alt="手机整理详情，显示源路径、目标路径及图片和视频桶" width="310">
 
 ### 工作流中心
 
 从扫描范围、文件筛选到重命名与移动，逐步核对归档规则并保存修订。
 
-![工作流编辑页面，显示扫描、筛选、重命名和移动步骤](README.assets/workflow.webp)
+![工作流中心，列出已保存的工作流、启用状态和版本号](README.assets/workflow.webp)
 
 ### 任务中心
 
@@ -71,13 +91,16 @@
 
 ![任务中心深色桌面界面](README.assets/tasks-dark.webp)
 
-<img src="README.assets/tasks-mobile.webp" alt="窄屏下的任务中心卡片与底部导航" width="360">
+<p>
+  <img src="README.assets/tasks-mobile.webp" alt="手机任务中心与底部导航" width="310">
+  <img src="README.assets/logs-mobile.webp" alt="展开任务告警，核对源路径与目标路径" width="310">
+</p>
 
 ### 系统设置
 
-各标签显示各自的设置项。「界面显示」控制当前浏览器的媒体缩略图偏好。
+「场景与动效」可以跟随本地时间切换晨曦、白昼、黄昏与星夜，也可调整列表密度、动效强度和任务提醒。
 
-![系统设置的界面显示标签和全局缩略图开关](README.assets/settings-appearance.webp)
+![场景与动效设置，展示时段、动效和显示偏好](README.assets/settings-appearance.webp)
 
 </details>
 
@@ -169,10 +192,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:2.0.36
+    image: kerwinjhc/nas-file-center:3.0.0
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:2.0.36
+    image: kerwinjhc/nas-file-center:3.0.0
     platform: linux/amd64
 ```
 
@@ -200,14 +223,14 @@ docker compose -f compose.yaml -f compose.image.yaml up -d --no-build --pull alw
 | --- | --- |
 | **进入目录** | 从左侧「位置」或顶部路径进入指定目录。桌面单击选中，双击目录或选中后按 Enter 进入。手机点目录直接进入。 |
 | **返回刚才的目录** | 点击「返回上一级」或使用浏览器后退。文件清单恢复原先的筛选、分页和滚动位置，并定位刚打开过的目录。 |
-| **批量处理所选文件** | 点「多选」勾选文件，列表底部显示数量和总大小。可全选本页、按 Shift 连选或跨页累加，再复制路径或进入「批量重命名」核对预览。 |
-| **边看图边挑选** | 在快览中按 `M` 或点「选中此文件」。缩略图上的勾标记已选文件，关闭快览后可直接在列表底部批量操作。 |
-| **核对已选文件** | 点底部的已选数量，查看跨页勾选的文件。移出一项后，可点清单底部的「撤销」将它放回原位。 |
+| **批量处理所选文件** | 点「多选」勾选文件，浮动工具栏显示数量和总大小。可全选本页、按 Shift 连选或跨页累加，再复制路径或进入「批量重命名」核对预览。 |
+| **边看图边挑选** | 在快览中按 `M` 或点「选中此项」。缩略图上的勾标记已选文件，关闭快览后可直接在浮动工具栏批量操作。 |
+| **核对已选文件** | 点浮动工具栏中的已选数量，查看跨页勾选的文件。移出一项后，可点清单底部的「撤销」将它放回原位。 |
 | **找当前目录里的文件** | 在顶部输入关键词，按 Enter 或点击「搜索」。可通过清除按钮返回完整列表。 |
 | **目录刷新失败** | 页面保留上次读取的文件、当前详情和已有勾选。点击列表上方的「重试」，刷新成功后可继续批量操作。 |
 | **核对文件或目录** | 在详情栏点「复制路径」可复制容器路径，展开旁边的箭头可选已配置的 NAS 路径格式。手机可从工具栏或文件打开详情。 |
 | **看封面或切换密度** | 在顶部切换列表与网格，或直接用图片图标开关缩略图。 |
-| **找全站工具** | 打开顶部工具菜单，或按 `Ctrl+K` / `⌘K`。从文件空间的「运行概览」可查看索引、扫描和任务摘要。 |
+| **跨目录找文件** | 按 `Ctrl+K` / `⌘K` 可同时搜索工具、收藏、最近访问和已索引的目录及文件。找不到时先确认允许访问范围，再到「文件索引」更新对应目录。 |
 
 ### 整理一个目录
 
@@ -246,12 +269,13 @@ PikPak 默认同时运行 2 个任务，共享 4 个文件下载名额，每个�
 
 ### 调整缩略图和主题
 
-- 在文件空间的工具栏使用缩略图开关，也可在「系统设置 → 界面显示」里切换「显示媒体缩略图」。偏好记在当前浏览器，适用于使用媒体缩略图的页面。
+- 在文件空间的工具栏使用缩略图开关，也可在「系统设置 → 场景与动效」里切换「显示媒体缩略图」。偏好记在当前浏览器，适用于使用媒体缩略图的页面。
 - 在顶部主题菜单切换浅色、深色或跟随系统。手机上的主题选项位于底部「更多」菜单。
 
 ### 查看后台任务和报告
 
-- 从「任务中心」查看任务进度、失败原因和日志。扫描或整理在后台运行，可离开页面后再返回查看结果。
+- 从「任务中心」进入「实时日志」。回看时新日志会累积计数，点击「回到最新」继续跟随。可以加载更早的记录，或从告警中复制脱敏详情。分享前请检查其中的文件名和路径。
+- 任务动态优先显示需要处理的结果。在文件空间收起卡片后，点击胶囊可再次展开。「系统设置 → 场景与动效 → 任务提醒」可以切换全部、仅需处理或静音。
 - 在「任务中心」查看智能整理报告盘点。删除任务时，满足安全条件的报告可由 Worker 回收。失败或中断任务的恢复资料会保留。
 - 管理员清理智能媒体去重任务时，整次扫描的关联任务、分组、复核选择、计划和日志会一起清理，默认保留指纹、比对缓存和忽略记录。可单独勾选「清理扫描缓存」或「清理忽略记录」。批量选择全部终态时，勾选的清理范围还包括以前保留且已无扫描引用的数据。其他扫描仍引用的数据、执行中或等待核对的任务、回收站与隔离区文件、恢复凭据和审计记录会保留。
 - 遇到任务长时间停在运行中时，检查 Worker 心跳、任务日志以及 SQLite 锁等待。[Worker 与 NAS 排障](docs/worker-restart-diagnosis.md)

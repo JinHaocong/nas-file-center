@@ -9,15 +9,13 @@ import { Header } from '../components/Header';
 import { ResponsiveNav } from '../components/layout/ResponsiveNav';
 import { MobileDock } from '../components/layout/MobileDock';
 import { WorkspaceNavigation } from '../components/layout/WorkspaceNavigation';
-import { currentDestination } from '../components/layout/navItems';
 import { ConsoleIcon } from '../components/ui/ConsoleIcon';
 import { WorkflowRunActivityProvider } from '../components/workflows/WorkflowRunActivity';
 import { useResponsive } from '../hooks/useResponsive';
-import { DemoBar } from '../demo/DemoBar';
 
 const navigationCompactKey = 'nfc_navigation_compact';
 
-/** With no saved preference, keep the existing navigation width for each workspace. */
+/** Start expanded unless the user explicitly collapsed the rail. */
 function readNavigationCompact(): boolean | undefined {
   try {
     const saved = window.localStorage.getItem(navigationCompactKey);
@@ -33,13 +31,26 @@ export const MainLayout: React.FC = () => {
   const { user, isAuthenticated, loading } = useAuth();
   const demo = isDemo();
   const { isMobile, isDesktop } = useResponsive();
+  const [landscape, setLandscape] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia?.('(orientation: landscape) and (min-width: 560px) and (max-width: 1023px) and (max-height: 540px)');
+    const sync = () => setLandscape(!!media?.matches);
+    sync();
+    media?.addEventListener?.('change', sync);
+    return () => media?.removeEventListener?.('change', sync);
+  }, []);
   const { pathname, search } = useLocation();
   const fileSpace = Boolean(matchPath('/dashboard', pathname)) && new URLSearchParams(search).get('view') !== 'overview';
   const [preferredCompact, setPreferredCompact] = useState(readNavigationCompact);
-  const compactNavigation = preferredCompact ?? (
-    !demo && (fileSpace || currentDestination(pathname, search) === '/batch?operation=media-organize')
-  );
+  const compactNavigation = preferredCompact ?? false;
+  const lastFiles = useRef<{ owner: typeof user; href: string }>();
+  useEffect(() => {
+    if (!isAuthenticated) lastFiles.current = undefined;
+    else if (fileSpace) lastFiles.current = { owner: user, href: pathname + search };
+  }, [isAuthenticated, fileSpace, user, pathname, search]);
+  const filesHref = !fileSpace && lastFiles.current?.owner?.id === user?.id ? lastFiles.current?.href ?? '/dashboard' : '/dashboard';
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
 
   const main = useRef<HTMLElement>(null);
@@ -48,24 +59,26 @@ export const MainLayout: React.FC = () => {
 
   useEffect(() => {
     if (!isAuthenticated || loading) return;
-    /** Open tool search from anywhere in the workspace, outside active task dialogs. */
+    /** Open global search from anywhere in the workspace, outside active task dialogs. */
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey ||
           !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
       if (navigationOpen) {
         event.preventDefault();
-        setNavigationOpen(false);
+        if (searching) setNavigationOpen(false);
+        else setSearching(true);
         return;
       }
       if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return;
       event.preventDefault();
       opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
         ? document.activeElement : document.querySelector<HTMLButtonElement>('.nfc-header-nav-toggle');
+      setSearching(true);
       setNavigationOpen(true);
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [isAuthenticated, loading, navigationOpen]);
+  }, [isAuthenticated, loading, navigationOpen, searching]);
 
   useEffect(() => {
     if (!demo) return;
@@ -87,7 +100,14 @@ export const MainLayout: React.FC = () => {
 
   /** Keep focus restoration bound to the exact trigger, including the phone dock. */
   function openNavigation(event: React.MouseEvent<HTMLButtonElement>) {
+    setSearching(false);
     opener.current = event.currentTarget;
+    setNavigationOpen(true);
+  }
+
+  function openSearch(event: React.MouseEvent<HTMLButtonElement>) {
+    opener.current = event.currentTarget;
+    setSearching(true);
     setNavigationOpen(true);
   }
 
@@ -111,20 +131,20 @@ export const MainLayout: React.FC = () => {
 
   const account = String(user?.id ?? '');
   return <WorkflowRunActivityProvider account={account} key={account}>
-    <div className={'nfc-app-shell nfc-v2-shell nfc-studio' + (fileSpace ? ' nfc-file-space-shell' : '')}>
+    <div data-rail={compactNavigation ? 'compact' : 'full'} className={'nfc-app-shell nfc-v2-shell nfc-studio' + (fileSpace ? ' nfc-file-space-shell' : '')}>
       <a className="nfc-v2-skip-link" href="#main-content">跳转到主要内容</a>
       <div className="nfc-app-main nfc-v2-main">
-        <Header isMobile={isMobile} navigationOpen={navigationOpen} onOpenNavigation={openNavigation} />
-        {demo && pathname !== '/media-dedupe' && <DemoBar />}
+        <Header isMobile={isMobile} navigationOpen={navigationOpen} onOpenNavigation={isMobile ? openNavigation : openSearch}
+          compact={compactNavigation} onToggleCompact={isDesktop ? toggleNavigationCompact : undefined} />
         <div className="nfc-workspace-frame">
-          {isDesktop && <WorkspaceNavigation compact={compactNavigation} onToggleCompact={toggleNavigationCompact} />}
+          {isDesktop && <WorkspaceNavigation compact={compactNavigation} onOpenNavigation={openNavigation} filesHref={filesHref} />}
           <main ref={main} className="nfc-page-content nfc-v2-page-content" id="main-content" tabIndex={-1}>
             <Outlet />
           </main>
         </div>
-        {isMobile && <MobileDock moreOpen={navigationOpen} onMore={openNavigation} />}
+        {(isMobile || landscape) && <MobileDock filesHref={filesHref} moreOpen={navigationOpen} onMore={openNavigation} />}
       </div>
-      <ResponsiveNav open={navigationOpen} onClose={() => setNavigationOpen(false)} opener={opener} />
+      <ResponsiveNav searching={searching} onSearch={() => setSearching(true)} open={navigationOpen} onClose={() => setNavigationOpen(false)} opener={opener} />
     </div>
   </WorkflowRunActivityProvider>;
 };
