@@ -15,7 +15,7 @@ import {
   type Pose,
   type Context,
 } from './sceneCanvas';
-import { raisedSail, swellAt } from './seaPhysics';
+import { raisedSail, swellAt, warningBrake } from './seaPhysics';
 const { sin, cos, exp, PI } = Math;
 
 /** The folded skiff, its rippled reflection, and an optional completion signal share one hull geometry. */
@@ -74,11 +74,17 @@ export function createSkiff({ main, scale: S, buf, colors, frame }: Brushes, moo
     return 1.32 * exp(-1.74 * age) * sin(age * 9.45) * stop;
   }
   function position(t: number, lag = 0): Pose {
-    const { steering: steer, energy, approach, tiltAge, tiltSide } = frame;
-    const lift = raisedSail(frame.resultAge - lag, frame.conflict);
-    const bank = frame.bank * exp(-lag * 4);
+    const { energy, approach, tiltAge, tiltSide } = frame;
+    const sample = lag > 0 ? frame.wake(lag) : frame;
+    const age = frame.resultAge - lag;
+    const lift = raisedSail(age, frame.conflict);
+    // Decelerate only the boat. The illuminated water and the lighthouse keep their own rhythm.
+    const brake = warningBrake(age, frame.conflict);
+    t -= brake * 0.62 * tau / 24;
+    const steer = sample.steering * (1 - brake * .72);
+    const bank = sample.bank * (1 - brake * .8);
     const x = moored ? 416 + 2.2 * cos(4 * t) : 395 + 68 * sin(t + 0.39) + 9 * sin(2 * t - 0.15)
-      + steer * 9 - bank * 2.3 - frame.panX * 5.5 + lift * 9,
+      + steer * 13 - bank * 2.9 - sample.panX * 5.5 + lift * 10.5,
       d = moored ? 0.87 : 0.94 + 0.064 * cos(t - 0.64),
       base = moored ? 108 : 104 + 5 * cos(t - 0.64),
       a = swell(t, x - 31) + 4.7 * swellAt(frame, x - 31, base, lag),
@@ -100,11 +106,11 @@ export function createSkiff({ main, scale: S, buf, colors, frame }: Brushes, moo
     return {
       x: x - 116 * travel + sin(PI * near) * 19 + heel * 4,
       y: 94 + near * (10 + 5 * cos(t - 0.64) + (0.25 * (a + b) + 0.5 * swell(t, x)) * sway + heave * 5.3
-        + swellAt(frame, x, base, lag) * 2.05 - 2.1 * lift - frame.panY * 1.75),
+        + swellAt(frame, x, base, lag) * 2.05 - 2.1 * lift - sample.panY * 1.75),
       scale: d * (0.3 + 0.7 * near),
-      yaw: 0.25 + 0.27 * cos(t + 0.46) + 0.052 * sin(4 * t + 0.5) + 0.34 * steer + 0.38 * travel + 0.105 * heel - 0.19 * lift,
+      yaw: 0.25 + 0.27 * cos(t + 0.46) + 0.052 * sin(4 * t + 0.5) + 0.395 * steer - 0.052 * bank + 0.38 * travel + 0.105 * heel - 0.19 * lift,
       pitch: -0.24 + 0.048 * sin(5 * t + 1.1) * sway + 0.086 * heave + 0.055 * lift,
-      roll: ((b - a) / 70 + 0.012 * sin(4 * t)) * sway - 0.027 + 0.027 * steer + 0.143 * heel + 0.068 * bank - 0.085 * lift,
+      roll: ((b - a) / 70 + 0.012 * sin(4 * t)) * sway - 0.027 + 0.027 * steer + 0.143 * heel + 0.075 * bank - 0.09 * lift,
     };
   }
   const beam = warm ? hull.createLinearGradient(2, 62, 225, 32) : null;
@@ -182,6 +188,17 @@ export function createSkiff({ main, scale: S, buf, colors, frame }: Brushes, moo
       poly(hull, [pt[6], pt[10]], '#ffcf85', 0.82 * lightStrength, 0.93);
       poly(hull, [pt[7], pt[1]], '#fff2d0', lightStrength, 1.42);
     }
+    // The facet facing the sun catches only a slender moving rim, repeated in its reflection.
+    if (warm || night) {
+      const glint = (0.52 + 0.48 * cos(5 * t + 3 * yaw)) * (1 - frame.fog * .68);
+      const rim = night ? '#cce5ff' : dawn ? '#fff8d1' : '#ffcc74';
+      poly(hull, [pt[6], pt[10]], rim, .24 + .55 * glint, 1.38);
+      poly(hull, [pt[7], pt[1]], rim, .41 + .55 * glint, 1.83);
+      const u = .51 + .41 * sin(4 * t + 2 * yaw);
+      const hx = pt[7][0] * (1 - u) + pt[1][0] * u, hy = pt[7][1] * (1 - u) + pt[1][1] * u;
+      halo(hull, hx, hy, 6, rim, glint * .63);
+      dot(hull, hx, hy, 1.14, '#fff9de', glint * .91);
+    }
     if (lift > 0) {
       const apex = pt[6], fold = pt[11];
       const seam: Point = [fold[0] + lift * 8, fold[1] - 0.7];
@@ -194,13 +211,15 @@ export function createSkiff({ main, scale: S, buf, colors, frame }: Brushes, moo
     // Reflection is sampled from the actual folded facets and distorted row by row.
     const water = y - 0.6,
       low = water - oy;
+    const impulse = (frame.tiltAge < 0 ? 0 : exp(-frame.tiltAge * 1.9)) + .44 * Math.abs(frame.bank) + .68 * lift;
     for (let j = 1; j < 43; j += 0.78) {
       const z = j / 43,
         crest = swellAt(frame, x, water + j) + 0.55 * (swellAt(frame, x + 33, water + j) - swellAt(frame, x - 33, water + j)),
         q = sin(j * 0.81 - t * 8) + 0.59 * sin(j * 1.63 + t * 12) + crest * 1.86,
         len = 0.44 + 0.51 * cos(j * 2.2 - t * 4) ** 2;
       c.globalAlpha = (1 - z) ** 1.55 * (0.64 + 0.105 * sin(j + 5 * t));
-      const dx = q * (1.25 + 9 * z) + sin(4 * t + 1.88 * j) * z * 13;
+      const impact = impulse * sin(j * .68 - 17 * t) * (1 - z);
+      const dx = q * (1.25 + 9 * z) + sin(4 * t + 1.88 * j) * z * 13 + impact * 6.3;
       c.drawImage(
         hull.canvas,
         0,
@@ -208,7 +227,7 @@ export function createSkiff({ main, scale: S, buf, colors, frame }: Brushes, moo
         244 * S,
         S * 1.46,
         ox + dx + crest * 4.3,
-        water + j + crest * 0.65,
+        water + j + crest * 0.65 + impact * .69,
         244,
         len,
       );
@@ -231,8 +250,14 @@ export function createSkiff({ main, scale: S, buf, colors, frame }: Brushes, moo
       const n = (i + (((t / tau) * 144) % 1)) / 13,
         pt = position(t - n * 0.54, (n * 0.54 * 24) / tau);
       for (let side of [-1, 1]) {
-        let x = pt.x + side * (40 * pt.scale + 29 * n),
-          y = pt.y + side * pt.roll * 36 + n * 8;
+        const curl = (pt.yaw - pose.yaw) * 25 * (1 - n);
+        let x = pt.x + side * (39 * pt.scale + 40 * n) + curl,
+          y = pt.y + side * pt.roll * 36 + n * 10 + side * curl * .17;
+        const silk = clamp(Math.abs(curl) / 9 + Math.abs(pt.roll - pose.roll) * 3.6) * (1 - n) * clamp(n * 14);
+        if (silk > .03) {
+          dash(c, x - 4, y + 1.8, 12, 1, night ? '#bedaff' : warm ? '#ffb465' : '#60828a', silk * .91);
+          dash(c, x - 2, y + 3.2, 7, .87, white, silk * .85);
+        }
         let v = clamp(0.56 - side * 0.44 * cos(t + 0.39));
         poly(
           c,
@@ -516,6 +541,28 @@ export function createSkiff({ main, scale: S, buf, colors, frame }: Brushes, moo
     }
   }
 
+  function launch(pose: Pose, age: number) {
+    // Two crests split off from the folded corners as the sail rises. Water falls back on a parabola.
+    const landing = age >= 2.5;
+    const u = landing ? (age - 2.5) * 2.3 : age;
+    const power = (landing ? 0.57 : 1) * (1 - frame.focus * 0.66);
+    if (u < 0 || u > 1.48) return;
+    for (const side of [-1, 1]) {
+      const x = pose.x + side * pose.scale * 36,
+        y = pose.y + side * pose.roll * 32 + 1.3;
+      ring(c, steel, x, y, u / 1.43, 0.87 * power, 98);
+      ring(c, night ? '#cde9ff' : glow, x, y, (u - 0.115) / 1.06, 0.88 * power, 79);
+      for (let i = 0; i < 11; i++) {
+        const v = (u - 0.085 - i * 0.017) / (0.46 + 0.16 * cos(i * 2.33));
+        if (v <= 0 || v >= 1) continue;
+        const dx = side * (9 + v * (21 + 14 * sin(i * 1.74)));
+        const dy = -4 * v * (1 - v) * (5 + 11 * cos(i * 2.63) ** 2);
+        dot(c, x + dx, y + dy, 0.76 + 0.34 * cos(i * 2), i % 3 ? steel : glow, 0.86 * power * sin(PI * v));
+        if (v > 0.62) ring(c, steel, x + dx, y + 1, (v - 0.62) / 0.38, 0.63 * power, 12);
+      }
+    }
+  }
+
   function draw(t: number, pose: Pose, eclipse: number) {
     sounding(pose);
     freightWake(t);
@@ -525,6 +572,7 @@ export function createSkiff({ main, scale: S, buf, colors, frame }: Brushes, moo
       start = frame.conflict ? 0.035 : 0.425,
       morph = a < 0 ? 0 : smooth(clamp((a - start) / (frame.conflict ? 0.79 : 0.655))) * smooth(clamp((3.05 - a) / 0.92));
     if (!frame.conflict && a >= 0) {
+      launch(pose, a);
       ring(c, glow, pose.x - 12, pose.y + 1, a / 1.46, 0.92, 90);
       ring(c, steel, pose.x + 18, pose.y + 1.5, (a - 2.55) / 0.50, 0.71, 55);
     }

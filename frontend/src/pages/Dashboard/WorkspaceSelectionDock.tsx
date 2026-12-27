@@ -92,15 +92,17 @@ export function WorkspaceSelectionDock({
       toolbar = host.querySelector('.nfc-file-workspace-toolbar');
     const r = host.getBoundingClientRect(),
       source = slot.getBoundingClientRect();
+    const viewport = window.visualViewport;
     const inset = mobile ? 6 : 14,
-      ww = Math.min(innerWidth, window.visualViewport?.width || innerWidth),
-      hh = Math.min(innerHeight, window.visualViewport?.height || innerHeight);
+      ww = Math.min(innerWidth, viewport?.width || innerWidth),
+      hh = Math.min(innerHeight, viewport ? viewport.height + viewport.offsetTop : innerHeight);
     const dock = document.querySelector('.nfc-v2-mobile-dock')?.getBoundingClientRect();
     const portrait = ww < 768 && (ww < 560 || hh > 540 || ww < hh);
     const floor = Math.min(hh, dock?.height && dock.width > ww * 0.65 ? dock.top : portrait ? hh - 71 : hh);
     const height = bar.current?.offsetHeight || 58;
     const gap = hh <= 540 && ww >= 560 && ww > hh ? 6 : 10;
-    const top = clamp((toolbar?.getBoundingClientRect().bottom ?? r.top) + Math.min(gap, 8), 8, floor - height - gap);
+    const top = clamp((toolbar?.getBoundingClientRect().bottom ?? r.top) + Math.min(gap, 8),
+      (viewport?.offsetTop ?? 0) + 8, floor - height - gap);
     const bottom = Math.max(top, Math.min(floor - 1, r.bottom) - height - gap);
     const width = Math.max(1, Math.min(mobile ? 424 : 536, source.width - inset * 2, ww - 16));
     const left = clamp(source.left + inset, 8, ww - width - 8);
@@ -155,12 +157,14 @@ export function WorkspaceSelectionDock({
     if (heading) observer?.observe(heading);
     window.addEventListener('resize', resize);
     window.visualViewport?.addEventListener('resize', resize);
+    window.visualViewport?.addEventListener('scroll', place);
     document.addEventListener('scroll', place, true);
     return () => {
       snap.current?.cancel();
       observer?.disconnect();
       window.removeEventListener('resize', resize);
       window.visualViewport?.removeEventListener('resize', resize);
+      window.visualViewport?.removeEventListener('scroll', place);
       document.removeEventListener('scroll', place, true);
     };
   }, [seat, mobile, !!outlet, enabled]);
@@ -192,7 +196,11 @@ export function WorkspaceSelectionDock({
       y = clamp(e.clientY - d.dy, a.top, a.bottom);
     const align =
       mobile || a.right - a.left < 20 ? 1 : (Math.round((2 * (x - a.left)) / (a.right - a.left)) as 0 | 1 | 2);
-    const edge = y < (a.top + a.bottom) / 2 ? 'top' : 'bottom';
+    // Require a deliberate crossing so a small finger tremor won't flip the target.
+    const middle = (a.top + a.bottom) / 2;
+    const margin = Math.min(18, (a.bottom - a.top) * 0.12);
+    const edge = Math.abs(y - middle) < margin ? d.dest.edge : y < middle ? 'top' : 'bottom';
+    if (enabled && edge !== d.dest.edge) ghost.current.animate?.([{ opacity: 0.25 }, { opacity: 1 }], { duration: 170 });
     d.dest = { edge, align };
     if (enabled) {
       d.tilt = 0.62 * d.tilt + 0.38 * clamp((d.last - e.clientY) * 0.14, -2.1, 2.1);

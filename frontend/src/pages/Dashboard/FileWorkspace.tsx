@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUp, Ellipsis, FolderLock, LayoutGrid, List, Maximize2, SlidersHorizontal, Star, TriangleAlert } from 'lucide-react';
+import { ArrowUp, CornerUpLeft, Ellipsis, FolderLock, LayoutGrid, List, Maximize2, Search, SlidersHorizontal, Star, TriangleAlert, X } from 'lucide-react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { PaperScene } from '../../components/paper/PaperScene';
+import { useExpandSearch, useFileSearchReturn } from '../../components/layout/searchReturn';
 import { usePaper } from '../../contexts/PaperContext';
 import { PathBreadcrumb } from '../../components/DirectoryPicker';
 import { buildDirectoryBreadcrumb } from '../../components/DirectoryPicker/path_model';
@@ -260,6 +261,8 @@ export function FileWorkspace() {
   const location = useLocation();
   const navigate = useNavigate();
   const fromIndex = location.state?.fromIndexSearch === true;
+  const searchReturn = useFileSearchReturn();
+  const expandSearch = useExpandSearch();
   const [missedIndex, setMissedIndex] = useState<string>();
   const [searchHit, setSearchHit] = useState<{ path: string; scope: string }>();
   const handledIndex = useRef<string>();
@@ -480,14 +483,15 @@ export function FileWorkspace() {
       setSearchHit({ path: selection.path, scope: quickLookScope });
       if (selectingFiles) multi.exit();
       setInspectorState('open');
-      if (!isDesktop) setInspectSheet(selection.path);
+      // Leave the matched row and the way back visible on a phone.
+      if (!isDesktop) setInspectSheet(searchReturn ? null : selection.path);
     } else {
       next.delete('selected');
       setMissedIndex(next.toString());
     }
     navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true, state });
   }, [fromIndex, location, awaitingListing, currentQuery.isFetching, currentQuery.isSuccess, params, selection,
-    current, filter, page, setParams, navigate, selectingFiles, multi, isDesktop, quickLookScope]);
+    current, filter, page, setParams, navigate, selectingFiles, multi, isDesktop, quickLookScope, searchReturn]);
 
   // Reveal only the row resolved against this account's live listing. A second search supersedes the first.
   useLayoutEffect(() => {
@@ -943,6 +947,15 @@ export function FileWorkspace() {
               {currentQuery.isFetching ? '重试中' : '重试'}
             </ConsoleButton>
           </div>}
+          {searchReturn && selection && !selectingFiles && !awaitingListing && !currentQuery.isError &&
+            <div className="paper-search-return">
+              <button type="button" onClick={searchReturn.restore}><CornerUpLeft size={15} />返回搜索</button>
+              <span title={searchReturn.term}>{searchReturn.term ? `「${searchReturn.term}」` : '全部文件'}</span>
+              <button type="button" aria-label="结束本次查找" onClick={() => {
+                searchReturn.dismiss();
+                selectedEntry.current?.focus({ preventScroll: true });
+              }}><X size={16} /></button>
+            </div>}
           <div className="nfc-file-workspace-list-scroll" ref={scrollList} onScroll={scrollWorkspace}
             data-folder-direction={motionEnabled ? arrival?.direction : undefined}
             tabIndex={isDesktop ? 0 : undefined} role="region" aria-label="文件列表" aria-busy={awaitingListing || undefined}>
@@ -972,8 +985,12 @@ export function FileWorkspace() {
                 openOnClick={isMobile} quickLookEnabled={showThumbnails && !refreshFailed} onOpen={openDirectory}
                 onInspect={inspect} onSelect={selectEntry} onQuickLook={openQuickLook} /> :
               <ConsoleEmpty title={currentQuery.data?.total ? '此页已没有项目'
-              : filter ? '没有找到符合条件的项目' : '这个目录里还没有项目'}
-              action={filter ? <ConsoleButton onClick={() => changeList('', 1, pageSize)}>清除搜索</ConsoleButton> : undefined} />}
+              : filter ? '当前目录里没有找到匹配项' : '这个目录里还没有项目'}
+              action={filter ? <div className="paper-search-expand">
+                {!currentQuery.data?.total && <ConsoleButton variant="primary" leadingIcon={<Search size={16} />}
+                  onClick={() => expandSearch(filter)}>在全部文件中搜索</ConsoleButton>}
+                <ConsoleButton variant="ghost" onClick={() => changeList('', 1, pageSize)}>清除搜索</ConsoleButton>
+              </div> : undefined} />}
           </div>
           {multi.files ? <>
             {currentQuery.data && currentQuery.data.total > pageSize && pagination}

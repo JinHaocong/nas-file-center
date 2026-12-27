@@ -3,6 +3,9 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  Pin,
+  PinOff,
+  Columns2,
   ArrowDown,
   ArrowUp,
   ChevronRight,
@@ -20,9 +23,13 @@ import {
 } from 'lucide-react';
 
 import { ConsoleIcon } from '../ui/ConsoleIcon';
-import { MediaThumbnail } from '../ui/MediaThumbnail';
+import { MediaThumbnail, mediaThumbnailKind } from '../ui/MediaThumbnail';
 import { consoleNavigation, fileWorkspaceReturn } from './navItems';
+import { SearchImageCompare } from './SearchImageCompare';
+import { SearchSheetHandle } from './SearchSheetHandle';
+import { useRememberSearch, type SearchStart, type SearchSheet, type SearchScope as Scope } from './searchReturn';
 import { useAuth } from '../../contexts/AuthContext';
+import { useDisplayPreferences } from '../../contexts/DisplayPreferencesContext';
 import {
   directoryHistoryKey,
   filesystemApi,
@@ -31,7 +38,6 @@ import {
 } from '../../api/filesystem';
 import { formatBytes } from '../../utils/format';
 
-type Scope = 'all' | 'tools' | 'directories' | 'files' | 'favorites' | 'recent';
 type ResultKind = Exclude<Scope, 'all'>;
 const fileTypes = [
   ['any', '全部类型', Files],
@@ -155,7 +161,7 @@ function folder(path: string, kind: ResultKind = 'directories', name?: string): 
 }
 
 /** Local commands stay usable even when the NAS cannot be reached. */
-function useSearchResults(scope: Scope, query: string, composing: boolean, fileType: FileType) {
+function useSearchResults(scope: Scope, query: string, composing: boolean, fileType: FileType, ordered: string[]) {
   const { user } = useAuth();
   const [debounced, setDebounced] = useState('');
   useEffect(() => {
@@ -256,6 +262,7 @@ function useSearchResults(scope: Scope, query: string, composing: boolean, fileT
       })
       .sort(
         (a, b) =>
+          rank(ordered, b.href) - rank(ordered, a.href) ||
           directMatch(b) - directMatch(a) ||
           rank(opened, b.href) - rank(opened, a.href) ||
           rank(visited, b.description) - rank(visited, a.description),
@@ -274,7 +281,9 @@ function useSearchResults(scope: Scope, query: string, composing: boolean, fileT
       .map((item) => ({ ...item, reason: query && !nameMatch(item) ? '关联工具' : undefined }));
     const accessible = [...allFiles, ...last, ...directories, ...tools, ...saved];
     const openedItems = opened.flatMap((href) => accessible.find((item) => item.href === href) ?? []);
-    const visits = [...openedItems, ...last.filter((item) => !opened.includes(item.href))];
+    const visits = [...openedItems, ...last.filter((item) => !opened.includes(item.href))].sort(
+      (a, b) => rank(ordered, b.href) - rank(ordered, a.href),
+    );
     const quick = [...visits, ...saved.filter((f) => !visits.some((item) => item.href === f.href))];
     const group = (title: string, items: Result[]) => ({ title, items });
     const result = (groups: { title: string; items: Result[] }[]) => ({ groups, typeCounts });
@@ -319,6 +328,7 @@ function useSearchResults(scope: Scope, query: string, composing: boolean, fileT
     query,
     requestedType,
     opened,
+    ordered,
   ]);
   const failed = [history && favorites, visits && recent, lookup && !pending && index].filter(
     (request) => request && request.isError,
@@ -339,22 +349,34 @@ function useSearchResults(scope: Scope, query: string, composing: boolean, fileT
   };
 }
 
-export function GlobalSearch({ close }: { close: () => void }) {
+interface SearchProps {
+  close: () => void;
+  initial?: SearchStart;
+  compareBack?: React.MutableRefObject<(() => void) | undefined>;
+}
+
+/** The caller can open a fresh search or revalidate an account-scoped visit on return. */
+export function GlobalSearch({ close, initial, compareBack }: SearchProps) {
+  const rememberSearch = useRememberSearch();
+  const { showThumbnails } = useDisplayPreferences();
   const navigate = useNavigate();
   const location = useLocation();
   const [composing, setComposing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    input.current?.focus({ preventScroll: true });
+    if (!initial || !window.matchMedia?.('(max-width:700px)').matches) input.current?.focus({ preventScroll: true });
   }, []);
-  const [scope, setScope] = useState<Scope>('all');
-  const [term, setTerm] = useState('');
-  const [fileType, setFileType] = useState<FileType>('any');
+  const [scope, setScope] = useState<Scope>(initial?.scope ?? 'all');
+  const [term, setTerm] = useState(initial?.term ?? '');
+  const [fileType, setFileType] = useState<FileType>(initial?.fileType ?? 'any');
   const positions = useRef(new Map<string, Position>());
-  const restore = useRef<Position>();
+  const restore = useRef<Position | undefined>(
+    initial ? { top: initial.scrollTop ?? 0, selected: initial.selected, keyboard: false } : undefined,
+  );
   const waiting = useRef(false);
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<string | undefined>(initial?.selected);
+  const [ordered, setOrdered] = useState(initial?.order ?? []);
   const [keyboard, setKeyboard] = useState(false);
   const query = term.trim();
   const { groups, loading, failed, tooMany, truncated, incomplete, typeCounts, remember } = useSearchResults(
@@ -362,8 +384,73 @@ export function GlobalSearch({ close }: { close: () => void }) {
     query,
     composing,
     fileType,
+    ordered,
   );
   const hits = groups.flatMap((group) => group.items);
+  const [pin, setPin] = useState<Result>();
+  const [compared, setCompared] = useState<Result>();
+  const [sheet, setSheet] = useState<SearchSheet>(initial?.sheet ?? 'full');
+  const bar = useRef<HTMLDivElement>(null);
+  const lastOpen = useRef<{ top: number; trigger?: HTMLElement }>();
+  const touch = useRef<number>();
+  const comparing = Boolean(pin && compared && showThumbnails);
+
+  function canCompare(item?: Result) {
+    return showThumbnails && item?.kind === 'files' && mediaThumbnailKind(item.id) === 'image';
+  }
+  function resizeSheet(next: SearchSheet) {
+    if (next === 'half') input.current?.blur();
+    setSheet(next);
+  }
+  function togglePin(item: Result, trigger?: HTMLElement) {
+    if (!canCompare(item)) return;
+    waiting.current = false;
+    if (!pin || item.id === pin.id) {
+      setPin(pin ? undefined : item);
+      if (window.matchMedia?.('(pointer: coarse)').matches) input.current?.blur();
+      return;
+    }
+    lastOpen.current = { top: list.current?.scrollTop ?? 0, trigger };
+    setCompared(item);
+  }
+  function back() {
+    setCompared(undefined);
+  }
+
+  useLayoutEffect(() => {
+    if (!showThumbnails) {
+      setCompared(undefined);
+      setPin(undefined);
+    }
+    if (!compareBack || !comparing) return;
+    compareBack.current = back;
+    return () => {
+      compareBack.current = undefined;
+    };
+  }, [comparing, showThumbnails, compareBack]);
+  useLayoutEffect(() => {
+    if (comparing || !lastOpen.current) return;
+    const saved = lastOpen.current;
+    lastOpen.current = undefined;
+    if (list.current) list.current.scrollTop = saved.top;
+    (saved.trigger?.isConnected ? saved.trigger : input.current)?.focus({ preventScroll: true });
+  }, [comparing]);
+  useLayoutEffect(() => {
+    const node = bar.current;
+    if (!node || comparing) return;
+    function sync() {
+      const tab = node?.querySelector<HTMLElement>('button[aria-pressed=true]');
+      if (!node || !tab) return;
+      node.style.setProperty('--track-x', `${tab.offsetLeft}px`);
+      node.style.setProperty('--track-w', `${tab.offsetWidth}px`);
+      node.style.setProperty('--track-h', `${tab.offsetHeight}px`);
+    }
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [scope, comparing]);
   const current = Math.max(
     0,
     hits.findIndex((item) => item.href === selected),
@@ -379,6 +466,7 @@ export function GlobalSearch({ close }: { close: () => void }) {
   }, [keyboard, current, scope, fileType, loading]);
   function reset() {
     waiting.current = false;
+    setOrdered([]);
     positions.current.clear();
     restore.current = undefined;
     setSelected(undefined);
@@ -386,7 +474,8 @@ export function GlobalSearch({ close }: { close: () => void }) {
     list.current?.scrollTo(0, 0);
   }
   function switchScope(next: Scope, nextType: FileType = fileType) {
-    input.current?.focus({ preventScroll: true });
+    if (sheet !== 'half' || !window.matchMedia?.('(max-width:700px)').matches)
+      input.current?.focus({ preventScroll: true });
     waiting.current = false;
     if (next === scope && nextType === fileType) return;
     positions.current.set(scopeKey(scope, fileType), { top: list.current?.scrollTop ?? 0, selected, keyboard });
@@ -399,6 +488,18 @@ export function GlobalSearch({ close }: { close: () => void }) {
   }
   function choose(item: Result) {
     waiting.current = false;
+    const fileSearchVisit =
+      item.kind === 'files'
+        ? rememberSearch(item.id, {
+            term,
+            scope,
+            fileType,
+            sheet,
+            selected: item.href,
+            scrollTop: list.current?.scrollTop ?? 0,
+            order: hits.map((row) => row.href),
+          })
+        : undefined;
     remember(item.href);
     close();
     const previous =
@@ -406,7 +507,7 @@ export function GlobalSearch({ close }: { close: () => void }) {
     navigate(item.href, {
       state:
         item.kind === 'files'
-          ? { fromIndexSearch: true }
+          ? { fromIndexSearch: true, fileSearchVisit }
           : previous && item.kind === 'tools'
             ? { fileWorkspaceReturn: previous }
             : undefined,
@@ -421,6 +522,12 @@ export function GlobalSearch({ close }: { close: () => void }) {
   }, [loading]);
   function keys(event: React.KeyboardEvent) {
     if (composing || event.nativeEvent.isComposing) return;
+    if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === 'Enter' && canCompare(hits[current])) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) togglePin(hits[current]);
+      return;
+    }
     if (event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -440,208 +547,297 @@ export function GlobalSearch({ close }: { close: () => void }) {
   let index = -1;
   return (
     <>
-      <Dialog.Title className="finder-sr">全局搜索</Dialog.Title>
-      <div className="finder-query">
-        <Search size={22} strokeWidth={1.8} />
-        <input
-          ref={input}
-          onKeyDown={keys}
-          role="combobox"
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          aria-controls="finder-results"
-          aria-label="搜索工具、目录和文件"
-          aria-expanded
-          aria-autocomplete="list"
-          aria-activedescendant={hits.length ? `finder-result-${current}` : undefined}
-          placeholder="搜索工具、目录和文件"
-          maxLength={180}
-          onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={() => setComposing(false)}
-          value={term}
-          onChange={(e) => {
-            setTerm(e.target.value);
-            reset();
-          }}
-        />
-        {term && (
-          <button
-            className="finder-clear"
-            type="button"
-            aria-label="清空搜索"
-            onClick={() => {
-              setTerm('');
-              reset();
-              input.current?.focus();
+      <Dialog.Title className="finder-sr">{comparing ? '跨目录图片对比' : '全局搜索'}</Dialog.Title>
+      <div className="finder-body" data-sheet={sheet} hidden={comparing}>
+        <SearchSheetHandle sheet={sheet} resize={resizeSheet} close={close} />
+
+        <div className="finder-query">
+          <Search size={22} strokeWidth={1.8} />
+          <input
+            ref={input}
+            onKeyDown={keys}
+            onFocus={() => {
+              if (sheet === 'half') setSheet('full');
             }}
-          >
-            <X size={15} />
-          </button>
-        )}
-        <Dialog.Close className="finder-cancel" aria-label="关闭搜索">
-          <kbd>Esc</kbd>
-          <span>取消</span>
-        </Dialog.Close>
-      </div>
-      <div className="finder-scopes" role="group" aria-label="搜索范围">
-        {scopes.map(([id, name]) => (
-          <button
-            type="button"
-            key={id}
-            aria-pressed={scope === id}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => switchScope(id)}
-          >
-            {name}
-          </button>
-        ))}
-      </div>
-      {scope === 'files' && (
-        <div className="finder-types" role="group" aria-label="文件类型">
-          {fileTypes.map(([id, label, Icon]) => (
+            role="combobox"
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            aria-controls="finder-results"
+            aria-label="搜索工具、目录和文件"
+            aria-expanded
+            aria-autocomplete="list"
+            aria-activedescendant={hits.length ? `finder-result-${current}` : undefined}
+            placeholder="搜索工具、目录和文件"
+            maxLength={180}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            value={term}
+            onChange={(e) => {
+              setTerm(e.target.value);
+              reset();
+            }}
+          />
+          {term && (
+            <button
+              className="finder-clear"
+              type="button"
+              aria-label="清空搜索"
+              onClick={() => {
+                setTerm('');
+                reset();
+                input.current?.focus();
+              }}
+            >
+              <X size={15} />
+            </button>
+          )}
+          <Dialog.Close className="finder-cancel" aria-label="关闭搜索">
+            <kbd>Esc</kbd>
+            <span>取消</span>
+          </Dialog.Close>
+        </div>
+        <div ref={bar} className="finder-scopes" role="group" aria-label="搜索范围">
+          <i className="finder-scope-slider" aria-hidden="true" />
+          {scopes.map(([id, name]) => (
             <button
               type="button"
               key={id}
-              data-type={id}
-              aria-pressed={fileType === id}
+              aria-pressed={scope === id}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => switchScope('files', id)}
+              onClick={() => switchScope(id)}
             >
-              <Icon size={15} strokeWidth={1.8} />
-              {label}
-              {!loading && typeCounts[id] !== undefined && <span>{typeCounts[id]}</span>}
+              {name}
             </button>
           ))}
         </div>
-      )}
-      <div ref={list} className="finder-results" data-keyboard={keyboard}>
-        <div role="listbox" id="finder-results" aria-label="搜索结果">
-          {groups.map(
-            (g) =>
-              !!g.items.length && (
-                <section key={g.title} role="group" aria-label={g.title}>
-                  <h3>
-                    {g.title}
-                    <span>{g.items.length}</span>
-                  </h3>
-                  {g.items.map((item) => {
-                    const i = ++index;
-                    const folder = item.kind !== 'files' && item.kind !== 'tools';
-                    return (
-                      <button
-                        role="option"
-                        aria-selected={i === current}
-                        id={`finder-result-${i}`}
-                        type="button"
-                        key={item.id}
-                        tabIndex={-1}
-                        onPointerMove={(e) => {
-                          if (e.pointerType === 'mouse' && (e.movementX || e.movementY)) {
-                            setKeyboard(false);
-                            setSelected(item.href);
-                          }
-                        }}
-                        onClick={() => choose(item)}
-                      >
-                        <i className={'finder-img' + (folder ? ' finder-folder' : '')}>{item.icon}</i>
-                        <span className="finder-result-copy">
-                          <strong>
-                            <Mark text={item.title} query={query} />
-                          </strong>
-                          <small>
-                            <Mark text={item.description} query={query} />
-                          </small>
-                        </span>
-                        {item.kind === 'favorites' && (
-                          <Star className="finder-star" size={15} fill="currentColor" aria-label="收藏" />
-                        )}
-                        {item.kind === 'recent' && <Clock3 size={15} aria-label="最近使用" />}
-                        {item.reason && <span className="finder-match">{item.reason}</span>}
-                        {item.detail && <span className="finder-size">{item.detail}</span>}
-                        <span className="finder-open">
-                          {i === current ? <CornerDownLeft size={16} /> : <ChevronRight size={15} />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </section>
-              ),
+        {scope === 'files' && (
+          <div className="finder-types" role="group" aria-label="文件类型">
+            {fileTypes.map(([id, label, Icon]) => (
+              <button
+                type="button"
+                key={id}
+                data-type={id}
+                aria-pressed={fileType === id}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => switchScope('files', id)}
+              >
+                <Icon size={15} strokeWidth={1.8} />
+                {label}
+                {!loading && typeCounts[id] !== undefined && <span>{typeCounts[id]}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+        {pin && showThumbnails && (
+          <div className="finder-reference" role="status">
+            <MediaThumbnail path={pin.id} kind="image" />
+            <div>
+              <strong>
+                <Pin size={13} />
+                已固定参考图<span> · {pin.title}</span>
+              </strong>
+              <small title={pin.description}>{pin.description}</small>
+            </div>
+            <button type="button" aria-label="取消固定参考图" onClick={() => setPin(undefined)}>
+              <X size={17} />
+            </button>
+          </div>
+        )}
+        <div
+          ref={list}
+          className="finder-results"
+          data-keyboard={keyboard}
+          onTouchStart={(e) => {
+            touch.current = e.touches.length === 1 ? e.touches[0].clientY : undefined;
+          }}
+          onTouchMove={(e) => {
+            if (
+              !composing &&
+              touch.current != null &&
+              e.touches.length === 1 &&
+              Math.abs(e.touches[0].clientY - touch.current) > 12
+            ) {
+              input.current?.blur();
+              touch.current = undefined;
+            }
+          }}
+          onTouchCancel={() => (touch.current = undefined)}
+          onTouchEnd={() => (touch.current = undefined)}
+        >
+          <div role="listbox" id="finder-results" aria-label="搜索结果">
+            {groups.map(
+              (g) =>
+                !!g.items.length && (
+                  <section key={g.title} role="group" aria-label={g.title}>
+                    <h3>
+                      {g.title}
+                      <span>{g.items.length}</span>
+                    </h3>
+                    {g.items.map((item) => {
+                      const i = ++index;
+                      const folder = item.kind !== 'files' && item.kind !== 'tools';
+                      const image = canCompare(item);
+                      const fixed = pin?.id === item.id;
+                      const canPair = pin && !fixed;
+                      const pinTitle = fixed ? '取消固定' : canPair ? '对比' : '固定参考';
+                      return (
+                        <div
+                          key={item.id}
+                          className="finder-result"
+                          data-pinned={fixed}
+                          data-active={i === current}
+                          data-image={image}
+                        >
+                          <button
+                            role="option"
+                            aria-selected={i === current}
+                            title={item.kind === 'files' ? item.id : undefined}
+                            id={`finder-result-${i}`}
+                            type="button"
+                            tabIndex={-1}
+                            onPointerMove={(e) => {
+                              if (e.pointerType === 'mouse' && (e.movementX || e.movementY)) {
+                                setKeyboard(false);
+                                setSelected(item.href);
+                              }
+                            }}
+                            onClick={() => choose(item)}
+                          >
+                            <i className={'finder-img' + (folder ? ' finder-folder' : '')}>{item.icon}</i>
+                            <span className="finder-result-copy">
+                              <strong>
+                                <Mark text={item.title} query={query} />
+                              </strong>
+                              <small>
+                                <Mark text={item.description} query={query} />
+                              </small>
+                            </span>
+                            {item.kind === 'favorites' && (
+                              <Star className="finder-star" size={15} fill="currentColor" aria-label="收藏" />
+                            )}
+                            {item.kind === 'recent' && <Clock3 size={15} aria-label="最近使用" />}
+                            {item.reason && <span className="finder-match">{item.reason}</span>}
+                            {item.detail && <span className="finder-size">{item.detail}</span>}
+                            <span className="finder-open">
+                              {i === current ? <CornerDownLeft size={16} /> : <ChevronRight size={15} />}
+                            </span>
+                          </button>
+                          {image && (
+                            <button
+                              type="button"
+                              className="finder-pin"
+                              title={pinTitle + ' · ' + item.description}
+                              aria-label={pinTitle + ' ' + item.id}
+                              data-action={fixed ? 'unpin' : canPair ? 'compare' : 'pin'}
+                              aria-pressed={fixed || undefined}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={(e) => togglePin(item, e.currentTarget)}
+                            >
+                              {fixed ? <PinOff size={15} /> : canPair ? <Columns2 size={15} /> : <Pin size={15} />}
+                              <span>
+                                {fixed ? (
+                                  '已固定'
+                                ) : canPair ? (
+                                  '对比'
+                                ) : (
+                                  <>
+                                    固定<em>参考</em>
+                                  </>
+                                )}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </section>
+                ),
+            )}
+          </div>
+          {incomplete && (
+            <p className="finder-retry" role="status">
+              部分索引尚未核对，请缩小搜索范围或更新索引
+            </p>
+          )}
+          {!!failed.length && (
+            <div className="finder-retry" role="status">
+              部分结果暂时无法读取
+              <button type="button" onClick={() => failed.forEach((request) => request && void request.refetch())}>
+                重试
+              </button>
+            </div>
+          )}
+          {tooMany && (
+            <p className="finder-retry" role="status">
+              查找索引时最多支持 12 个关键词
+            </p>
+          )}
+          {!hits.length && !loading && !incomplete && !tooMany && !failed.length && (
+            <div className="finder-empty">
+              <SearchX size={32} />
+              <strong>
+                {scope === 'files' && fileType !== 'any'
+                  ? `没有匹配的${fileTypes.find((t) => t[0] === fileType)?.[1]}`
+                  : query
+                    ? '没有匹配的结果'
+                    : '此分类暂无项目'}
+              </strong>
+              <p>
+                {scope === 'tools'
+                  ? '换个工具名称试试。'
+                  : scope === 'favorites' || scope === 'recent'
+                    ? '切换到其他范围继续查找。'
+                    : '可以换个关键词，或在「文件索引」中更新目录。'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (scope === 'files' && fileType !== 'any') {
+                    switchScope('files', 'any');
+                    return;
+                  }
+                  setTerm('');
+                  switchScope('all');
+                  reset();
+                }}
+              >
+                {scope === 'files' && fileType !== 'any' ? '查看全部类型' : '返回全部'}
+              </button>
+            </div>
           )}
         </div>
-        {incomplete && (
-          <p className="finder-retry" role="status">
-            部分索引尚未核对，请缩小搜索范围或更新索引
-          </p>
-        )}
-        {!!failed.length && (
-          <div className="finder-retry" role="status">
-            部分结果暂时无法读取
-            <button type="button" onClick={() => failed.forEach((request) => request && void request.refetch())}>
-              重试
-            </button>
-          </div>
-        )}
-        {tooMany && (
-          <p className="finder-retry" role="status">
-            查找索引时最多支持 12 个关键词
-          </p>
-        )}
-        {!hits.length && !loading && !incomplete && !tooMany && !failed.length && (
-          <div className="finder-empty">
-            <SearchX size={32} />
-            <strong>
-              {scope === 'files' && fileType !== 'any'
-                ? `没有匹配的${fileTypes.find((t) => t[0] === fileType)?.[1]}`
-                : query
-                  ? '没有匹配的结果'
-                  : '此分类暂无项目'}
-            </strong>
-            <p>
-              {scope === 'tools'
-                ? '换个工具名称试试。'
-                : scope === 'favorites' || scope === 'recent'
-                  ? '切换到其他范围继续查找。'
-                  : '可以换个关键词，或在「文件索引」中更新目录。'}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                if (scope === 'files' && fileType !== 'any') {
-                  switchScope('files', 'any');
-                  return;
-                }
-                setTerm('');
-                switchScope('all');
-                reset();
-              }}
-            >
-              {scope === 'files' && fileType !== 'any' ? '查看全部类型' : '返回全部'}
-            </button>
-          </div>
-        )}
+        <footer className="finder-search-foot">
+          <span>
+            <kbd>
+              <ArrowUp size={13} />
+            </kbd>
+            <kbd>
+              <ArrowDown size={13} />
+            </kbd>
+            选择
+          </span>
+          <span>
+            <kbd>
+              <CornerDownLeft size={13} />
+            </kbd>
+            打开
+          </span>
+          {hits.some(canCompare) && (
+            <span className="finder-key">
+              <kbd>⌥ ↵</kbd>
+              {pin ? '对比' : '固定参考'}
+            </span>
+          )}
+          <small role="status">
+            {loading ? '正在查找…' : truncated ? `已显示 ${hits.length} 项 · 可缩小范围` : `${hits.length} 项结果`}
+          </small>
+        </footer>
       </div>
-      <footer className="finder-search-foot">
-        <span>
-          <kbd>
-            <ArrowUp size={13} />
-          </kbd>
-          <kbd>
-            <ArrowDown size={13} />
-          </kbd>
-          选择
-        </span>
-        <span>
-          <kbd>
-            <CornerDownLeft size={13} />
-          </kbd>
-          打开
-        </span>
-        <small role="status">
-          {loading ? '正在查找…' : truncated ? `已显示 ${hits.length} 项 · 可缩小范围` : `${hits.length} 项结果`}
-        </small>
-      </footer>
+      {showThumbnails && pin && compared && (
+        <SearchImageCompare reference={pin} candidate={compared} onBack={back} onClose={close} />
+      )}
     </>
   );
 }

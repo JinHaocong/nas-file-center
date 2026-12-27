@@ -7,6 +7,7 @@ import { useWorkspaceMotion } from '../hooks/useWorkspaceMotion';
 import { useWorkspaceScroll } from '../hooks/useWorkspaceScroll';
 import { Header } from '../components/Header';
 import { ResponsiveNav } from '../components/layout/ResponsiveNav';
+import { SearchReturnProvider, useSearchBridge, type SearchStart } from '../components/layout/searchReturn';
 import { MobileDock } from '../components/layout/MobileDock';
 import { WorkspaceNavigation } from '../components/layout/WorkspaceNavigation';
 import { ConsoleIcon } from '../components/ui/ConsoleIcon';
@@ -52,6 +53,21 @@ export const MainLayout: React.FC = () => {
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
+  const owner = user && isAuthenticated ? JSON.stringify([user.id, user.role]) : null;
+  const [launch, setLaunch] = useState<{ owner: string; search: SearchStart }>();
+  const bridge = useSearchBridge(owner, search => {
+    if (!owner || loading) return;
+    opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement : null;
+    setLaunch({ owner, search });
+    setSearching(true);
+    setNavigationOpen(true);
+  });
+  useEffect(() => {
+    setLaunch(undefined);
+    setNavigationOpen(false);
+    setSearching(false);
+  }, [owner]);
 
   const main = useRef<HTMLElement>(null);
   useWorkspaceScroll(main, isAuthenticated && !loading);
@@ -66,11 +82,12 @@ export const MainLayout: React.FC = () => {
       if (navigationOpen) {
         event.preventDefault();
         if (searching) setNavigationOpen(false);
-        else setSearching(true);
+        else { setLaunch(undefined); setSearching(true); }
         return;
       }
       if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return;
       event.preventDefault();
+      setLaunch(undefined);
       opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
         ? document.activeElement : document.querySelector<HTMLButtonElement>('.nfc-header-nav-toggle');
       setSearching(true);
@@ -100,12 +117,14 @@ export const MainLayout: React.FC = () => {
 
   /** Keep focus restoration bound to the exact trigger, including the phone dock. */
   function openNavigation(event: React.MouseEvent<HTMLButtonElement>) {
+    setLaunch(undefined);
     setSearching(false);
     opener.current = event.currentTarget;
     setNavigationOpen(true);
   }
 
   function openSearch(event: React.MouseEvent<HTMLButtonElement>) {
+    setLaunch(undefined);
     opener.current = event.currentTarget;
     setSearching(true);
     setNavigationOpen(true);
@@ -131,6 +150,7 @@ export const MainLayout: React.FC = () => {
 
   const account = String(user?.id ?? '');
   return <WorkflowRunActivityProvider account={account} key={account}>
+    <SearchReturnProvider value={bridge}>
     <div data-rail={compactNavigation ? 'compact' : 'full'} className={'nfc-app-shell nfc-v2-shell nfc-studio' + (fileSpace ? ' nfc-file-space-shell' : '')}>
       <a className="nfc-v2-skip-link" href="#main-content">跳转到主要内容</a>
       <div className="nfc-app-main nfc-v2-main">
@@ -144,7 +164,8 @@ export const MainLayout: React.FC = () => {
         </div>
         {(isMobile || landscape) && <MobileDock filesHref={filesHref} moreOpen={navigationOpen} onMore={openNavigation} />}
       </div>
-      <ResponsiveNav searching={searching} onSearch={() => setSearching(true)} open={navigationOpen} onClose={() => setNavigationOpen(false)} opener={opener} />
+      <ResponsiveNav key={owner} initial={launch && owner === launch.owner ? launch.search : undefined} searching={searching} onSearch={() => setSearching(true)} open={navigationOpen} onClose={() => setNavigationOpen(false)} opener={opener} />
     </div>
+    </SearchReturnProvider>
   </WorkflowRunActivityProvider>;
 };

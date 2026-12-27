@@ -476,3 +476,58 @@ html[data-paper] .nfc-file-workspace .nfc-file-workspace-entries.is-list .nfc-fi
   .paper-file-title .nfc-file-workspace-breadcrumb:has(.nfc-sibling-segment:nth-of-type(3)) { mask-image:linear-gradient(90deg,transparent,black 14px); }
   .paper-file-title .nfc-file-workspace-breadcrumb:focus-within { mask-image:none; }
 }
+
+/* The user's query stays with the selected file, outside the scrolling result rows. */
+.paper-search-return {
+  display:flex; align-items:center; flex:none; min-width:0; gap:5px; padding:3px 14px 3px 12px;
+  font-size:13px; color:var(--paper-muted); box-shadow:inset 0 -1px var(--paper-hair);
+  background:color-mix(in srgb,var(--paper-hot) 4%,var(--paper-surface));
+}
+.paper-search-return > span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.paper-search-return button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; cursor:pointer; border:0;
+  font:inherit; font-weight:550; color:var(--paper-hot); min-height:34px; padding:1px 7px;
+  background:transparent; white-space:nowrap; border-radius:10px;
+}
+.paper-search-return button:last-child { color:var(--paper-muted); min-width:34px; }
+.paper-search-return button:hover { background:var(--paper-selected); }
+.paper-search-expand { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding-top:5px; }
+html[data-paper] .paper-search-expand button { min-height:40px; padding-inline:13px; border-radius:11px; font-size:13px; }
+
+/* Keep hit testing on the original thumbnail through the entire press. */
+[data-workspace-entry] .paper-file-thumb[data-kind=image] { -webkit-touch-callout:none; user-select:none; }
+.paper-file-thumb[data-kind=image] img { pointer-events:none; }
+.paper-held-image {
+  position:fixed; inset:0; z-index:2800; display:grid; place-items:center; background:#11151a5e;
+  pointer-events:none; user-select:none; backdrop-filter:blur(5px); -webkit-backdrop-filter:blur(5px);
+}
+.paper-held-image figure {
+  margin:0; width:min(72vw,860px,105dvh); max-width:calc(100vw - 36px); box-shadow:0 24px 100px -18px #04080e70,0 1px 4px #04080e3a;
+  border-radius:22px; overflow:hidden; isolation:isolate; background:var(--paper-surface);
+}
+.paper-held-frame { position:relative; aspect-ratio:3/2; }
+html[data-paper] .paper-held-frame :is(img,.nfc-media-thumbnail.is-cover) {
+  position:absolute; inset:0; display:block; width:100%; height:100%; max-height:none; object-fit:contain;
+  background:transparent; border:0; border-radius:0;
+}
+.paper-held-frame .nfc-media-thumbnail:not(:has(img)) { visibility:hidden; }
+.paper-held-image figcaption { display:flex; gap:8px; align-items:center; padding:17px 19px; font-size:14px; color:var(--paper-ink); }
+.paper-held-image figcaption strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+.paper-held-image figcaption > span { display:flex; gap:6px; align-items:center; color:var(--paper-muted); font-size:12px; }
+@media(max-width:767px) {
+  .paper-search-return { font-size:12px; padding:0 4px; }
+  .paper-search-return button,html[data-paper] .paper-search-expand button { min-height:44px; }
+  .paper-search-return button:last-child { min-width:44px; }
+  .paper-search-expand { gap:4px; }
+  .paper-held-image figure { width:min(calc(100vw - 36px),105dvh); border-radius:18px; }
+  .paper-held-image figcaption { padding:15px 14px; font-size:13px; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  html[data-motion=full] .paper-search-return { animation:paper-search-return .28s ease-out; }
+  html[data-motion=full] .paper-held-image { animation:paper-held-shade .22s ease-out; }
+  html[data-motion=full] .paper-held-image figure { animation:paper-held-rise .33s cubic-bezier(.18,.79,.28,1.09); }
+  html[data-motion=full] [data-peeking] .paper-file-thumb { transition:scale .25s; scale:.94; }
+}
+@keyframes paper-search-return { from { opacity:0; transform:translateY(-4px); } }
+@keyframes paper-held-shade { from { opacity:0; } }
+@keyframes paper-held-rise { from { opacity:0; transform:translateY(26px) scale(.89); } }

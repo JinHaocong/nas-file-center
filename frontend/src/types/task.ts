@@ -51,6 +51,8 @@ export interface TaskItem {
 }
 
 export interface TaskDetail extends TaskItem {
+  /** Only supplied for a published copy whose target is still accessible. */
+  destination_directory?: string;
   checkpoint: Record<string, unknown>;
   payload: Record<string, unknown>;
 }

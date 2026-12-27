@@ -56,6 +56,27 @@ def test_thumbnail_is_resized_oriented_and_stripped_of_source_metadata(media):
     assert path.read_bytes() == source_bytes
 
 
+def test_comparison_previews_are_bounded_private_and_separate_from_list_thumbnails(media):
+    client, settings = media
+    path = photo(settings.data_mount / "对照.jpg", "green", size=(2400, 1200), orientation=6)
+    small = fetch(client, path)
+    params = {"size": "compare", "path": str(path)}
+    large = client.get("/api/media/thumbnail", params=params, headers={"If-None-Match": small.headers["etag"]})
+    assert large.status_code == 200
+    assert large.headers["cache-control"] == "private, no-store"
+    with Image.open(BytesIO(large.content)) as preview:
+        assert preview.size == (640, 1280)
+        assert preview.format == "JPEG" and not preview.getexif()
+    assert fetch(client, path).content == small.content
+    alias = path.with_name("alias.jpg")
+    alias.symlink_to(path)
+    assert client.get("/api/media/thumbnail", params={**params, "path": str(alias)}).status_code == 403
+    assert client.get("/api/media/thumbnail", params={**params, "kind": "directory"}).status_code == 404
+    assert client.get("/api/media/thumbnail", params={**params, "size": "original"}).status_code == 422
+    client.cookies.clear()
+    assert client.get("/api/media/thumbnail", params=params).status_code == 401
+
+
 def test_thumbnail_revalidates_replacement_before_using_browser_cache(media):
     client, settings = media
     path = photo(settings.data_mount / "001.jpg", "red")

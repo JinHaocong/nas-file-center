@@ -144,6 +144,34 @@ def directory_identity(info: os.stat_result) -> list[int]:
     return [info.st_dev, info.st_ino]
 
 
+def published_destination(detail: dict, settings: Settings) -> str | None:
+    """Expose a navigation shortcut only while the published directory is safe to open."""
+    if detail["status"] != "completed" or detail["checkpoint"].get("phase") != "published":
+        return None
+    binding = detail["checkpoint"].get("published_identity")
+    if not isinstance(binding, list) or len(binding) != 2 or not all(type(v) is int for v in binding):
+        return None
+    state = detail["payload"]
+    deployment = configured_deployment(settings)
+    if (deployment is None or state.get("deployment") != deployment.fingerprint()
+            or state.get("source_id") != deployment.source_id or not isinstance(state.get("local_root"), str)):
+        return None
+    try:
+        final = _absolute_path(state["local_root"])
+        with open_destination_parent(deployment, settings, str(final.parent), final.name) as (_, parent):
+            parent_stat = os.fstat(parent)
+            if directory_identity(parent_stat) != state.get("parent_identity"):
+                return None
+            child = _open_directory_relative(parent, (final.name,))
+            try:
+                return str(final) if directory_identity(os.fstat(child)) == binding else None
+            finally:
+                os.close(child)
+    except (OSError, RuntimeError, ValueError):
+        # A missing or replaced target must not make the task report unreadable.
+        return None
+
+
 def _path_identity(fd: int, name: str) -> list[int]:
     return directory_identity(os.stat(name, dir_fd=fd, follow_symlinks=False))
 
@@ -333,4 +361,5 @@ class CloudCopyHandler(TaskHandler):
                 session.commit()
         context.checkpoint(progress_current=expected_files, progress_total=expected_files,
                            progress_message="已复制到 NAS，路径及大小清单一致",
-                           checkpoint_data={"schema_version": 1, "phase": "published"})
+                           checkpoint_data={"schema_version": 1, "phase": "published",
+                                            "published_identity": stage_binding})

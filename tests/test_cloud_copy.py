@@ -1,12 +1,15 @@
 """One-way OpenList copies publish new local folders through the actual API and Worker."""
 import errno
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.auth.dependencies import get_current_user
 from app.config import Settings
 from app.main import create_app
+from app.models import User, WorkJob
 from tests.test_media_organizer_batch import _run_next
 
 
@@ -59,6 +62,7 @@ def test_configured_source_is_visible_and_saves_an_exact_background_copy(copy_ap
     assert data["status"] == "queued" and isinstance(data["job_id"], str)
     task = client.get("/api/tasks/" + data["job_id"]).json()
     assert task["job_type"] == "cloud-copy"
+    assert "destination_directory" not in task
     assert task["payload"]["local_root"] == str(imports / "摄影作品")
     assert task["payload"]["remote_root"] == "PikPak/摄影作品"
     assert task["payload"]["source_id"] == "1"
@@ -81,6 +85,34 @@ def test_protected_paths_and_existing_destinations_are_rejected(copy_app):
     assert submit(client, imports, folder_name=".nfc-other").status_code == 422
     assert submit(client, imports, folder_name=occupied.name).status_code == 409
     assert (occupied / "原件.txt").read_text() == "keep"
+
+
+def test_copy_shortcut_requires_publication_current_deployment_and_admin(copy_app, monkeypatch):
+    client, settings, imports = copy_app
+    job_id = submit(client, imports).json()["job_id"]
+    url = "/api/tasks/" + job_id
+    target = imports / "摄影作品"
+    target.mkdir()
+    with client.app.state.service.SessionLocal() as session:
+        job = session.get(WorkJob, job_id)
+        job.status = "completed"
+        session.commit()
+        assert "destination_directory" not in client.get(url).json()
+        job.checkpoint_json = json.dumps({"phase": "published"})
+        session.commit()
+        assert "destination_directory" not in client.get(url).json()
+        info = target.stat()
+        job.checkpoint_json = json.dumps({"phase": "published", "published_identity": [info.st_dev, info.st_ino]})
+        session.commit()
+    assert client.get(url).json()["destination_directory"] == str(imports / "摄影作品")
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "cloud_copy_rclone_remote", "changed")
+        assert "destination_directory" not in client.get(url).json()
+    monkeypatch.setitem(client.app.dependency_overrides, get_current_user,
+                        lambda: User(id=2, role="user", username="reader", is_active=True))
+    response = client.get(url)
+    assert response.status_code == 200
+    assert "destination_directory" not in response.json()
 
 
 @pytest.mark.parametrize(("scenario", "error_code"), [
@@ -180,13 +212,23 @@ def test_worker_uses_a_private_stage_and_atomic_new_folder(copy_app, monkeypatch
     stage = Path(task["payload"]["staging_path"])
     if scenario == "complete":
         assert task["status"] == "completed", task
+        assert task["destination_directory"] == str(final)
+        assert "published_identity" not in task["checkpoint"]
         assert requests == ["stat", "copy", "stats"]
         assert task["progress"]["current"] == task["progress"]["total"] == 1
         assert (final / "原件.jpg").read_bytes() == b"photo"
         assert (final / "空目录").is_dir()
         assert not stage.exists()
+        final.rename(imports / "迁移后")
+        assert "destination_directory" not in client.get("/api/tasks/" + job_id).json()
+        final.mkdir()
+        assert "destination_directory" not in client.get("/api/tasks/" + job_id).json()
+        final.rename(imports / "替换的目录")
+        final.symlink_to(imports / "迁移后", target_is_directory=True)
+        assert "destination_directory" not in client.get("/api/tasks/" + job_id).json()
     else:
         assert task["status"] == "failed", task
+        assert "destination_directory" not in task
         assert task["error_code"] == error_code, task
         assert stage.is_dir()
         if scenario == "mount_mismatch":

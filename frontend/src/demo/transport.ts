@@ -81,6 +81,9 @@ function taskRows() {
 }
 
 function sampleImage(path: string, side: string | null): [string, number, number] {
+  // The three identically named search hits should be distinguishable when compared.
+  if (path === '/data/相册备份/2026-12/DSC_0172.jpg') return [alpine, 1080, 721];
+  if (path === '/data/项目资料/拍摄备份/DSC_0172.jpg') return [valley, 1080, 643];
   if (side === 'target' || path === photoConflict.target || path.endsWith('IMG_8202.jpg')) return [woods, 900, 1350];
   if (side === 'source' || path === conflictFolder || path === photoConflict.source || path.endsWith('/DSC_0172.jpg')) return [lake, 1080, 720];
   if (path.includes('/城市夜景') || path.endsWith('/家庭影片')) return [city, 1080, 721];

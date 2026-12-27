@@ -11,6 +11,8 @@ interface ThumbnailProps {
   kind: ThumbnailKind;
   size?: ThumbnailSize;
   representativeFile?: string;
+  /** Larger sanitized image for an explicitly opened comparison, never a list item. */
+  comparison?: boolean;
   /** Give rapid file selection time to settle before fetching the inspector cover. */
   inspectorCover?: boolean;
 }
@@ -302,7 +304,7 @@ function VisibleThumbnail({ url, kind, size, inspectorCover }: {
 }
 
 /** Display a server-generated thumbnail or a compact file-type icon according to global preferences. */
-export function MediaThumbnail({ path, kind, size = 'small', representativeFile, inspectorCover = false }: ThumbnailProps) {
+export function MediaThumbnail({ path, kind, size = 'small', representativeFile, inspectorCover = false, comparison = false }: ThumbnailProps) {
   const { showThumbnails } = useDisplayPreferences();
   if (!showThumbnails || !path.startsWith('/') || (kind !== 'directory' && !mediaThumbnailKind(path))) {
     return <span className="nfc-media-thumbnail is-icon" aria-hidden="true"><ThumbnailIcon kind={kind} /></span>;
@@ -310,6 +312,7 @@ export function MediaThumbnail({ path, kind, size = 'small', representativeFile,
   const cover = kind === 'directory' && representativeFile?.startsWith('/') && mediaThumbnailKind(representativeFile)
     ? representativeFile : undefined;
   const params = new URLSearchParams({ path: cover ?? path, kind: kind === 'directory' && !cover ? 'directory' : 'file' });
+  if (comparison && kind !== 'directory' && mediaThumbnailKind(path) === 'image') params.set('size', 'compare');
   const url = '/api/media/thumbnail?' + params.toString();
   return <VisibleThumbnail key={url} url={url} kind={kind} size={size} inspectorCover={inspectorCover} />;
 }

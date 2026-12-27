@@ -74,6 +74,6 @@ export const Sidebar: React.FC<{ onNavigate: () => void; onSearch?: () => void }
             className={mode === key ? 'is-selected' : ''} onClick={() => { setMode(key); onNavigate(); }}>{label}</button>)}
       </div>
     </div>
-    <div className="nfc-v2-sidebar-footer"><small className="nfc-v2-release-version">v3.0.0</small></div>
+    <div className="nfc-v2-sidebar-footer"><small className="nfc-v2-release-version">v3.1.0</small></div>
   </div>;
 };

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
+import ReactDOM from 'react-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
@@ -210,6 +211,52 @@ test('keyboard browsing follows the rendered rows and only opens quick look for 
   assert.deepEqual(focused, selected);
   assert.deepEqual(opened, [photo.path]);
   view.unmount();
+});
+
+test('holding a decoded image previews it until release without activating the row or its context menu', t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.mock.method(ReactDOM, 'createPortal', (child: unknown) => child);
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { body: {} } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const photo = { name: '岸边·春日.jpg', path: `${album}/岸边·春日.jpg`, type: 'file' as const };
+  const menu = t.mock.fn(), open = t.mock.fn();
+  const trigger = { isConnected: true, dataset: { workspaceEntry: photo.path }, removeAttribute() {} };
+  const thumb = { querySelector: () => ({ naturalWidth: 380, currentSrc: 'blob:thumb' }) };
+  const press = { target: { closest: () => thumb }, currentTarget: trigger, pointerId: 1, isPrimary: true,
+    clientX: 56, clientY: 430, pointerType: 'touch', button: 0, detail: 1 };
+  let view!: ReactTestRenderer;
+  t.after(() => {
+    act(() => view?.unmount());
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  act(() => {
+    view = TestRenderer.create(<WorkspaceEntries entries={[photo]} list pending={false}
+      selectedPath={null} selectedRef={React.createRef()} openOnClick quickLookEnabled
+      onOpen={() => {}} onInspect={() => {}} onSelect={() => {}} onMenu={menu} onQuickLook={open} />);
+  });
+  const row = () => view.root.findByProps({ 'data-workspace-entry': photo.path }).props;
+  const previews = () => view.root.findAllByProps({ className: 'paper-held-image' });
+  act(() => { row().onPointerDown(press); t.mock.timers.tick(315); });
+  assert.equal(previews().length, 1);
+  assert.equal(previews()[0].findByType(MediaThumbnail).props.comparison, true);
+  act(() => { row().onPointerUp(press); row().onClick(press); });
+  assert.equal(previews().length, 0);
+  assert.equal(open.mock.calls.length, 0);
+  act(() => {
+    row().onPointerDown(press);
+    row().onPointerMove({ ...press, clientY: 455 });
+    t.mock.timers.tick(420);
+  });
+  assert.equal(previews().length, 0);
+  assert.equal(menu.mock.calls.length, 0);
+  act(() => { row().onPointerDown(press); row().onPointerUp(press); row().onClick(press); });
+  assert.equal(open.mock.calls.length, 1);
+  act(() => {
+    row().onPointerDown({ ...press, target: { closest: () => null } });
+    t.mock.timers.tick(346);
+  });
+  assert.equal(menu.mock.calls.length, 1);
 });
 
 test('file workspace opens directories deliberately and Back restores the parent selection', async t => {

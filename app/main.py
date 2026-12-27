@@ -92,7 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Disable default public docs/openapi URLs
     app = FastAPI(
         title="NAS File Center",
-        version="3.0.0",
+        version="3.1.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

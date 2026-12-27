@@ -15,6 +15,7 @@ from app.batch.file_rename import preview_immediate_file_renames
 from app.batch.filename_audit import audit_immediate_filenames
 from app.batch.media_sort import preview_media_sort
 from app.batch.directory_compare import compare_directories, verify_directory_pair
+from app.cloud_copy.handler import published_destination
 from app.exceptions import PlanStaleError, RestoreRequiresPlanError
 from app.execution.luolcy_assignment import LUOLCY_ASSIGNMENT_KIND
 from app.indexing.search import SearchFileType, search_index
@@ -842,10 +843,12 @@ def get_media_thumbnail(
     request: Request,
     path: str = Query(min_length=1, max_length=8192),
     kind: Literal["file", "directory"] = "file",
+    size: Literal["thumbnail", "compare"] = "thumbnail",
 ):
-    """Serve a small authenticated JPEG or revalidate a private browser copy."""
+    """Serve an authenticated JPEG or revalidate a private browser copy."""
     try:
-        content, etag = load_thumbnail(path, kind == "directory", request.app.state.settings)
+        content, etag = load_thumbnail(path, kind == "directory", request.app.state.settings,
+                                       comparison=size == "compare")
     except UnsafePathError as exc:
         raise HTTPException(403, "无权预览此路径") from exc
     except ThumbnailBusy as exc:
@@ -853,7 +856,8 @@ def get_media_thumbnail(
     except (ThumbnailUnavailable, OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(404, "没有可用的缩略图") from exc
 
-    headers = {"Cache-Control": "private, no-cache", "ETag": etag, "Vary": "Cookie",
+    headers = {"Cache-Control": "private, no-store" if size == "compare" else "private, no-cache",
+               "ETag": etag, "Vary": "Cookie",
                "Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff"}
     validators = [item.strip().removeprefix("W/") for item in request.headers.get("If-None-Match", "").split(",")]
     if etag in validators or "*" in validators:
@@ -1177,9 +1181,16 @@ def clear_task_history(request: Request, body: ClearTaskHistoryRequest | None = 
 def get_task_detail(request: Request, task_id: int, current_user: User = Depends(get_current_user)):
     _require_restricted_task_admin(request, task_id, current_user, read_only=True)
     try:
-        return request.app.state.service.get_task_detail(task_id)
+        detail = request.app.state.service.get_task_detail(task_id)
     except KeyError as exc:
         raise HTTPException(404, "Task not found") from exc
+    if detail.get("job_type") == "cloud-copy":
+        if current_user.role == "admin":
+            destination = published_destination(detail, request.app.state.settings)
+            if destination is not None:
+                detail["destination_directory"] = destination
+        detail["checkpoint"].pop("published_identity", None)
+    return detail
 
 
 @router.post("/tasks/{task_id}/pause")

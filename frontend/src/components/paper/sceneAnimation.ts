@@ -10,7 +10,7 @@ import {
 } from './sceneCanvas';
 import { sceneStage } from './sceneStage';
 import { createTimeline } from './sceneTimeline';
-import { applyHelm, glide, neutral, pointerTarget } from './seaPhysics';
+import { applyHelm, createWakeHistory, glide, neutral, pointerTarget } from './seaPhysics';
 
 const settle = (value: number, target: number, speed: number, elapsed: number) =>
   Math.abs(value - target) < 0.001 ? target : value + (target - value) * (1 - Math.exp(-speed * elapsed));
@@ -18,6 +18,7 @@ const settle = (value: number, target: number, speed: number, elapsed: number) =
 /** A browser-owned clock drives every layer. Changing a preference does not restart the loop. */
 export function connectScene(canvas: HTMLCanvasElement, variant: PaperVariant) {
   const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const history = createWakeHistory();
   const frame: Frame = {
     seconds: 0,
     energy: 1,
@@ -33,6 +34,7 @@ export function connectScene(canvas: HTMLCanvasElement, variant: PaperVariant) {
     focus: 0,
     steering: 0,
     bank: 0,
+    wake: history.read,
     panX: 0,
     panY: 0,
     tiltAge: -1,
@@ -63,6 +65,7 @@ export function connectScene(canvas: HTMLCanvasElement, variant: PaperVariant) {
 
   function fromPointer(event: PointerEvent) {
     if (!pose || !visible() || !animate()) return;
+    if (event.isPrimary === false || (event.type === 'pointerdown' && event.button !== 0)) return;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const x = ((event.clientX - rect.left) * WIDTH) / rect.width;
@@ -83,16 +86,18 @@ export function connectScene(canvas: HTMLCanvasElement, variant: PaperVariant) {
       lastWake = now;
     }
   }
-  function releasePointer() {
+  function releasePointer(event?: PointerEvent) {
+    if (event?.isPrimary === false) return;
     aim = neutral();
   }
   function onUp(event: PointerEvent) {
-    if (event.pointerType !== 'mouse') releasePointer();
+    if (event.pointerType !== 'mouse') releasePointer(event);
   }
   function clearInteraction() {
     releasePointer();
     helm = neutral();
     frame.panX = frame.panY = frame.steering = frame.bank = 0;
+    history.reset();
     frame.drops.length = 0;
     frame.tiltAge = frame.resultAge = -1;
   }
@@ -112,6 +117,7 @@ export function connectScene(canvas: HTMLCanvasElement, variant: PaperVariant) {
     frame.energy = settle(frame.energy, intensity() * (quiet ? 0.18 : 1), quiet ? 8 : 2.6, dt);
     helm = glide(helm, aim, dt);
     applyHelm(frame, helm);
+    history.tick(dt, frame);
     frame.approach = Math.min(1, frame.approach + dt / 2.6);
     if (frame.tiltAge >= 0 && (frame.tiltAge += dt) > 2.8) frame.tiltAge = -1;
     for (const drop of frame.drops) drop.age += dt;
@@ -155,9 +161,20 @@ export function connectScene(canvas: HTMLCanvasElement, variant: PaperVariant) {
     }
     const intro = timeline(ms, dt, inputs, moving);
     const start = performance.now();
-    pose = stage.paint(inputs.phase, scale, ms, moving, intro);
+    try {
+      pose = stage.paint(inputs.phase, scale, ms, moving, intro);
+    } catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+      pose = undefined;
+    }
     if (!pose) {
-      failed = true;
+      // A constrained device can reject a backing canvas. Retry at native scale only once.
+      stage.release();
+      clearInteraction();
+      if (scale > 1) {
+        scale = 1;
+        schedule();
+      } else failed = true;
       return;
     }
     slowFrames = performance.now() - start > 11 ? Math.min(18, slowFrames + 1) : Math.max(0, slowFrames - 0.38);
@@ -203,10 +220,12 @@ export function connectScene(canvas: HTMLCanvasElement, variant: PaperVariant) {
     failed = true;
     pose = undefined;
     cancel();
+    clearInteraction();
     stage.release();
   }
   function restored() {
     failed = false;
+    resize();
     schedule();
   }
   const passive = { passive: true };

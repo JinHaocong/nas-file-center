@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleHelp } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
 import { ConsoleButton } from '../../components/ui/ConsoleButton';
 import { ConsoleEmpty } from '../../components/ui/ConsoleEmpty';
@@ -47,6 +47,8 @@ function readProviderPreference() {
 /** Present selection and the native task ledger in the same independent workspace. */
 function CloudWorkspace({ configuration, provider, onProviderChange, pik }: WorkspaceProps) {
   const queries = useQueryClient();
+  const location = useLocation();
+  const openedReceipt = useRef<string>();
   const [openId, setOpenId] = useState<string | null>(null);
   const [recent, setRecent] = useState<RecentTransfer[]>([]);
   const [receipt, setReceipt] = useState<CopyReceipt | null>(null);
@@ -118,6 +120,19 @@ function CloudWorkspace({ configuration, provider, onProviderChange, pik }: Work
     setOpenId(id);
     setLedgerFocus({ id });
   }
+
+  // Only a current, authenticated provider result can authorize opening the referenced detail.
+  useEffect(() => {
+    const id = location.state?.cloudTransferId;
+    if (typeof id !== 'string' || openedReceipt.current === location.key || !activity.list.isSuccess || activity.list.isFetching) return;
+    openedReceipt.current = location.key;
+    const match = activity.list.data.items.find(item => item.id === id);
+    if (!match) {
+      setKeepTransfersOpen(true);
+      return;
+    }
+    revealTransfer(match.id);
+  }, [location.key, location.state, activity.list.isSuccess, activity.list.isFetching, activity.list.data]);
 
   /** Show a new receipt immediately while the native state is polled independently. */
   function openReceipt(receipt: CloudCopySubmission, destination: string, projectedDestination?: string) {
@@ -266,7 +281,7 @@ export function CloudFilesPage() {
   const hasPik = Boolean(isAdmin && config.data?.pikpak?.enabled);
   const pik = usePik(hasPik);
   const [preferred, setPreferred] = useState(readProviderPreference);
-  const provider = config.data && chooseCloudProvider(config.data, preferred);
+  const provider = config.data ? chooseCloudProvider(config.data, preferred) : undefined;
   function selectProvider(next: CloudFileProvider) {
     setPreferred(next);
     if (hasPik) {

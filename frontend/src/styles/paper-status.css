@@ -105,3 +105,207 @@ body:has([role=dialog][data-state=open],[role=alertdialog]) .paper-report-overla
   .paper-report-overlay .paper-report-rows[data-expanded=true] > div { max-height:14dvh; }
   .nfc-file-workspace[data-multi-select]:has(.paper-report-bundle) { min-height:calc(100dvh + 64px) !important; }
 }
+
+/* The stage frame moves only when the Worker reports another scan phase. */
+.paper-report-resident .paper-report-bundle {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  transition:
+    transform 0.34s var(--paper-ease),
+    opacity 0.24s,
+    border-color 0.34s;
+}
+.paper-report-resident .paper-report-lead {
+  padding-block: 11px 12px;
+}
+.paper-report-resident .paper-report-lead > div {
+  min-width: 0;
+}
+.paper-report-resident .paper-report-sub {
+  font-variant-numeric: tabular-nums;
+}
+.paper-report-resident .paper-report-action {
+  flex: none;
+}
+.paper-report-mark {
+  animation: paper-report-icon-in 0.4s var(--paper-ease);
+}
+.paper-report-resident[data-state='scan']:not(:has([data-phase='2'])) .paper-report-mark svg {
+  animation: paper-report-radar 3.8s linear infinite;
+}
+.paper-report-stage {
+  display: grid;
+  position: relative;
+  isolation: isolate;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0 0 13px;
+  height: 33px;
+  align-items: stretch;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--paper-ink) 4%, var(--paper-surface));
+  touch-action: pan-x;
+}
+.paper-report-stage > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+  color: var(--paper-sub);
+  font-size: 12px;
+  transition: color 0.25s;
+}
+.paper-report-stage > span[aria-current='step'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.paper-report-stage > span[data-past] svg {
+  color: var(--paper-safe);
+}
+.paper-report-stage > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 33.333333%;
+  border: 1px solid color-mix(in srgb, var(--accent) 66%, var(--paper-surface));
+  border-radius: 10px;
+  z-index: -1;
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper-surface));
+  box-shadow: 0 1px 3px #270f0208;
+  transition: transform 0.46s cubic-bezier(0.18, 0.84, 0.22, 1.06);
+}
+.paper-report-stage[data-phase='1'] > i {
+  transform: translateX(100%);
+}
+.paper-report-stage[data-phase='2'] > i {
+  transform: translateX(200%);
+}
+.paper-report-resident a.paper-report-rate {
+  color: var(--accent);
+  font-size: 18px;
+  letter-spacing: -0.035em;
+  font-weight: 560;
+}
+.paper-report-resident a.paper-report-result {
+  color: var(--accent);
+  font-weight: 550;
+  font-size: 12px;
+  background: var(--shade);
+  padding: 4px 9px;
+  border-radius: 15px;
+  white-space: nowrap;
+}
+.paper-report-actions {
+  display: flex;
+  gap: 7px;
+  margin: 0 0 12px;
+  animation: paper-report-actions-in 0.31s var(--paper-ease);
+}
+.paper-report-resident .paper-report-actions :is(a, button) {
+  flex: 1;
+  min-height: 37px;
+  padding-inline: 6px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 530;
+  background: var(--paper-surface);
+  border: 1px solid var(--paper-line);
+}
+.paper-report-resident .paper-report-actions a.paper-report-open {
+  flex: 1.32;
+  background: var(--paper-button);
+  color: var(--paper-on-button);
+  border-color: transparent;
+}
+.paper-report-resident .paper-report-actions button:hover {
+  background: var(--paper-soft);
+}
+.paper-report-resident .paper-report-actions a:hover {
+  opacity: 0.9;
+}
+.paper-report-resident .paper-report-rows a {
+  font-variant-numeric: tabular-nums;
+}
+.paper-report-resident .paper-report-rows[data-expanded='true'] a {
+  animation: paper-report-actions-in 0.33s var(--paper-ease) both;
+}
+.paper-report-resident .paper-report-rows a:nth-child(2) {
+  animation-delay: 45ms;
+}
+.paper-report-resident .paper-report-rows a:nth-child(3) {
+  animation-delay: 90ms;
+}
+@keyframes paper-report-icon-in {
+  from {
+    opacity: 0.5;
+    scale: 0.81;
+    rotate: -7deg;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    rotate: none;
+  }
+}
+@keyframes paper-report-actions-in {
+  from {
+    opacity: 0;
+    translate: 0 5px;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+@keyframes paper-report-radar {
+  to {
+    rotate: 360deg;
+  }
+}
+@container (max-width:315px) {
+  .paper-report-resident .paper-report-stage > span {
+    font-size: 11.5px;
+  }
+  .paper-report-resident .paper-report-actions :is(a, button) {
+    font-size: 12px;
+    padding-inline: 3px;
+    gap: 4px;
+  }
+  .paper-report-resident .paper-report-result {
+    padding-inline: 6px;
+  }
+  .paper-report-resident .paper-report-rows a {
+    font-size: 12px;
+    gap: 6px;
+  }
+  .paper-report-resident .paper-report-rows span {
+    font-size: 11.5px;
+  }
+}
+@media (max-width: 767px) {
+  .paper-report-resident .paper-report-actions :is(a, button) {
+    min-height: 41px;
+  }
+  .paper-report-resident .paper-report-lead {
+    padding-block: 10px;
+  }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  .paper-report-resident .paper-report-lead {
+    padding-block: 6px;
+  }
+  .paper-report-resident .paper-report-actions :is(a, button) {
+    min-height: 34px;
+  }
+  .paper-report-actions,
+  .paper-report-stage,
+  .paper-report-resident .paper-progress {
+    margin-bottom: 8px;
+  }
+  .paper-report-stage {
+    height: 29px;
+  }
+}
+
+.paper-report-resident .paper-progress[value]::-webkit-progress-value { background:linear-gradient(to right,color-mix(in srgb,var(--accent) 72%,var(--paper-surface)),var(--accent)); }
+.paper-report-lead[data-expandable] { cursor:pointer; }
+.paper-report-resident .paper-report-capsule strong { flex:none; }

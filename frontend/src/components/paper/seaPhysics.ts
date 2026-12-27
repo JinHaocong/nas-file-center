@@ -1,4 +1,4 @@
-import { clamp, smooth, type Frame } from './sceneCanvas';
+import { clamp, smooth, type Frame, type WakeSample } from './sceneCanvas';
 
 interface Helm {
   yaw: number;
@@ -26,7 +26,7 @@ export function pointerTarget(x: number, y: number, center: number): Helm {
 /** Exact damped spring integration keeps the same heading at different frame rates. */
 export function glide(start: Helm, aim: Helm, dt: number): Helm {
   if (start === aim) return aim;
-  const d = start.yaw - aim.yaw, k = 5.3, w = 6.7;
+  const d = start.yaw - aim.yaw, k = 4.95, w = 6.5;
   if (Math.abs(d) + Math.abs(start.velocity) + Math.abs(start.x - aim.x) + Math.abs(start.y - aim.y) < 1e-8)
     return aim;
   const decay = Math.exp(-k * dt), sn = Math.sin(w * dt), cs = Math.cos(w * dt);
@@ -46,6 +46,76 @@ export function applyHelm(frame: Frame, h: Helm) {
   frame.bank = signed(h.velocity / 4.1) * gain;
   frame.panX = h.x * gain;
   frame.panY = h.y * gain;
+}
+
+/** Keep the wake behind the hull during a turn. Sample by elapsed time across 16/30/60 fps. */
+export function createWakeHistory() {
+  const calm: WakeSample = { steering: 0, bank: 0, panX: 0, panY: 0 };
+  // Enough space for 2.25 seconds at the frame cap, including RAF timing tolerance.
+  const capacity = 152;
+  const samples: (WakeSample & { at: number })[] = [];
+  let first = 0, count = 0, time = 0, lastMotion = 0;
+
+  function reset() {
+    first = count = time = lastMotion = 0;
+  }
+
+  function store(at: number, sample: WakeSample) {
+    const index = (first + count) % capacity;
+    const row = samples[index] ??= { at, ...calm };
+    row.at = at;
+    row.steering = sample.steering;
+    row.bank = sample.bank;
+    row.panX = sample.panX;
+    row.panY = sample.panY;
+    if (count < capacity) count++;
+    else first = (first + 1) % capacity;
+  }
+
+  function tick(dt: number, sample: WakeSample) {
+    if (dt <= 0) return;
+    const moving = sample.steering || sample.bank || sample.panX || sample.panY;
+    if (!moving && !count) return;
+    if (!count) store(time, calm);
+    time += dt;
+    if (moving) lastMotion = time;
+    else if (time - lastMotion >= 2.25) return reset();
+    store(time, sample);
+  }
+
+  function read(lag: number): WakeSample {
+    const when = time - lag;
+    if (!count || lag > 2.25 || when < samples[first].at) return calm;
+    let low = 0, high = count - 1;
+    while (high - low > 1) {
+      const mid = (low + high) >>> 1;
+      if (samples[(first + mid) % capacity].at < when) low = mid;
+      else high = mid;
+    }
+    const a = samples[(first + low) % capacity];
+    const b = samples[(first + high) % capacity];
+    const u = clamp((when - a.at) / (b.at - a.at));
+    return {
+      steering: a.steering + (b.steering - a.steering) * u,
+      bank: a.bank + (b.bank - a.bank) * u,
+      panX: a.panX + (b.panX - a.panX) * u,
+      panY: a.panY + (b.panY - a.panY) * u,
+    };
+  }
+
+  return { read, tick, reset };
+}
+
+/** Slow the hull during a warning and catch up while the paper reforms. */
+export function warningBrake(age: number, conflict: boolean) {
+  if (!conflict || age <= 0) return 0;
+  return smooth(clamp(age / 1.17)) * smooth(clamp((3.05 - age) / 1.8));
+}
+
+/** One short lantern sweep, dimmed while the user is concentrating on a task. */
+export function warningBeam(age: number, conflict: boolean, focus: number) {
+  if (!conflict || age <= 0) return 0;
+  return smooth(clamp(age / 0.28)) * smooth(clamp((1.86 - age) / 0.55)) * (1 - 0.52 * focus);
 }
 
 /** The wind catches the centre fold first. A smaller lift cushions the returning hull. */

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { glide, neutral, pointerTarget, raisedSail, swellAt } from '../src/components/paper/seaPhysics';
+import { createWakeHistory, glide, neutral, pointerTarget, raisedSail, swellAt, warningBeam, warningBrake } from '../src/components/paper/seaPhysics';
 import { runningSignal, signalIcon } from '../src/utils/taskSignal';
 import { paperChoices, paperPhase, parseChoice, preferredSky } from '../src/utils/paper';
 
@@ -35,6 +35,54 @@ test('pointer steering coasts at the same rate across frame budgets and returns 
     const resting = glide(helm, neutral(), 4);
     assert.ok(Math.abs(resting.yaw) < 1e-7 && Math.abs(resting.velocity) < 1e-7);
   }
+});
+
+test('turns leave a time-based wake at all frame budgets, even after the history buffer wraps', () => {
+  for (const fps of [16, 30, 60]) {
+    const history = createWakeHistory();
+    const sample = { steering: 0, bank: 0, panX: 0, panY: 0 };
+    for (let i = 1; i <= fps * 6; i++) {
+      sample.steering = i / fps / 6;
+      sample.bank = 0.5 - sample.steering;
+      sample.panX = -sample.steering;
+      sample.panY = sample.steering / 2;
+      history.tick(1 / fps, sample);
+    }
+    const lag = 1.735;
+    const wake = history.read(lag);
+    const expected = (6 - lag) / 6;
+    assert.ok(Math.abs(wake.steering - expected) < 1e-10);
+    assert.ok(Math.abs(wake.bank - (0.5 - expected)) < 1e-10);
+    assert.ok(Math.abs(wake.panX + expected) < 1e-10);
+    assert.ok(Math.abs(wake.panY - expected / 2) < 1e-10);
+    assert.equal(history.read(3).steering, 0);
+    history.reset();
+    assert.equal(history.read(0).steering, 0);
+  }
+});
+
+test('wake samples do not drift with the pointer and settle to a still lake', () => {
+  const history = createWakeHistory();
+  const still = { steering: 0, bank: 0, panX: 0, panY: 0 };
+  history.tick(0.1, { ...still, steering: -1 });
+  history.tick(0.1, { ...still, steering: 1 });
+  assert.equal(history.read(0.1).steering, -1);
+  assert.ok(Math.abs(history.read(0.05).steering) < 1e-10);
+  for (let i = 0; i < 24; i++) history.tick(0.1, still);
+  assert.deepEqual(history.read(2.2), still);
+});
+
+test('only a warning slows the boat and briefly sweeps the lantern, with less light during focus', () => {
+  for (const age of [0, 0.65, 1.2, 1.86, 3.05]) {
+    assert.equal(warningBrake(age, false), 0);
+    assert.equal(warningBeam(age, false, 0), 0);
+  }
+  assert.equal(warningBrake(0, true), 0);
+  assert.equal(warningBrake(1.2, true), 1);
+  assert.equal(warningBrake(3.05, true), 0);
+  assert.equal(warningBeam(0.65, true, 0), 1);
+  assert.ok(warningBeam(0.65, true, 1) < warningBeam(0.65, true, 0));
+  assert.equal(warningBeam(1.86, true, 0), 0);
 });
 
 test('the wave reaches the projected reflection with the visible ring and then decays', () => {

@@ -15,7 +15,7 @@ import {
   type Pose,
 } from './sceneCanvas';
 import { printLayers } from './scenePrint';
-import { swellAt } from './seaPhysics';
+import { swellAt, warningBeam } from './seaPhysics';
 
 const { abs, sin, cos, PI } = Math;
 
@@ -37,10 +37,65 @@ export function createLandscape(brushes: Brushes) {
   beam.addColorStop(0.33, '#ffd494db');
   beam.addColorStop(0.76, '#ffcf955a');
   beam.addColorStop(1, '#ffdc9400');
+  const alertBeam = c.createLinearGradient(0, 0, 274, 0);
+  alertBeam.addColorStop(0, night ? '#fff2b6' : '#e79023');
+  alertBeam.addColorStop(0.53, night ? '#ffc474e0' : '#df8524d7');
+  alertBeam.addColorStop(1, '#f7973200');
+  let alertStrength = 0;
+
+  /** A pending decision briefly swings the lantern across the water toward the hull. */
+  function signalSweep(t: number, pose: Pose) {
+    const strength = alertStrength;
+    if (!strength) return;
+    const x = tower + towerX,
+      y = 62 + towerY;
+    const u = smooth(clamp(env.resultAge / 1.74));
+    const angle = -0.17 + 0.46 * u;
+    const reach = clamp((x - pose.x + 26) / 274);
+    c.save();
+    c.translate(x, y);
+    c.scale(-1, 1);
+    c.rotate(angle);
+    c.scale(0.73 + 0.31 * reach, 1);
+    for (let i = 0; i < 7; i++) {
+      const spread = 4.2 + i * 2.65;
+      poly(
+        c,
+        [
+          [0, -0.85],
+          [274, -spread],
+          [274, spread],
+          [0, 0.85],
+        ],
+        alertBeam,
+        strength * (night ? 0.072 : 0.084) * (1 - 0.065 * i),
+      );
+    }
+    c.restore();
+    halo(c, x, y, 19, night ? '#ffcf84' : '#ffac32', strength * 0.83);
+    dot(c, x, y, 2.36, night ? '#fff3c0' : '#c77419', strength);
+    dot(c, x, y, 1.22, '#fff7d3', strength);
+    const sweep = sin(PI * clamp((u - 0.48) / 0.52));
+    for (let i = 0; i < 13; i++) {
+      const depth = i / 13;
+      const xx = x - (88 + 60 * depth) * (1.5 - u) + 7 * cos(19 * t + 0.9 * i);
+      dash(
+        c,
+        xx,
+        96 + depth * 17,
+        8 + 3 * sin(7 * t + i),
+        1.02,
+        night ? '#ffd07e' : '#df7924',
+        strength * sweep * (1 - depth) * 0.76,
+      );
+    }
+  }
+
   function beacon(t: number) {
     const angle = 3 * t - 0.5;
     const sweep = cos(angle), near = sin(angle);
     const toward = Math.max(0, near) ** 16;
+    const rotation = 1 - alertStrength;
     const x = tower + towerX, y = 62 + towerY;
     c.save();
     c.translate(x, y);
@@ -48,10 +103,10 @@ export function createLandscape(brushes: Brushes) {
     for (let i = 0; i < 8; i++) {
       const width = 5 + 2.3 * i, pitch = near * 9 - 5;
       poly(c, [[0, -0.9], [183, pitch - width], [183, pitch + width], [0, 0.9]], beam,
-        (0.047 + 0.019 * near) * (1 - 0.42 * env.focus));
+        (0.047 + 0.019 * near) * (1 - 0.42 * env.focus) * rotation);
     }
     c.restore();
-    halo(c, x, y, 18 + 12 * toward, '#ffe6b2', 0.13 + 0.52 * toward);
+    halo(c, x, y, 18 + 12 * toward, '#ffe6b2', 0.13 + 0.52 * toward * rotation);
     if (toward > 0.01) {
       dash(c, x - 12, y - 0.39, 24, 0.78, '#ffecc3', toward * 0.63);
       dash(c, x - 0.39, y - 6, 0.78, 12, '#ffecc3', toward * 0.47);
@@ -370,8 +425,50 @@ export function createLandscape(brushes: Brushes) {
     }
   }
 
+  /** Shallow ripples split the source into short, differently moving bars. Sample incoming touch
+   * waves and the near bow's pressure at the same depth, so the reflected path actually bends. */
+  function brokenLight(t: number, pose: Pose, shine: number) {
+    const strength = shine * (night ? 0.89 : dusk ? 0.96 : dawn ? 0.66 : 0.32) * (1 - 0.38 * env.focus);
+    if (strength < 0.02) return;
+    const cool = night ? '#83a8d7' : dusk ? '#e56834' : dawn ? '#da9877' : '#e38a5e';
+    const bright = night ? '#e1efff' : dusk ? '#fff0b3' : dawn ? '#fff7df' : '#fffefa';
+    const sourceWidth = night ? 10 : dusk ? 18 : 14;
+    const separation = Math.max(0, sx - pose.x - 56);
+    const boatEnergy =
+      Math.exp(-separation / 111) *
+      (0.46 + 0.61 * abs(env.bank) + 0.25 * env.transport + (env.tiltAge < 0 ? 0 : Math.exp(-env.tiltAge * 1.7)));
+    for (let i = 0; i < 34; i++) {
+      const u = (i + 0.5) / 34,
+        d = 0.34 * u + 0.66 * u * u;
+      const phase = i * 1.792 + 9 * t;
+      const y = 94.6 + 53 * d - panY * d * 4.1 + 0.55 * sin(phase);
+      const slope = sin(32 * d - 7 * t) + 0.56 * cos(73 * d + 11 * t);
+      const bend = swellAt(env, sx, y);
+      const bow = boatEnergy * sin(0.12 * separation + d * 24 - 16 * t);
+      const centre = sx - 10 * panX * d + slope * (2.5 + 6 * d) + 15 * bend + bow * 7;
+      const half = (sourceWidth + 20 * d) * (0.68 + 0.28 * cos(phase - 3 * t)) * (1 + 0.35 * abs(bend));
+      const alpha = strength * (1 - d) ** 1.08 * (0.5 + 0.39 * sin(phase + 3 * t));
+      const crest = y + 0.62 * bend + 0.45 * bow;
+      dash(c, centre - half, crest, 2 * half, 0.61 + 0.47 * d, cool, alpha * 0.55);
+      for (let j = 0; j < 3; j++) {
+        const wave = phase + j * 4.31 + 5 * t;
+        const lens = 0.52 + 0.48 * sin(wave);
+        const w = (2.3 + (4 + 9 * d) * lens) * (1 + 0.4 * abs(bend));
+        const x = centre + half * ((j - 1) * 0.86 + 0.38 * cos(wave - 2 * t)) - w / 2;
+        const a = strength * (1 - d) * (0.3 + 0.67 * lens);
+        dash(c, x, crest + 0.84 * sin(wave), w, 0.63 + 0.57 * lens, j === 1 ? bright : cool, a);
+        if (j === 1 && i % 6 === 1) {
+          const spark = Math.max(0, cos(phase - 4 * t)) ** 6;
+          dash(c, x + w * 0.52, crest - 2.3, 0.82, 4.7, bright, a * spark);
+          if (spark > 0.35) halo(c, x + w * 0.52, crest, 5.6, bright, 0.42 * a * spark);
+        }
+      }
+    }
+  }
+
   function backdrop(t: number, pose: Pose, moored: boolean) {
     const { energy } = env;
+    alertStrength = warningBeam(env.resultAge, env.conflict, env.focus);
     sx = env.sun?.[0] ?? baseX;
     sy = env.sun?.[1] ?? baseY;
     panX = env.panX;
@@ -418,6 +515,7 @@ export function createLandscape(brushes: Brushes) {
       );
     }
     const shine = (1 - eclipse * 0.56) * (1 - env.fog * 0.78);
+    brokenLight(t, pose, shine);
     for (const [x, d, p, l] of glitter) {
       let dx = x * (23 + d * 63) + sin(p + t * 8 + d * 28) * 3;
       const y = 95 + d * 51 + cos(7 * t + p) * 1.3 - panY * d * 4.1;
@@ -432,8 +530,8 @@ export function createLandscape(brushes: Brushes) {
         y,
         2 + 6 * l,
         0.42 + 0.44 * l,
-        night ? '#f6dfb5' : glow,
-        (1 - d) ** 1.34 * (0.46 + 0.43 * sin(7 * t + p + d * 13)) * shine,
+        night ? '#bbd6f3' : glow,
+        (1 - d) ** 1.34 * (0.46 + 0.43 * sin(7 * t + p + d * 13)) * shine * (warm || night ? .65 : .89),
       );
       if (night)
         dash(
@@ -449,6 +547,7 @@ export function createLandscape(brushes: Brushes) {
     distantSkiff(t, moored);
     transport(t);
     weather(t, pose);
+    signalSweep(t, pose);
     return eclipse;
   }
   function jumpingFish(seconds: number) {

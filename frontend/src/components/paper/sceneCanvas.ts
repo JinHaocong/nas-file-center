@@ -18,6 +18,7 @@ export interface SceneInputs {
   disconnected: boolean;
   completion: number;
 }
+export type WakeSample = { steering: number; bank: number; panX: number; panY: number };
 export interface Frame {
   seconds: number;
   approach: number;
@@ -38,6 +39,7 @@ export interface Frame {
   resultAge: number;
   conflict: boolean;
   sun?: Point;
+  wake: (lag: number) => WakeSample;
   drops: { x: number; y: number; age: number; power?: number }[];
 }
 export interface Pose {

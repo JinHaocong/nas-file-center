@@ -17,7 +17,8 @@ import {
   formatElapsed,
   formatHeartbeatAge,
 } from '../src/utils/format';
-import { toConfirm, mergeOutcomes, resultSignal, taskOutcome, type QueueOutcome } from '../src/utils/taskReceipts';
+import type { CloudTransfer } from '../src/api/cloudFiles';
+import { toConfirm, mergeOutcomes, resultSignal, scanStage, taskOutcome, transferOutcome, transferPercent, type QueueOutcome } from '../src/utils/taskReceipts';
 import { taskSourceLink } from '../src/components/tasks/taskRecordLinks';
 
 test('a completed cloud copy opens verification with its exact source and destination', () => {
@@ -560,5 +561,59 @@ describe('task notifications for concurrent queue updates', () => {
     const success = taskOutcome(task.id, { ...task, status: 'completed' });
     assert.equal(success?.attention, false);
     assert.equal(success?.href, `/tasks?task=${task.id}`);
+  });
+});
+
+describe('verified task card actions and telemetry', () => {
+  const id = '9007199254740993';
+  const destination = '/data/照片 & 旅行 / #1 ';
+  const task = { id, job_type: 'cloud-copy', status: 'completed' as const, destination_directory: destination,
+    progress: { current: 6, total: 6, message: null, percent: 100 } };
+
+  test('the three scan steps require an explicit phase from an active organizer scan', () => {
+    const scan = { ...task, job_type: 'media-organizer-preview', status: 'running' as const };
+    assert.equal(scanStage(scan), undefined);
+    assert.equal(scanStage({ ...scan, scan_phase: 'preparing' }), 0);
+    for (const phase of ['attachments', 'semantic', 'luolcy'] as const) assert.equal(scanStage({ ...scan, scan_phase: phase }), 1);
+    assert.equal(scanStage({ ...scan, scan_phase: 'writing' }), 2);
+    assert.equal(scanStage({ ...scan, status: 'queued', scan_phase: 'writing' }), undefined);
+    assert.equal(scanStage({ ...scan, job_type: 'index-root', scan_phase: 'writing' }), undefined);
+    assert.deepEqual([null, undefined, -1, 101, NaN, Infinity, 0, 42.5, 100].map(transferPercent),
+      [null, null, null, null, null, null, 0, 43, 100]);
+  });
+
+  test('only a matching, successful, authorized worker copy can expose its exact destination', () => {
+    const done = taskOutcome(id, task, true);
+    assert.equal(done?.destination, destination);
+    assert.equal(done?.detail, '已复制 6 个文件');
+    assert.equal(taskOutcome(id, task, false)?.destination, undefined);
+    assert.equal(taskOutcome(id, { ...task, job_type: 'plan-execute' }, true)?.destination, undefined);
+    assert.equal(taskOutcome(id, { ...task, error_code: 'FAILED' }, true)?.destination, undefined);
+    for (const status of ['failed', 'running', 'cancelled'] as const) {
+      assert.equal(taskOutcome(id, { ...task, status }, true)?.destination, undefined);
+    }
+    for (const path of [undefined, '', 'relative', '//host/share', '/data/../x', '/data/./x', '/data/a\0b']) {
+      const unconfirmed = { ...task, destination_directory: path, payload: { local_root: destination } };
+      assert.equal(taskOutcome(id, unconfirmed, true)?.destination, undefined);
+    }
+  });
+
+  test('provider receipts never derive a path from destination, selection names or verification hints', () => {
+    for (const provider of ['pikpak', 'rclone', 'openlist'] as const) {
+      const copy: CloudTransfer = { id: `${provider}.native.${id}`, provider, native_ids: [id],
+        names: ['相片'], path: '远程目录', destination: '/data/projected', destination_directory: destination,
+        remote: null, progress: 100, speed: null, error: null, files: [], can_cancel: false, can_delete: true,
+        status: 'completed', created_at: '', completion_statistics: { files: 2, bytes: 99 }, skipped_names: ['已有'] };
+      const delivered = transferOutcome(copy, true);
+      assert.equal(delivered?.destination, destination);
+      assert.equal(delivered?.transferId, copy.id);
+      assert.equal(delivered?.detail, '已复制 2 个文件 · 跳过 1 项');
+      assert.equal(transferOutcome(copy, false), undefined);
+      assert.equal(transferOutcome({ ...copy, status: 'unknown' }, true), undefined);
+      assert.equal(transferOutcome({ ...copy, error: '部分提交未确认' }, true)?.attention, true);
+      assert.equal(transferOutcome({ ...copy, status: 'failed' }, true)?.destination, undefined);
+      assert.equal(transferOutcome({ ...copy, destination_directory: undefined }, true)?.destination, undefined);
+      assert.equal(transferOutcome({ ...copy, provider: provider === 'pikpak' ? 'rclone' : 'pikpak' }, true), undefined);
+    }
   });
 });

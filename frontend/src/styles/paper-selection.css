@@ -175,16 +175,22 @@ html[data-paper] .paper-picked-actions .paper-rename {display:inline-flex; align
 .paper-folder-flight img:first-child {border-radius:12px 5px 5px 12px}
 .paper-folder-flight img:last-child {border-radius:5px 12px 12px 5px}
 .paper-folder-flight img:only-child {border-radius:12px}
-html[data-paper] [data-workspace-entry][data-search-hit] {box-shadow:inset 0 0 0 2px var(--paper-hot); border-radius:10px;}
+[data-workspace-entry][data-search-hit] .paper-file-thumb:before {
+  content:''; position:absolute; inset:-5px; border-radius:4px; pointer-events:none; z-index:2;
+  --line:linear-gradient(var(--paper-hot),var(--paper-hot));
+  background:var(--line) 0 0,var(--line) 0 0,var(--line) 100% 0,var(--line) 100% 0,
+    var(--line) 0 100%,var(--line) 0 100%,var(--line) 100% 100%,var(--line) 100% 100%;
+  background-size:11px 2px,2px 11px; background-repeat:no-repeat;
+}
 @media (prefers-reduced-motion:no-preference){
- html[data-motion=full] [data-workspace-entry][data-search-hit] {animation:paper-found 1.9s ease both;}
- html[data-motion=full] [data-workspace-entry][data-search-hit] .paper-file-thumb {animation:paper-nod .52s cubic-bezier(.17,.78,.21,1.08); transform-origin:center;}
+ html[data-motion=full] [data-workspace-entry][data-search-hit] .paper-file-thumb:before {animation:paper-found 1.75s ease both;}
  html[data-motion=full] [data-workspace-entry][data-holding] {animation:paper-lift .245s .09s both cubic-bezier(.2,.72,.24,1); position:relative; z-index:3;}
  html[data-motion=full] [data-workspace-entry][data-lifted] {scale:.98; translate:0 -3px; background:var(--paper-surface); box-shadow:0 7px 19px #130d061f; border-radius:13px;}
  html[data-motion=full] [data-workspace-entry][data-lifted] .paper-file-thumb {scale:1.06; rotate:-3deg;}
 }
-@keyframes paper-found {0%,65% {background:color-mix(in srgb,var(--paper-hot) 13%,var(--paper-surface));box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--paper-hot) 84%, transparent)}100%{box-shadow:inset 0 0 0 2px transparent}}
-@keyframes paper-nod {0%{scale:.89}55%{scale:1.14}100%{scale:1}}
+@keyframes paper-found {
+  0% {opacity:0;scale:1.48} 18% {opacity:1;scale:.98} 30%,68% {opacity:1;scale:1} 100% {opacity:0;scale:1.06}
+}
 @keyframes paper-lift {from{scale:1;translate:none;box-shadow:0 0 0 #0000}to{scale:.98;translate:0 -3px;border-radius:13px;box-shadow:0 7px 19px #130d061f;background:var(--paper-surface)}}
 .paper-flight {position:fixed;pointer-events:none;z-index:3010;object-fit:cover;isolation:isolate;border-radius:9px;box-shadow:0 5px 18px #0e0e1533,0 0 0 2px var(--paper-surface);will-change:transform,opacity}
 @property --pick-angle {syntax:'<angle>'; inherits:false; initial-value:0deg;}

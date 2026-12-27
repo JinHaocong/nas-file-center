@@ -1,5 +1,6 @@
-import { useEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
-import { Ellipsis } from 'lucide-react';
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { Ellipsis, Image as ImageIcon, Scan } from 'lucide-react';
 
 import { FolderReel } from './FolderReel';
 import { ConsoleIcon } from '../../components/ui/ConsoleIcon';
@@ -68,8 +69,21 @@ interface WorkspaceEntriesProps {
 
 /** Preserve suffixes while leaving original file names intact for navigation and copying. */
 export function FileName({ name }: { name: string }) {
-  const suffix = name.length >= 16 && name.match(/(?:[0-9]{4,6}|.{2,3})\.[^.]{1,6}$/u)?.[0];
+  const suffix = name.length >= 16 && name.match(/(?:[0-9]{4,6}|.{2,3})\.[^.]{1,12}$/u)?.[0];
   return suffix ? <strong className="paper-file-name"><span>{name.slice(0, -suffix.length)}</span>{suffix}</strong> : <strong>{name}</strong>;
+}
+
+/** A held thumbnail never takes focus. Reuse the decoded list image while the larger preview loads. */
+function HeldImage({ entry, src }: { entry: DirectoryItem; src: string }) {
+  return createPortal(<div className="paper-held-image" role="status">
+    <figure>
+      <div className="paper-held-frame">
+        <img src={src} alt="" draggable={false} />
+        <MediaThumbnail path={entry.path} kind="image" size="cover" comparison />
+      </div>
+      <figcaption><ImageIcon size={16} /><FileName name={entry.name} /><span><Scan size={15} />松开返回</span></figcaption>
+    </figure>
+  </div>, document.body);
 }
 
 export function EntryThumbnail({ entry, cover = false }: { entry: DirectoryItem; cover?: boolean }) {
@@ -84,16 +98,57 @@ export function EntryThumbnail({ entry, cover = false }: { entry: DirectoryItem;
 /** Use the same selection and directory navigation semantics in both presentation modes. */
 export function WorkspaceEntries({ entries, list, pending, selectedPath, selectedRef, returnedPath, openOnClick,
   quickLookEnabled, desktop = false, directorySummaries, onMenu, onOpen, onSelect, onInspect, onQuickLook }: WorkspaceEntriesProps) {
-  const held = useRef<{ trigger: HTMLButtonElement; x: number; y: number; timer: ReturnType<typeof setTimeout> }>();
+  const held = useRef<{ trigger: HTMLButtonElement; x: number; y: number; id: number; timer: ReturnType<typeof setTimeout> }>();
+  const [peek, setPeek] = useState<{ entry: DirectoryItem; src: string }>();
   const suppress = useRef<HTMLButtonElement>();
   function cancelPress() {
     const press = held.current;
     if (!press) return;
     clearTimeout(press.timer);
     press.trigger.removeAttribute('data-holding');
+    press.trigger.removeAttribute('data-peeking');
     held.current = undefined;
+    setPeek(undefined);
   }
-  useEffect(() => cancelPress, []);
+  function startPress(event: PointerEvent<HTMLButtonElement>, entry: DirectoryItem) {
+    cancelPress();
+    if (!event.isPrimary) return;
+    suppress.current = undefined;
+    if (event.button !== 0 || pending) return;
+    const { currentTarget: trigger, pointerId: id, clientX: x, clientY: y } = event;
+    const thumb = quickLookEnabled && entry.type === 'file'
+      ? (event.target as Element).closest?.<HTMLElement>('.paper-file-thumb[data-kind=image]') : null;
+    const image = thumb?.querySelector('img');
+    const src = image?.naturalWidth ? image.currentSrc : '';
+    if (!src && (!onMenu || event.pointerType === 'mouse')) return;
+    trigger.dataset[src ? 'peeking' : 'holding'] = 'true';
+    held.current = { trigger, x, y, id, timer: setTimeout(() => {
+      if (!trigger.isConnected || trigger.disabled || trigger.dataset.workspaceEntry !== entry.path) return cancelPress();
+      if (src) {
+        if (image?.currentSrc !== src) return cancelPress();
+        suppress.current = trigger;
+        setPeek({ entry, src });
+      } else {
+        cancelPress();
+        suppress.current = trigger;
+        onMenu?.({ entry, trigger, x, y });
+      }
+    }, src ? 310 : 340) };
+  }
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') cancelPress(); };
+    window.addEventListener('blur', cancelPress);
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('blur', cancelPress);
+      window.removeEventListener('keydown', escape);
+      cancelPress();
+    };
+  }, [quickLookEnabled, pending, list, entries]);
+  function endPress(event: PointerEvent<HTMLButtonElement>) {
+    if (held.current?.id === event.pointerId) cancelPress();
+  }
   const groups = [
     { label: '目录', rows: entries.filter(entry => entry.type === 'directory') },
     { label: '文件', rows: entries.filter(entry => entry.type !== 'directory') },
@@ -131,6 +186,7 @@ export function WorkspaceEntries({ entries, list, pending, selectedPath, selecte
   }
 
   return <div className={'nfc-file-workspace-entries' + (list ? ' is-list' : '')} aria-busy={pending || undefined}>
+    {peek && quickLookEnabled && !pending && entries.includes(peek.entry) && <HeldImage {...peek} />}
     {list && <WorkspaceColumnHeading />}
     {groups.map(({ label, rows }) => <section key={label} aria-label={label}>
       <h2 className="nfc-file-workspace-group-title">{label}<span>{rows.length.toLocaleString()} 项</span></h2>
@@ -152,28 +208,21 @@ export function WorkspaceEntries({ entries, list, pending, selectedPath, selecte
               onContextMenu={event => {
                 if (!onMenu) return;
                 event.preventDefault();
+                if (event.currentTarget.dataset.peeking || suppress.current === event.currentTarget) return;
                 cancelPress();
                 onMenu({ entry, trigger: event.currentTarget, x: event.clientX, y: event.clientY });
               }}
-              onPointerDown={event => {
-                cancelPress();
-                suppress.current = undefined;
-                if (!onMenu || !event.isPrimary || event.pointerType === 'mouse' || event.button !== 0) return;
-                const { currentTarget: trigger, clientX: x, clientY: y } = event;
-                trigger.dataset.holding = 'true';
-                held.current = { trigger, x, y, timer: setTimeout(() => {
-                  cancelPress();
-                  suppress.current = trigger;
-                  if (trigger.isConnected) onMenu({ entry, trigger, x, y });
-                }, 340) };
-              }}
+              onPointerDown={event => startPress(event, entry)}
               onPointerMove={event => {
                 const active = held.current;
-                if (active && Math.hypot(event.clientX - active.x, event.clientY - active.y) > 7) cancelPress();
+                if (active && !peek && active.id === event.pointerId && Math.hypot(event.clientX - active.x, event.clientY - active.y) > 7) cancelPress();
               }}
-              onPointerCancel={cancelPress} onPointerUp={cancelPress} onPointerLeave={cancelPress}
+              onPointerCancel={endPress} onPointerUp={endPress} onPointerLeave={endPress} onLostPointerCapture={endPress}
               onClick={event => {
-                if (event?.currentTarget && suppress.current === event.currentTarget) { suppress.current = undefined; return; }
+                if (event?.currentTarget && suppress.current === event.currentTarget && event.detail !== 0) {
+                  suppress.current = undefined;
+                  return;
+                }
                 const thumb = (event?.target as Element | undefined)?.closest?.('.paper-file-thumb');
                 if ((openOnClick || thumb) && quickLookEnabled && canQuickLook(entry)) onQuickLook(entry, event.currentTarget);
                 else onInspect(entry, event?.currentTarget);

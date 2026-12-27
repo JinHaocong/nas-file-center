@@ -23,6 +23,7 @@ from app.path_safety import UnsafePathError, require_allowed_path, require_unres
 
 
 MAX_EDGE = 480
+MAX_COMPARISON_EDGE = 1280
 MAX_DETAIL_EDGE = 2048
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_IMAGE_PIXELS = 32_000_000
@@ -224,10 +225,12 @@ def load_image_preview(path: Path, settings: Settings, *, device: int) -> ImageP
         _DECODE_SLOTS.release()
 
 
-def load_thumbnail(requested: str, directory: bool, settings: Settings) -> tuple[bytes, str]:
+def load_thumbnail(requested: str, directory: bool, settings: Settings, *, comparison: bool = False) -> tuple[bytes, str]:
     """Read a preview of one file or one representative media file in a directory."""
     path = Path(requested)
     _guard(path, settings)
+    if comparison and (directory or _suffix(path) not in _IMAGE_SUFFIXES):
+        raise ThumbnailUnavailable
     if not _DECODE_SLOTS.acquire(timeout=1.0):
         raise ThumbnailBusy
     try:
@@ -236,7 +239,14 @@ def load_thumbnail(requested: str, directory: bool, settings: Settings) -> tuple
             try:
                 _guard(source, settings)
                 identity = _source_identity(source)
-                jpeg = _render(source, identity)
+                if comparison:
+                    # Keep larger, on-demand previews out of the list's thumbnail cache.
+                    if identity[2] > MAX_IMAGE_BYTES:
+                        raise ThumbnailUnavailable
+                    raw = _read_bound_source(source, identity, identity[2])
+                    jpeg = _image_preview(raw, MAX_COMPARISON_EDGE, quality=90).content
+                else:
+                    jpeg = _render(source, identity)
                 # Reopen the literal path before handing even cached bytes to the caller.
                 _guard(source, settings)
                 if _source_identity(source) != identity:
