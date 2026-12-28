@@ -4,7 +4,7 @@
 
 <a href="https://jinhaocong.github.io/nas-file-center/"><img src="README.assets/demo-button.svg" alt="在线体验" width="104" height="37" align="absmiddle"></a>&nbsp;&nbsp; 免登录 · 可点击操作 · 使用示例文件
 
-**版本镜像 `kerwinjhc/nas-file-center:3.1.0`** · `linux/amd64`
+**版本镜像 `kerwinjhc/nas-file-center:3.1.1`** · `linux/amd64`
 
 [Docker Hub](https://hub.docker.com/r/kerwinjhc/nas-file-center/tags) · [镜像构建](https://github.com/JinHaocong/nas-file-center/actions/workflows/dockerhub-publish.yml) · [发布验证](https://github.com/JinHaocong/nas-file-center/actions/workflows/release-validation.yml)
 
@@ -12,7 +12,9 @@
 
 ## 界面预览
 
-3.1.0「纸船」可以在搜索结果里直接对照不同目录的照片。打开文件后，点「返回搜索」就能接着查看刚才的结果。下方截图来自 3.1.0 演示构建，使用内置示例文件。
+3.1.1「纸船」修复了云端文件、整理冲突详情和文件多选时的额外滚动。桌面端可以分别滚动云端目录和传输任务。手机横屏时，勾选文件后仍可在底部操作。
+
+下方截图来自 3.1.0 演示构建，使用内置示例文件。
 
 ### 文件空间
 
@@ -199,10 +201,10 @@ docker compose ps
 ```yaml
 services:
   api:
-    image: kerwinjhc/nas-file-center:3.1.0
+    image: kerwinjhc/nas-file-center:3.1.1
     platform: linux/amd64
   worker:
-    image: kerwinjhc/nas-file-center:3.1.0
+    image: kerwinjhc/nas-file-center:3.1.1
     platform: linux/amd64
 ```
 

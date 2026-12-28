@@ -524,7 +524,32 @@
 .is-reviewing .nfc-organizer-result-workbench { border-width: 1px 0 0; border-radius: 0; }
 .nfc-organizer-result-workbench.has-conflict-detail {
   grid-template-columns: minmax(0, 1fr) minmax(310px, 49%);
-  min-height: max(400px, calc(100dvh - 270px));
+}
+/* Fit the split review below the live summary. A wrapped summary can still
+   grow the page, while long paths and comparisons scroll inside the detail. */
+@media (min-width: 768px) and (min-height: 560px) {
+  .nfc-batch-page:has(> .nfc-organizer-result-report.is-reviewing > .has-conflict-detail) {
+    height: 100%;
+  }
+  .nfc-organizer-result-report.is-reviewing:has(> .has-conflict-detail) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+  }
+  .is-reviewing > .nfc-organizer-result-workbench.has-conflict-detail {
+    flex: 1 0 260px;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .has-conflict-detail > .nfc-organizer-result-list {
+    min-height: 0;
+  }
+  .has-conflict-detail > .nfc-organizer-result-list > .nfc-organizer-result-scroll {
+    flex: 1 1 0;
+    max-height: none;
+  }
+  .has-conflict-detail > .nfc-organizer-result-detail {
+    overflow-y: auto;
+  }
 }
 .nfc-organizer-result-list { display: flex; flex-direction: column; min-width: 0; }
 .nfc-organizer-result-list > header, .nfc-organizer-result-detail > header {

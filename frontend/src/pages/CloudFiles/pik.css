@@ -439,7 +439,6 @@
 }
 @media (max-width: 860px) {
   .nfc-cloud-files-layout[data-pik='connect'] .pp-center {
-    min-height: calc(100dvh - 288px);
     padding: 20px 17px 24px;
   }
   [data-pikpak-active]
@@ -449,17 +448,9 @@
   }
   [data-pikpak-active]
     .nfc-cloud-files-layout[data-pik][data-transfers-open='true']
-    .nfc-cloud-transfer-scroll {
-    max-height: calc(100dvh - 295px);
-  }
-  [data-pikpak-active]
-    .nfc-cloud-files-layout[data-pik][data-transfers-open='true']
     .nfc-cloud-files-ledger {
     border-top: 0;
     border-radius: inherit;
-  }
-  [data-pikpak-active] .nfc-cloud-files-layout .nfc-cloud-files-list-area {
-    max-height: calc(100dvh - 396px);
   }
 }
 @media (max-width: 620px) {
@@ -640,11 +631,6 @@
 .pp-code {
   isolation: isolate;
 }
-@media (min-width: 861px) {
-  [data-pikpak-active] .nfc-cloud-files-layout[data-browser-ready='true'] {
-    height: clamp(430px, calc(100dvh - 172px), 850px);
-  }
-}
 @media (max-width: 767px) {
   .nfc-studio .nfc-app-main [data-pikpak-active] > .nfc-cloud-files-header {
     display: flex;
@@ -683,20 +669,7 @@
     --tool-space: 12px;
     gap: 12px;
   }
-  [data-pikpak-active] .nfc-cloud-files-layout[data-browser-ready='true'] {
-    height: calc(100dvh - 220px);
-    min-height: 360px;
-    grid-template-rows: minmax(0, 1fr);
-  }
-  [data-pikpak-active] .nfc-cloud-files-layout .nfc-cloud-files-list-area,
-  [data-pikpak-active]
-    .nfc-cloud-files-layout[data-pik][data-transfers-open='true']
-    .nfc-cloud-transfer-scroll {
-    max-height: none;
-    min-height: 0;
-  }
   .nfc-cloud-files-layout[data-pik='connect'] .pp-center {
-    min-height: 0;
     padding: 15px 15px 19px;
   }
   [data-pikpak-active] .nfc-cloud-transfer-trigger .nfc-console-button-label {

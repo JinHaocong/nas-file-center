@@ -158,11 +158,21 @@ export function CloudBrowser({ provider, name, localRoot, pik, parallel, transfe
     setCopyStep(next);
   }
 
+  /** On a short screen, bring the toolbar and first result above the sticky selection bar. */
+  function resetScroll() {
+    listRef.current?.scrollTo({ top: 0 });
+    const browser = listRef.current?.closest('.nfc-cloud-files-browser');
+    const tools = locationRef.current?.closest('.nfc-cloud-files-browser-tools');
+    if (browser && tools && browser.scrollHeight > browser.clientHeight) {
+      browser.scrollBy({ top: tools.getBoundingClientRect().top - browser.getBoundingClientRect().top });
+    }
+  }
+
   /** Keep filtering local to the current directory and return the viewport to its first row. */
   function filterDirectory(value: string) {
     setSearch(value);
     setPage(1);
-    listRef.current?.scrollTo({ top: 0 });
+    resetScroll();
   }
 
   /** Navigate with a fresh selection and retain keyboard focus on the location breadcrumb. */
@@ -171,7 +181,7 @@ export function CloudBrowser({ provider, name, localRoot, pik, parallel, transfe
     setSearch('');
     setPage(1);
     clearSelection();
-    listRef.current?.scrollTo({ top: 0 });
+    resetScroll();
     locationRef.current?.focus({ preventScroll: true });
   }
 

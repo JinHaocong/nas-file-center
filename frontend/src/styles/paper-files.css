@@ -4,6 +4,9 @@ html[data-paper] .nfc-file-workspace {
   --file-inset: 22px;
   --file-row: 81px;
   --file-head: 68px;
+  --file-count-height: 34px;
+  --storage-preview-height: 128px;
+  --storage-gap: 12px;
   --file-action: 42px;
   --nfc-file-detail-width: clamp(312px, 25.6vw, 392px);
   --nfc-file-rule: var(--paper-hair);
@@ -112,7 +115,7 @@ html[data-paper] .nfc-file-workspace-entries:not(.is-list) .paper-file-thumb { w
 .nfc-file-workspace-entries:not(.is-list) .paper-file-thumb[data-extension]:after { font-size:18px; left:24%; }
 html[data-paper] .nfc-file-workspace-list-footer { min-height:53px; padding:6px var(--file-inset); border-color:var(--paper-hair); }
 html[data-paper] .nfc-file-workspace-list-footer :is(.nfc-file-workspace-count,.nfc-file-workspace-preview-hint) { font-size:12.5px; color:var(--paper-sub); }
-.paper-file-count { display:flex; align-items:center; justify-content:space-between; height:34px; background:var(--paper-soft); padding-inline:var(--file-inset); font-size:12px; color:var(--paper-sub); }
+.paper-file-count { display:flex; align-items:center; justify-content:space-between; height:var(--file-count-height); background:var(--paper-soft); padding-inline:var(--file-inset); font-size:12px; color:var(--paper-sub); }
 .paper-file-count .nfc-file-workspace-count { margin:0; display:flex; align-items:center; gap:8px; font-size:12px; }
 @media(min-width:1200px){
   html[data-paper] .nfc-file-workspace .nfc-file-workspace-panes { grid-template-columns:minmax(0,1fr) 0px; }
@@ -281,9 +284,19 @@ html[data-paper] .paper-look-pane .nfc-media-thumbnail.is-cover img,.paper-look-
 .paper-look-marker { right:auto; left:3px; background:var(--look-accent); color:#171717; }
 
 @media(max-width:767px){
-  html[data-paper] .nfc-file-workspace { --file-inset:15px; --file-head:61px; --file-row:clamp(67px,calc((100dvh - 350px - env(safe-area-inset-bottom))/6),91px); display:block; }
+  html[data-paper] .nfc-file-workspace {
+    --file-inset:15px;
+    --file-head:61px;
+    /* Allow six rows below the heading, toolbar, count and two borders. */
+    --file-list-height:calc(var(--nfc-workspace-height) - var(--paper-cap) - var(--file-head) - var(--file-count-height) - 2px);
+    --file-row:clamp(64px,calc((var(--file-list-height) - var(--file-storage-space, 0px))/6),91px);
+    display:block;
+  }
+  html[data-paper] .nfc-file-workspace:has(> .paper-storage-location) {
+    --file-storage-space:calc(var(--storage-preview-height) + 18px + var(--storage-gap));
+  }
   html[data-paper] .nfc-file-workspace .nfc-file-workspace-window { overflow:clip; border-radius:17px; }
-  .paper-file-heading { height:104px; margin-right:calc(-1 * var(--paper-gutter)); }
+  .paper-file-heading { height:var(--paper-cap); margin-right:calc(-1 * var(--paper-gutter)); }
   .paper-file-title { max-width:54%; }
   html[data-paper] .nfc-file-workspace .paper-file-title h1 { font-size:clamp(21px,6.35vw,26px); letter-spacing:-.02em; }
   .paper-file-title > div:first-child { gap:1px; }
@@ -383,7 +396,6 @@ html[data-paper] .nfc-file-workspace .nfc-file-workspace-entries.is-list .nfc-fi
   html[data-paper] .nfc-file-workspace .nfc-file-workspace-entries.is-list button[data-kind=file] .nfc-file-workspace-entry-name small { display:none; }
 }
 @media(max-width:767px){
-  html[data-paper] .nfc-file-workspace { --file-row:clamp(64px,calc((100dvh - 350px - env(safe-area-inset-bottom) - env(safe-area-inset-top))/6),91px); }
   html[data-paper] .nfc-file-workspace .nfc-file-workspace-entry-time time span { display:block; }
   html[data-paper] .nfc-file-workspace .nfc-file-workspace-entry-time time { display:block; font-size:11.5px; }
   html[data-paper] .nfc-file-workspace .nfc-file-workspace-entry-time { overflow:visible; }
@@ -402,7 +414,7 @@ html[data-paper] .nfc-file-workspace .nfc-file-workspace-entries.is-list .nfc-fi
 @keyframes paper-selection-shift { from { translate:0 var(--file-shift,0px); } }
 .paper-storage-location {
   display:grid; grid-template-columns:minmax(0,1fr) 51%; align-items:center;
-  min-height:142px; margin-block-end:12px; border:1px solid var(--paper-line);
+  min-height:142px; margin-block-end:var(--storage-gap); border:1px solid var(--paper-line);
   border-radius:var(--paper-radius); padding:9px 0 7px 18px; background:var(--paper-surface);
   box-shadow:var(--paper-shadow); overflow:hidden;
 }
@@ -411,7 +423,7 @@ html[data-paper] .nfc-file-workspace .nfc-file-workspace-entries.is-list .nfc-fi
 .paper-storage-location > div:first-child > a { min-height:40px; color:var(--paper-ink); font-size:13px; font-weight:570; text-decoration:none; }
 .paper-storage-location strong { display:block; font-size:20px; letter-spacing:-.02em; margin:8px 0 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .paper-storage-location small { font-size:12.5px; color:var(--paper-sub); }
-.paper-storage-location .nfc-storage-preview { background:none; border:0; block-size:128px; }
+.paper-storage-location .nfc-storage-preview { background:none; border:0; block-size:var(--storage-preview-height); }
 .paper-storage-location .nfc-storage-preview[data-interactive] { touch-action:pan-y pinch-zoom; cursor:grab; }
 .paper-storage-location .nfc-storage-preview[data-interactive]:active { cursor:grabbing; }
 @media (orientation:landscape) and (min-width:560px) and (max-height:540px) {

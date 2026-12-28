@@ -1564,6 +1564,17 @@ try {
           }
           await tab.getByRole('button', { name: '取消' }).click();
         }
+        if (item.id === 'cloud-files' && width >= 861) {
+          const layout = tab.locator('.nfc-cloud-files-layout[data-browser-ready]');
+          await layout.waitFor();
+          const fit = await layout.evaluate(node => {
+            const main = node.closest('#main-content');
+            const bottom = main.getBoundingClientRect().bottom - parseFloat(getComputedStyle(main).paddingBottom);
+            return { extra: main.scrollHeight - main.clientHeight, bottomGap: bottom - node.getBoundingClientRect().bottom };
+          });
+          assert.ok(fit.extra <= 1 && Math.abs(fit.bottomGap) <= 1,
+            'The cloud workspace should fit below its actual header: ' + JSON.stringify(fit));
+        }
         if (item.id === 'cloud-files' && (width === 390 || width === 1440) && themeLabel === 'light-dark') {
           const cloudReadRoutes = [BASE + '/api/cloud-files/configuration', BASE + '/api/cloud-files/entries?**'];
           const entries = Array.from({ length: 20 }, (_, i) => ({
@@ -1616,7 +1627,24 @@ try {
             const inset = await transfer.evaluate(node =>
               ['.nfc-cloud-ledger-header', '.nfc-cloud-transfer-row'].map(selector =>
                 getComputedStyle(node.querySelector(selector)).paddingInlineStart));
-            assert.deepEqual(inset, Array(2).fill(width === 390 ? '16px' : '20px'));
+            assert.deepEqual(inset, Array(2).fill(width === 390 ? '15px' : '20px'));
+            // On a phone the two panels stack until the transfer ledger is collapsed.
+            if (width === 390) {
+              await transfer.getByRole('button', { name: '折叠传输任务' }).click();
+              await transfer.waitFor({ state: 'hidden' });
+            }
+            const scroll = await tab.locator('.nfc-cloud-files-list-area').evaluate(list => {
+              const main = list.closest('#main-content');
+              list.scrollTop = list.scrollHeight;
+              const last = list.querySelector('.nfc-cloud-files-entries li:last-child');
+              return {
+                list: list.scrollTop, page: main.scrollHeight - main.clientHeight,
+                document: document.documentElement.scrollHeight - innerHeight,
+                clipped: last.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom,
+              };
+            });
+            assert.ok(scroll.list > 0 && Math.max(scroll.page, scroll.document, scroll.clipped) <= 1,
+              'Long cloud directories scroll inside the list: ' + JSON.stringify(scroll));
           } finally {
             for (const pattern of cloudReadRoutes) await tab.unroute(pattern);
           }

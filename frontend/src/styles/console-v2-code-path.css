@@ -5,6 +5,8 @@
   --nfc-path-text: var(--nfc-text);
   --nfc-path-muted: var(--nfc-text-muted);
   --nfc-path-accent: var(--nfc-tint);
+  /* Keep the live region inside the path's own scrolling pane. */
+  position: relative;
   box-sizing: border-box;
   display: inline-flex;
   flex-direction: column;

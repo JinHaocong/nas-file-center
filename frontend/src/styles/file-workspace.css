@@ -1668,7 +1668,7 @@
 @media (max-width: 1199px) {
   .nfc-file-workspace[data-multi-select] {
     display: flex; flex-direction: column; min-height: 238px;
-    height: calc(100dvh - 58px - var(--nfc-workspace-top) - var(--nfc-workspace-bottom));
+    height: var(--nfc-workspace-height, 100%);
   }
   .nfc-file-workspace[data-multi-select] .nfc-file-workspace-page-heading { flex: none; }
   .nfc-file-workspace[data-multi-select] .nfc-file-workspace-window,

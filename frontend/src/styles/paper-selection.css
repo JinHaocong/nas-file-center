@@ -106,7 +106,7 @@ html[data-motion=off] .paper-dock-target,html[data-motion=off] .paper-pick-dock 
 /* A viewport change must never interpolate the dock between desktop and phone coordinates. */
 html[data-paper] footer.nfc-file-check-actions.paper-pick-dock { transition-property:box-shadow;max-width:calc(100vw - 16px); }
 @media(max-width:767px){
-  html[data-paper] .nfc-file-workspace[data-multi-select]{display:flex;flex-direction:column;height:calc(100dvh - var(--paper-bar) - var(--paper-dock) - 14px);min-height:290px}
+  html[data-paper] .nfc-file-workspace[data-multi-select]{display:flex;flex-direction:column;min-height:290px}
   html[data-paper] .nfc-file-workspace[data-multi-select] .paper-file-count{display:none}
   html[data-paper] .nfc-file-workspace[data-multi-select] .nfc-file-workspace-list-scroll{overflow-y:auto;min-height:0;scrollbar-width:thin;flex:1 1 auto}
   html[data-paper][data-density=normal] .nfc-file-workspace[data-multi-select] .nfc-file-check-row{min-height:clamp(58px,calc((100dvh - 383px - env(safe-area-inset-top) - env(safe-area-inset-bottom))/5),81px)}
@@ -125,7 +125,6 @@ html[data-paper] .paper-picked-actions .paper-rename {display:inline-flex; align
   html[data-paper] .nfc-file-workspace[data-multi-select] {
     --paper-cap:42px;
     --file-head:47px;
-    height:calc(100dvh - var(--paper-bar) - 12px - env(safe-area-inset-bottom));
     min-height:236px;
   }
   html[data-paper] .nfc-file-workspace[data-multi-select] .paper-file-heading {height:var(--paper-cap)}

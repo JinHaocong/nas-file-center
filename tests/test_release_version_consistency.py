@@ -7,8 +7,8 @@ import tomllib
 from app.main import create_app
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-RELEASE_VERSION = "3.1.0"
-KOMODO_IMAGE_VERSION = "3.1.0"
+RELEASE_VERSION = "3.1.1"
+KOMODO_IMAGE_VERSION = "3.1.1"
 
 
 def test_fastapi_backend_version():

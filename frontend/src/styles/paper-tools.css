@@ -22,6 +22,29 @@ html[data-paper] .nfc-studio .nfc-page-content .nfc-tool-workspace .nfc-data-pan
 html[data-paper] .nfc-studio .nfc-operations-page :is(.nfc-data-panel-description,.nfc-data-panel-title,.nfc-page-title) { text-wrap:pretty; }
 html[data-paper] .nfc-studio .nfc-page-content .nfc-page-header .nfc-page-header-copy:has(.nfc-paper-scene) { isolation:isolate; }
 html[data-paper] .nfc-studio .nfc-page-content .nfc-page-header .nfc-page-header-copy:has(.nfc-paper-scene) .nfc-page-description a { color:var(--paper-hot); }
+/* Keep the cloud toolbar and transfer controls within reach in short windows. */
+@media (max-height: 680px) {
+  html[data-paper] .nfc-studio .nfc-workspace-frame .nfc-page-content .nfc-cloud-files-header:has(.nfc-paper-scene) {
+    --paper-cap: 60px;
+    flex-direction: row;
+    align-items: center;
+  }
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-cloud-files-header .nfc-page-header-copy:has(.nfc-paper-scene) {
+    flex: 1;
+  }
+  html[data-paper] .nfc-studio .nfc-page-content .nfc-cloud-files-header .nfc-page-actions {
+    width: auto;
+    max-width: 45%;
+    justify-content: flex-end;
+  }
+  html[data-paper] .nfc-cloud-files-header .nfc-paper-scene[data-variant=header] {
+    right: 0;
+    width: 48%;
+  }
+  html[data-paper] .nfc-cloud-files-header .nfc-paper-scene[data-variant=header] canvas {
+    max-width: 335px;
+  }
+}
 @media(min-width:768px) {
   html[data-paper] .nfc-studio .nfc-page-content .nfc-settings-page .nfc-settings-section-nav { padding:7px; border-radius:15px; }
   html[data-paper] .nfc-studio .nfc-settings-section-nav button { min-height:43px; border-radius:10px; font-size:14px; }

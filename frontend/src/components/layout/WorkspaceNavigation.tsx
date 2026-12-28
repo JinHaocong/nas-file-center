@@ -29,7 +29,7 @@ function Connection() {
   const status = isError ? '连接异常' : !data ? '连接中' : data.status === 'offline' ? 'Worker 离线'
     : data.status === 'stale' ? '心跳延迟' : disconnected ? '连接异常' : busy ? '任务运行中' : 'Worker 在线';
   return <Link className="paper-service" to="/dashboard?view=overview" aria-label={`运行概览 · ${status}`} title="运行概览">
-    <Server size={26} aria-hidden="true" /><span>{status}<small>v3.1.0</small></span><i data-ready={connected} />
+    <Server size={26} aria-hidden="true" /><span>{status}<small>v3.1.1</small></span><i data-ready={connected} />
   </Link>;
 }
 

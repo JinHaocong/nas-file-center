@@ -162,7 +162,12 @@ html[data-paper] .nfc-studio .nfc-page-content .nfc-page-header:not(:has(.nfc-pa
 }
 @media (max-width:767px) {
   html[data-paper] { --paper-gutter:16px; --paper-cap:104px; --paper-bar:calc(56px + env(safe-area-inset-top)); --paper-radius:17px; --paper-dock:calc(71px + env(safe-area-inset-bottom)); }
-  html[data-paper] .nfc-studio { --nfc-workspace-gap:12px; --nfc-workspace-bottom:calc(18px + var(--paper-dock)); }
+  html[data-paper] .nfc-studio {
+    --nfc-workspace-gap:12px;
+    --nfc-workspace-bottom:calc(18px + var(--paper-dock));
+    /* On phones the document can grow. Only pane-based workspaces use this height. */
+    --nfc-workspace-height:calc(100dvh - var(--paper-bar) - var(--nfc-workspace-top) - var(--nfc-workspace-bottom));
+  }
   html[data-paper] .nfc-studio .nfc-workspace-frame .nfc-page-content .nfc-page-header .nfc-page-title { font-size:clamp(21px,6.35vw,26px) !important; max-width:52%; }
   html[data-paper] .nfc-studio .nfc-workspace-frame .nfc-page-content .nfc-page-header [data-long-title] .nfc-page-title { font-size:clamp(18px,5.3vw,23px) !important; }
   html[data-paper] .nfc-studio .nfc-page-header .nfc-page-description { font-size:12.5px; max-width:52%; }
